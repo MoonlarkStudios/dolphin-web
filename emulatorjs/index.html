@@ -24,7 +24,11 @@
 <footer>
   <input type="file" accept=".iso,.gcm,.rvz" hidden>
   <button id="open">Open disc</button>
-  <label>Renderer <select id="renderer"><option value="software">Software</option><option value="webgpu">WebGPU</option></select></label>
+  <label>Renderer <select id="renderer">
+    <option value="software">Software</option>
+    <option value="webgpu">WebGPU · Direct</option>
+    <option value="webgpu-readback">WebGPU · Readback</option>
+  </select></label>
   <output>Ready for RVZ, ISO or GCM</output>
 </footer>
 <script type="module" src="/player.js"></script>

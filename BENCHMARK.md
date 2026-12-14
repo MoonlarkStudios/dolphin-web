@@ -1,8 +1,22 @@
 # GameCube gameplay comparison
 
-Choose **WebGPU** in the [EmulatorJS demo](emulatorjs/README.md) to try hardware rendering. RetroArch still presents the resulting frames through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
+Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
-## Phase 3F results
+## Phase 3G results
+
+Direct presentation recorded a median of **28.91 changed images per second**, compared with 24.13 for the same build using readback. The standalone player reached 29.50. Direct mode removed all full-frame transfers from the worker to the browser thread. The readback path transferred a median of 323 images per sample, about 379 MiB at 640 × 480 × 4 bytes.
+
+| Player and renderer | Guest speed | Changed images/s | Range of changed images/s | 95th percentile gap between changes |
+| --- | ---: | ---: | ---: | ---: |
+| EmulatorJS WebGPU direct | 99.12% | 28.91 | 12.16–29.66 | 49.98 ms |
+| EmulatorJS WebGPU readback | 88.96% | 24.13 | 11.00–27.72 | 83.36 ms |
+| Standalone WebGPU | 99.00% | 29.50 | 26.92–29.92 | 49.99 ms |
+
+Each row shows medians across five 12-second trials on Linux Chromium 145.0.7632.6 with a Ryzen 9 9900X and GeForce RTX 5080. All 15 runs used the same Phase 3E/3F game and saved room, stick sequence, 640 × 480 canvas and active audio. The first three rounds rotated the target order. Host CPU pressure varied during the runs, so we ran two more rounds and kept every sample. Both linked paths fell to about half guest speed in their slowest run. Standalone was more consistent.
+
+The direct path also allows a second video field to be queued behind the running field. The medians capture the combined effects of presentation, scheduling and variable machine load. More controlled trials would be needed to isolate the cost of readback. The sampler missed 4–46 callbacks per direct run, 23–72 per readback run and 0–4 per standalone run. Neither linked path reported skipped draws, missing pipelines or missing bind groups.
+
+## Phase 3F baseline
 
 The linked WebGPU core showed **7.7 times as many visible changes per second** as EmulatorJS software in the same saved room. Motion was less consistent than in standalone WebGPU. The median 95th percentile gap between changes was twice as long.
 
@@ -16,7 +30,7 @@ These are medians of three fresh runs per target. All nine used the Phase 3E dis
 
 The linked worker reported 300,149–304,251 draws and 355–361 completed frame transfers per sample, with zero skipped draws, missing pipelines or missing bind groups. The sampler missed 24–90 video callbacks on EmulatorJS WebGPU, 4–8 on EmulatorJS software and 0–4 on standalone WebGPU. A missed callback can hide a change, so the sampled rates describe observable motion under this test. They cannot establish the exact number of frames a monitor displayed.
 
-The [adapter](libretro/core.cpp) allows one guest field to run between browser callbacks in WebGPU mode. The [worker](emulatorjs/gpu-worker.js) replays commands independently, skips duplicate guest frame tags, and reads back images for RetroArch. The comparison includes these scheduling and transfer differences. A useful next experiment is to measure time from each completed readback to the RetroArch canvas and compare with direct presentation while retaining screenshot support.
+In readback mode the [adapter](libretro/core.cpp) allows one guest field to run between browser callbacks. The [worker](emulatorjs/gpu-worker.js) replays commands independently, skips duplicate guest frame tags, and reads back images for RetroArch.
 
 ## Phase 3E baseline
 
@@ -39,14 +53,24 @@ EmulatorJS missed 5–12 video callbacks per sample. Neither standalone path mis
 ```sh
 export GAMECUBE_DISC=/absolute/path/to/disc.rvz
 export GAMECUBE_STATE=/absolute/path/to/dolphin.sav
-npm run bench:gamecube -- emulatorjs-webgpu webgpu emulatorjs
-npm run bench:gamecube -- webgpu emulatorjs emulatorjs-webgpu
-npm run bench:gamecube -- emulatorjs emulatorjs-webgpu webgpu
+npm run bench:gamecube -- emulatorjs-webgpu webgpu emulatorjs-readback
+npm run bench:gamecube -- webgpu emulatorjs-readback emulatorjs-webgpu
+npm run bench:gamecube -- emulatorjs-readback emulatorjs-webgpu webgpu
+npm run bench:gamecube -- emulatorjs-readback webgpu emulatorjs-webgpu
+npm run bench:gamecube -- emulatorjs-webgpu emulatorjs-readback webgpu
 ```
 
-The [driver](test/benchmark.mjs) runs the requested targets serially in fresh, sandboxed Chromium processes restricted to the loopback server. Each run prints one JSON record. Use `emulatorjs-webgpu` and `emulatorjs` for the linked hardware and software renderers. Use `webgpu` and `software` for the standalone player. Omitting targets keeps the Phase 3E default of `emulatorjs webgpu`. Both hardware paths require accelerated WebGPU. All targets require hardware compositing. A missing optional prebuilt JIT cache on the standalone host is recorded. Other HTTP errors fail the run.
+The [driver](test/benchmark.mjs) runs the requested targets serially in fresh, sandboxed Chromium processes restricted to the loopback server. Each run prints one JSON record. Omitting targets keeps the Phase 3E default of `emulatorjs webgpu`. All targets require hardware compositing. The three WebGPU modes also require an accelerated WebGPU adapter. A missing optional prebuilt JIT cache on the standalone host is recorded. Other HTTP errors fail the run.
 
-For `emulatorjs-webgpu`, the driver takes differences in worker counters across the timed interval. It requires an active renderer, a stable post-restore generation, new draw calls, presents and completed readbacks. Missing pipelines, missing bind groups or skipped draws fail the trial. The worker can render the same guest picture more than once. The canvas measurement below is independent of those counters.
+| Target | Player and presentation |
+| --- | --- |
+| `emulatorjs-webgpu` | EmulatorJS direct WebGPU since Phase 3G |
+| `emulatorjs-readback` | EmulatorJS WebGPU with Phase 3F readback |
+| `emulatorjs` | EmulatorJS software |
+| `webgpu` | Standalone WebGPU |
+| `software` | Standalone software |
+
+For the two EmulatorJS WebGPU modes the driver measures changes in worker counters across the timed interval. It requires the requested renderer, a stable post-restore generation, new draw calls, presents and frames. Direct mode must transfer zero frame buffers back to the host. Readback mode must transfer at least one. Missing pipelines, missing bind groups or skipped draws fail the trial. Direct mode counts submissions to the WebGPU canvas, including repeated images. Readback counts completed frames delivered to the host. Use the independent canvas measurement below to compare visible motion.
 
 The driver checks the raw save's six-byte game ID, restores it with the standalone API or wraps it in the Libretro adapter's state header for GameManager, and waits for a successful restore. After five seconds of warmup it repeats right, left and right movement three times over 12 seconds. Each cycle holds the stick for 650, 1300 and 650 milliseconds. The EmulatorJS path checks the actual GameCube stick position from Dolphin's controller polls.
 

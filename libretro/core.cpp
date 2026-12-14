@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The host is either a dedicated Libretro worker or the RetroArch browser thread.
-// Both renderers deliver XRGB8888 to the ordinary Libretro video callback.
+// Direct WebGPU presents to the browser canvas. Other modes deliver XRGB8888.
 #include <libretro.h>
 #include <emscripten/emscripten.h>
 #include <emscripten/threading.h>
@@ -74,14 +74,18 @@ retro_audio_sample_t sample;
 retro_audio_sample_batch_t batch;
 std::array<bool, 4> plugged{true, false, false, false};
 bool initialized, loaded, failed, pal;
-bool webgpu, field_pending;
+bool webgpu, direct_video, field_pending;
+bool sent_placeholder;
 unsigned sample_remainder, input_sequence;
 std::uint32_t last_frame;
 std::array<std::uint32_t, max_width * max_height> pixels;
 unsigned width, height;
 Common::EventHook field_hook;
-std::atomic<unsigned> completed_fields;
-unsigned consumed_fields;
+std::atomic<unsigned> field_stops;
+unsigned observed_stops;
+// Direct presentation can tolerate one queued field behind the running
+// field. Only retro_run adds work and only the emulation thread consumes it.
+std::atomic<unsigned> direct_fields;
 
 void shutdown(const char* reason) {
   std::fprintf(stderr, "Dolphin Libretro: %s\n", reason);
@@ -92,8 +96,9 @@ void shutdown(const char* reason) {
 // Runs on Dolphin's emulation thread. Break requests stepping without blocking
 // the CPU inside the VI handler. This leaves it able to process state/stop jobs.
 void end_field() {
+  if (direct_video && direct_fields.load() != 0 && direct_fields.fetch_sub(1) == 2) return;
   Core::System::GetInstance().GetCPU().Break();
-  completed_fields.fetch_add(1, std::memory_order_release);
+  field_stops.fetch_add(1, std::memory_order_release);
 }
 
 // The frontend runs on Dolphin's host thread. Service its jobs and
@@ -112,18 +117,17 @@ bool wait_for(Predicate ready, int seconds) {
   return true;
 }
 
-// The linked GPU host can let one VI run between browser callbacks. Break()
-// is asynchronous, so always wait for the CPU to acknowledge it before
-// changing inputs, observing guest state or submitting a control operation.
+// Break() is asynchronous. Wait for the final VI and for the CPU to
+// acknowledge it before reading guest state or submitting control operations.
 bool finish_field() {
   if (!field_pending) return true;
   field_pending = false;
-  if (!wait_for<false>([] { return completed_fields.load(std::memory_order_acquire) != consumed_fields; }, 10)) {
+  if (!wait_for<false>([] { return field_stops.load(std::memory_order_acquire) != observed_stops; }, 10)) {
     shutdown("No VI field from the emulation thread");
     return false;
   }
   Core::System::GetInstance().GetCPU().SetStepping(true);
-  consumed_fields = completed_fields.load(std::memory_order_acquire);
+  observed_stops = field_stops.load(std::memory_order_acquire);
   PumpHostJobs();
   return true;
 }
@@ -189,6 +193,13 @@ void update_pads() {
 }
 
 void present() {
+  if (direct_video) {
+    // Keep Libretro's video clock and geometry, without uploading a blank
+    // CPU framebuffer every field. The worker owns the visible canvas.
+    video(sent_placeholder ? nullptr : pixels.data(), width, height, width * sizeof(pixels[0]));
+    sent_placeholder = true;
+    return;
+  }
   const auto number = GetFrame();
   // In WebGPU mode the browser thread publishes a complete worker frame to
   // pixels between retro_run calls. Never replace it with the CPU metadata image.
@@ -257,12 +268,13 @@ ENTRY unsigned retro_get_region() { return pal ? RETRO_REGION_PAL : RETRO_REGION
 
 // Only the EmulatorJS build exports this. The host supplies the device's
 // capabilities before retro_init. Pixel storage never moves during a session.
-extern "C" std::uint32_t* DolphinWeb_EnableWebGPU(unsigned features) {
+extern "C" std::uint32_t* DolphinWeb_EnableWebGPU(unsigned features, int direct) {
   if (initialized || webgpu || !SetVideoBackend("WebGPU-Real")) return nullptr;
   SetRendererFeatureMask(features);
   configure_uploads();
   SetWebGpuGeometryCacheEnabled(1);
   webgpu = true;
+  direct_video = direct != 0;
   return pixels.data();
 }
 
@@ -288,10 +300,16 @@ ENTRY bool retro_load_game(const retro_game_info* game) {
     return false;
   retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
   if (!environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) return false;
+  if (direct_video) {
+    bool can_dupe = false;
+    if (!environment(RETRO_ENVIRONMENT_GET_CAN_DUPE, &can_dupe) || !can_dupe) return false;
+    sent_placeholder = false;
+  }
   if (!MountDisc(game->path) || std::strcmp(GetPlatform(), "GameCube") != 0) return false;
   pal = std::strcmp(GetRegion(), "PAL") == 0;
-  sample_remainder = consumed_fields = input_sequence = 0;
-  completed_fields.store(0);
+  sample_remainder = observed_stops = input_sequence = 0;
+  field_stops.store(0);
+  direct_fields.store(0);
   width = 640;
   height = 480;
   pixels.fill(0);
@@ -310,30 +328,52 @@ ENTRY bool retro_load_game(const retro_game_info* game) {
   // BootDisc submits work to the emulation thread. A malformed image can
   // pass the header check but stop the CPU before the first field.
   const auto boot_finished = [&] {
-    return completed_fields.load() != 0 || !Core::IsRunningOrStarting(system);
+    return field_stops.load() != 0 || !Core::IsRunningOrStarting(system);
   };
   if (!wait_for<true>(boot_finished, 30) || !Core::IsRunningOrStarting(system)) {
     retro_unload_game();
     return false;
   }
   system.GetCPU().SetStepping(true);
-  consumed_fields = completed_fields.load(std::memory_order_acquire);
+  observed_stops = field_stops.load(std::memory_order_acquire);
   return true;
 }
 
 ENTRY void retro_run() {
-  if (!loaded || failed || !finish_field()) return;
+  if (!loaded || failed) return;
   if (!poll || !input || !video || (!batch && !sample)) {
     shutdown("Missing frontend callbacks");
     return;
   }
-  update_pads();
+  if (direct_video) {
+    // A slow field can be followed by a short duplicate. Let the second
+    // run without blocking the browser at the first boundary. SetPadState
+    // publishes locked snapshots and the mixer supports concurrent pulls.
+    if (!wait_for<false>([] { return direct_fields.load() < 2; }, 10)) {
+      shutdown("Direct video queue stalled");
+      return;
+    }
+    update_pads();
+    unsigned running = 1;
+    if (direct_fields.compare_exchange_strong(running, 2)) {
+      PumpHostJobs();
+      present();
+      mix_audio();
+      return;
+    }
+    // The CPU already committed to Break(). Acknowledge before restarting.
+    if (!finish_field()) return;
+    direct_fields.store(1);
+  } else {
+    if (!finish_field()) return;
+    update_pads();
+  }
   const auto start_field = [] {
     field_pending = true;
     Core::System::GetInstance().GetCPU().SetStepping(false);
   };
-  // Software needs this field's CPU framebuffer synchronously. WebGPU
-  // presents the last completed texture and overlaps the next VI with rAF.
+  // Software needs this field's CPU framebuffer synchronously. Both WebGPU
+  // paths overlap the next VI with the browser's animation loop.
   if (!webgpu) {
     start_field();
     if (!finish_field()) return;
@@ -355,7 +395,7 @@ extern "C" int DolphinWeb_SyncField() {
 // The EmulatorJS smoke test samples the active-low switch between retro_run
 // calls while the CPU is idle. A reset is a button tap, not a new boot.
 extern "C" int DolphinWeb_ResetPressed() {
-  if (!DolphinWeb_SyncField() || !consumed_fields) return -1;
+  if (!DolphinWeb_SyncField() || !observed_stops) return -1;
   const auto cause = Core::System::GetInstance().GetProcessorInterface().GetCause();
   return (cause & ProcessorInterface::INT_CAUSE_RST_BUTTON) == 0;
 }
@@ -380,9 +420,9 @@ ENTRY void retro_deinit() {
   plugged = {true, false, false, false};
 }
 
-ENTRY size_t retro_serialize_size() { return loaded && !failed && consumed_fields ? state_capacity : 0; }
+ENTRY size_t retro_serialize_size() { return loaded && !failed && observed_stops ? state_capacity : 0; }
 ENTRY bool retro_serialize(void* data, size_t size) {
-  if (!loaded || failed || !data || size < state_capacity || !consumed_fields) return false;
+  if (!loaded || failed || !data || size < state_capacity || !observed_stops) return false;
   TemporaryFile temp;
   if (!control(Save)) return false;
   auto* file = std::fopen(scratch, "rb");

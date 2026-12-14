@@ -14,7 +14,13 @@ npm run build:emulatorjs
 npm run demo:emulatorjs
 ```
 
-Open [the local player](http://127.0.0.1:8082/) in Chromium. Choose **WebGPU** for hardware rendering or leave **Software** selected for compatibility. Use **Open disc** to select a GameCube RVZ, ISO or GCM. A missing hardware adapter or a lost device stops the WebGPU session. Choose **Close** to reload the document and select another renderer. This also releases the emulation threads and session filesystem.
+Open [the local player](http://127.0.0.1:8082/) in Chromium. Choose a renderer before **Open disc**, then select a GameCube RVZ, ISO or GCM. A missing hardware adapter or a lost device stops the WebGPU session. Choose **Close** to reload the document and select another renderer. This also releases the emulation threads and session filesystem.
+
+| Renderer | Test setting | Output |
+| --- | --- | --- |
+| Software (default) | `RENDERER=software` | Dolphin CPU framebuffer to RetroArch |
+| WebGPU · Direct | `RENDERER=webgpu` | GPU worker presents to the EmulatorJS canvas |
+| WebGPU · Readback | `RENDERER=webgpu-readback` | Phase 3F GPU output copied back to RetroArch |
 
 The EmulatorJS toolbar provides controller settings, pause, restart and state controls. Restart taps the emulated reset button for half a second.
 
@@ -40,9 +46,10 @@ npm test
 npm run test:emulatorjs-build
 GAMECUBE_DISC=/absolute/path/to/disc.rvz npm run test:emulatorjs
 GAMECUBE_DISC=/absolute/path/to/disc.rvz RENDERER=webgpu npm run test:emulatorjs
+GAMECUBE_DISC=/absolute/path/to/disc.rvz RENDERER=webgpu-readback npm run test:emulatorjs
 ```
 
-Set `DOLPHIN_LINUX_GPU=1` for the headless ANGLE/Vulkan configuration used in the [benchmark](../BENCHMARK.md). The hardware test checks for an accelerated browser, exercises startup with a missing GPU, and requires fresh draws and frames after loading a state.
+Set `DOLPHIN_LINUX_GPU=1` for the headless ANGLE/Vulkan configuration used in the [benchmark](../BENCHMARK.md). The hardware test checks for an accelerated browser, exercises startup with a missing GPU, and requires fresh draws and frames after loading a state. Direct mode also checks the visible canvas, both screenshot sources while paused, the ratio of guest video fields to frontend iterations and the absence of frame readbacks and repeated WebGL texture uploads.
 
 The inspector extracts the JavaScript and WASM from the archive, checks them against the current link outputs and resolves all 29 GameManager functions, 25 Libretro entry points and three Dolphin hooks. [Build tests](../test/emulatorjs-build.mjs) cover stale packages and retries using a temporary local Git fixture.
 
@@ -52,13 +59,17 @@ The [browser test](../test/emulatorjs-browser.mjs) uses a temporary Chromium pro
 
 - [The build script](../scripts/build-emulatorjs.py) uses the pinned `Makefile.emulatorjs` and [Make overlay](dolphin.mk) for RetroArch objects and exports. It reads the Dolphin Ninja link plan to preserve its exact archives, SIMD, embedded system files, JIT helpers and pthread configuration. The frontend and core share one module and zlib implementation. Updating the toolchain or moving the checkout requires a fresh build tree.
 - RetroArch registers its animation loop before loading content. [The package startup adapter](startup.js) holds the first resume until the JSPI main entry point finishes and Dolphin reports a loaded game at the first video field. The staged frontend waits for the same promise before enabling game controls. WebAssembly-native long jumps let this entry point suspend through RetroArch initialization. The core supplies no configurable variables, so the generated copy of the RetroArch run loop guards the missing option manager and returns an empty option string with static lifetime.
-- RetroArch presents through WebGL 2 and submits audio through OpenAL. Software mode waits for Dolphin's CPU framebuffer every field. WebGPU mode allows one video field to run between frontend callbacks. The CPU stops at the field boundary. Input updates, state operations, reset and shutdown wait for it to finish. The dedicated-worker Libretro player keeps its software renderer and asynchronous lifecycle.
+- RetroArch owns timing, input and OpenAL audio. Software mode waits for Dolphin's CPU framebuffer every field. WebGPU readback allows one field in flight. Direct presentation can queue one more behind it so a long field need not block a browser callback. Each `retro_run` still authorizes only one field. Save, restore, reset and shutdown wait for the last field and the CPU's stop acknowledgement. The dedicated-worker Libretro player keeps its software renderer and asynchronous lifecycle.
 
 ### WebGPU rendering
 
-The [demo](player.js) installs `EJS_dolphinWebGPU` only for the WebGPU selection. The staged frontend awaits this hook before `callMain`. The [host](gpu.js) starts a module worker, passes the shared WASM memory, and forwards the Dolphin pthread's command ring descriptor. The native core selects `WebGPU-Real` with the device feature mask before initialization. The [replay worker](gpu-worker.js) uses the fork's pinned command consumer and shader code. It can keep draining commands while the browser thread waits for a state operation. Only one Dolphin instance runs.
+The [demo](player.js) installs `EJS_dolphinWebGPU` only for WebGPU. The staged frontend uses its `direct` flag to choose the RetroArch surface, then awaits its `start` hook before `callMain`. The [host](gpu.js) starts a module worker, passes the shared WASM memory, and forwards the Dolphin pthread's command ring descriptor. The native core selects `WebGPU-Real` with the device feature mask before initialization. The [replay worker](gpu-worker.js) uses the fork's pinned command consumer and shader code. It can keep draining commands while the browser thread waits for a state operation. Only one Dolphin instance runs.
 
-RetroArch still owns the visible canvas. The worker asynchronously copies a new 640 × 480 image into one of two readback buffers, converts to XRGB8888 when needed and transfers it to the host. The host writes complete frames into Libretro pixel storage and returns each buffer for reuse. If both slots are occupied, replay continues and skips a display update. After a state load, the host rejects delayed frames from the old timeline. This path preserves GameManager screenshots but costs a GPU readback, a CPU copy and a WebGL upload.
+**Direct** transfers the visible EmulatorJS canvas to the worker as an `OffscreenCanvas`. The fork's display scheduler copies completed GPU textures to its WebGPU swap chain. The worker returns counters and never allocates the presentation readback buffers. Loading a state discards queued pictures and advances the generation used to filter delayed messages. The visible canvas retains the EmulatorJS event handlers and recording target. GameManager encodes a PNG from that canvas only when a screenshot is requested.
+
+RetroArch keeps a separate hidden WebGL 2 canvas for initialization and its resize observer. The core checks Libretro duplicate-frame support, sends a single placeholder, then sends a null frame on each video callback. RetroArch shaders, rotation and overlays on this private surface cannot affect direct output. Use readback if those features are needed.
+
+**Readback** keeps RetroArch on the visible canvas. The worker asynchronously copies a new 640 × 480 image into one of two readback buffers, converts to XRGB8888 when needed and transfers it to the host. The host writes complete frames into Libretro pixel storage and returns each buffer for reuse. If both slots are occupied, replay continues and skips a display update. After a state load, the host rejects delayed frames from the old timeline. This path costs a GPU readback, a CPU copy and a WebGL upload.
 
 ## Limits
 

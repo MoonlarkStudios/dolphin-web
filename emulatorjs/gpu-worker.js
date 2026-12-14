@@ -2,6 +2,7 @@
 // consumer runs here. RetroArch owns the CPU, input, audio and display clock.
 const frameBytes = 640 * 480 * 4;
 const slots = [];
+let direct = false;
 let epoch = 0;
 let serial = 0;
 let stopped = false;
@@ -27,20 +28,20 @@ self.onmessage = async ({data}) => {
         wgpuUboPackEnabled = true;
         wgpuReplayPumpEnabled = true;
         // The vsync texture pool preserves render passes across command drains.
-        // Consume each completed texture here instead of starting another rAF.
         wgpuPresentVsync = true;
-        renderCanvas = new OffscreenCanvas(640, 480);
+        direct = data.canvas !== null;
+        renderCanvas = data.canvas ?? new OffscreenCanvas(640, 480);
         renderGpu = await createWebGpuPresenter(renderCanvas);
         renderBackend = 'webgpu';
         const {device} = renderGpu;
         device.addEventListener('uncapturederror', event => gpuError(event.error));
-        for (let i = 0; i < 2; ++i) {
+        for (let i = 0; !direct && i < 2; ++i) {
           slots.push({
             buffer:device.createBuffer({size:frameBytes, usage:GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ}),
             pixels:new ArrayBuffer(frameBytes)
           });
         }
-        self.postMessage({type:'ready', features:device.features.has('dual-source-blending') ? 3 : 1});
+        self.postMessage({type:'ready', direct, features:device.features.has('dual-source-blending') ? 3 : 1});
         break;
       }
       case 'webgpu-cmd-ring':
@@ -51,6 +52,9 @@ self.onmessage = async ({data}) => {
         slots[data.slot].pixels = data.pixels;
         break;
       case 'restore':
+        // Return any queued pre-load textures before the next worker rAF.
+        // Leave an in-progress render pass owned by Dolphin's command decoder.
+        if (direct && wgpuVsync.waiting) wgpuVsync.shown(wgpuVsync.takeNewest());
         epoch = data.epoch;
         wgpuNewFrames.reset();
         break;
@@ -60,10 +64,22 @@ self.onmessage = async ({data}) => {
   }
 };
 
+function frameStats(pending = 0) {
+  const {drawIdx, draw, present, missPipe, missBg, skipDraw} = webGpuExecStats;
+  return {epoch, serial:++serial, draws:drawIdx + draw, presents:present + pending, missPipe, missBg, skipDraw};
+}
+
+function presentLibretro(tag, tagEpoch) {
+  // Use the pinned presenter's worker rAF, including its hidden-tab fallback.
+  // It copies the pooled texture directly into the transferred canvas.
+  if (direct) return queueWgpuVsyncFrame(0, 0, false, tag, tagEpoch);
+  if (!wgpuVsync.queueFrame({tag, tagEpoch})) return false;
+  return readbackFrame(tag, tagEpoch);
+}
+
 // A slot stays busy until the browser thread returns its transferable buffer.
 // Dropping a display update when both slots are busy must never block replay.
-function presentLibretro(tag, tagEpoch) {
-  if (!wgpuVsync.queueFrame({tag, tagEpoch})) return false;
+function readbackFrame(tag, tagEpoch) {
   const frame = wgpuVsync.takeNewest();
   if (!frame) return false;
   try {
@@ -81,9 +97,7 @@ function presentLibretro(tag, tagEpoch) {
     const encoder = device.createCommandEncoder();
     encoder.copyTextureToBuffer({texture:tex}, {buffer, bytesPerRow:640 * 4}, [640, 480]);
     device.queue.submit([encoder.finish()]);
-    const {drawIdx, draw, present, missPipe, missBg, skipDraw} = webGpuExecStats;
-    const message = {type:'frame', slot, pixels, epoch, serial:++serial,
-      draws:drawIdx + draw, presents:present + 1, missPipe, missBg, skipDraw};
+    const message = {type:'frame', slot, pixels, ...frameStats(1)};
     buffer.mapAsync(GPUMapMode.READ).then(() => {
       const src = new Uint32Array(buffer.getMappedRange());
       const dst = new Uint32Array(pixels);

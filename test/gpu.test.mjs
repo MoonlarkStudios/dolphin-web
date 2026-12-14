@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { startDolphinGPU } from '../emulatorjs/gpu.js';
+import { capturePNG, startDolphinGPU } from '../emulatorjs/gpu.js';
 
 const bytes = 640 * 480 * 4;
-function fixture(enable = () => 16) {
+function fixture(enable = () => 16, display = null) {
   const threads = [new EventTarget(), new EventTarget()];
   const runtime = {
     PThread:{runningWorkers:[threads[0]], unusedWorkers:[threads[1]]},
@@ -17,10 +17,50 @@ function fixture(enable = () => 16) {
     postMessage(data, transfer) { messages.push(structuredClone(data, {transfer})); }
     terminate() { ++stops; }
   }
-  const ready = startDolphinGPU(runtime, error => errors.push(error), Replay);
-  const send = data => worker.onmessage({data});
+  const ready = startDolphinGPU(runtime, error => errors.push(error), {WorkerClass:Replay, display});
+  const send = data => worker.onmessage({data:{direct:display !== null, ...data}});
   return {ready, runtime, threads, messages, errors, send, stops:() => stops};
 }
+
+test('direct mode transfers the canvas once and receives only counters across state loads', async () => {
+  // A transferable stands in for OffscreenCanvas in Node.
+  const surface = new ArrayBuffer(8);
+  const f = fixture((_, direct) => direct === 1 ? 16 : 0, {transferControlToOffscreen:() => surface});
+  assert.equal(surface.byteLength, 0);
+  assert.equal(f.messages[0].canvas.byteLength, 8);
+  f.send({type:'ready', features:1});
+  await f.ready;
+  const show = (epoch, serial) => f.send({type:'presented', epoch, serial, draws:serial * 12});
+  show(0, 1);
+  f.runtime.resetDolphinGPU();
+  show(0, 2);
+  show(1, 4);
+  show(1, 3);
+  assert.equal(f.runtime.dolphinGPU.frames, 2);
+  assert.equal(f.runtime.dolphinGPU.readbacks, 0);
+  assert.equal(f.runtime.dolphinGPU.draws, 48);
+  assert.deepEqual(f.messages.map(m => m.type), ['init', 'restore']);
+  f.send({type:'frame', pixels:new ArrayBuffer(bytes)});
+  assert.equal(f.stops(), 1);
+  assert.match(f.errors[0].message, /Unexpected presentation mode/);
+});
+
+test('the GPU worker must confirm the requested mode before enabling the core', async () => {
+  const f = fixture();
+  f.send({type:'ready', features:1, direct:true});
+  await assert.rejects(f.ready, /mode mismatch/);
+  assert.equal(f.stops(), 1);
+});
+
+test('direct screenshot returns GameManager bytes and reports a failed PNG encode', async () => {
+  const bytes = new Uint8Array([137, 80, 78, 71]);
+  const canvas = {toBlob(callback, type) {
+    assert.equal(type, 'image/png');
+    callback(new Blob([bytes]));
+  }};
+  assert.deepEqual(await capturePNG(canvas), bytes);
+  await assert.rejects(capturePNG({toBlob:callback => callback(null)}), /capture failed/);
+});
 
 test('WebGPU starts before command relay and releases every pthread listener on stop', async () => {
   let mask;

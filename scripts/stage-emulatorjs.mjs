@@ -32,13 +32,22 @@ stage('src/emulator.js', [
                                 this.config.gameUrl.startsWith("blob:") && fileData.byteLength === fileData.buffer.byteLength
                         });`],
   ['    startGame() {', '    async startGame() {'],
+  // The Emscripten WebGL context must never claim the canvas that is
+  // transferred to the direct presenter. Keep all EJS handlers on that canvas.
+  ['canvas: this.canvas,', `canvas: this.getCore() === "dolphin" && window.EJS_dolphinWebGPU?.direct
+                ? document.createElement("canvas") : this.canvas,`],
   ['this.game.appendChild(this.canvas);', 'this.canvas.style.visibility = "";'],
   ['this.Module.callMain(args);', `this.canvas.style.visibility = "hidden";
             this.game.appendChild(this.canvas);
-            if (this.getCore() === "dolphin") await window.EJS_dolphinWebGPU?.(this.Module);
+            if (this.getCore() === "dolphin") await window.EJS_dolphinWebGPU?.start(this);
             await this.Module.callMain(args);
             if (this.Module.dolphinGPU?.active === false) throw Error("Dolphin WebGPU stopped during boot");`],
   ['    startGameError(message) {', '    startGameError(message) {\n        window.EJS_onGameError?.(message);'],
+  // The upstream RetroArch screenshot branch has no 1x callback. The
+  // direct canvas PNG already has native resolution at both 1x and 0.
+  [`if (imageUpscale === 0) {
+                    callback(blob, "png");`, `if (imageUpscale === 0 || (imageUpscale === 1 && this.Module.dolphinGPU?.direct)) {
+                    callback(blob, "png");`],
   ['if (this.debug || (window.location && ["localhost", "127.0.0.1"].includes(location.hostname))) this.checkForUpdates();', '']
 ]);
 
@@ -55,7 +64,9 @@ for (const path of modules) {
 const replay = adapt(worker, read(worker).toString(), [
   ['self.addEventListener("message", (event) => workerBusy.run(handleWorkerMessage, event));', ''],
   [`queueWgpuVsyncFrame(api?.getFrame?.() ?? 0, wgpuExactCapture.currentBoot(), !hardwareInputMarkerApplied,
-              presentFrameTag, presentFrameTagEpoch);`, 'presentLibretro(presentFrameTag, presentFrameTagEpoch);']
+              presentFrameTag, presentFrameTagEpoch);`, 'presentLibretro(presentFrameTag, presentFrameTagEpoch);'],
+  ['wgpuNewFrames.shown(f.tag, f.tagEpoch);', `wgpuNewFrames.shown(f.tag, f.tagEpoch);
+  self.postMessage({type:'presented', ...frameStats()});`]
 ]);
 writeFileSync(out + 'replay.js', replay + '\n' + readFileSync('emulatorjs/gpu-worker.js', 'utf8'));
 writeFileSync(out + 'host.js', readFileSync('emulatorjs/gpu.js'));

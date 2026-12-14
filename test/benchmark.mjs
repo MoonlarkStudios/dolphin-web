@@ -11,8 +11,13 @@ import { chromiumOptions, requireHardware } from './chromium.mjs';
 const { GAMECUBE_DISC:disc, GAMECUBE_STATE:state } = process.env;
 if (!disc || !state) throw Error('Set GAMECUBE_DISC and GAMECUBE_STATE to a matching disc and raw Dolphin save');
 const targets = process.argv.length > 2 ? process.argv.slice(2) : ['emulatorjs', 'webgpu'];
-if (targets.some(target => !['webgpu', 'software', 'emulatorjs', 'emulatorjs-webgpu'].includes(target))) {
-  throw Error('Expected emulatorjs, emulatorjs-webgpu, webgpu or software');
+const renderers = new Map([
+  ['emulatorjs', 'software'],
+  ['emulatorjs-webgpu', 'webgpu'],
+  ['emulatorjs-readback', 'webgpu-readback']
+]);
+if (targets.some(target => !renderers.has(target) && !['webgpu', 'software'].includes(target))) {
+  throw Error('Expected emulatorjs, emulatorjs-webgpu, emulatorjs-readback, webgpu or software');
 }
 if (statSync(state).size <= 28 || statSync(state).size > 64 * 1024 * 1024 - 28)
   throw Error('Invalid checkpoint size');
@@ -79,7 +84,8 @@ async function startRetroArch() {
 }
 
 async function trial(target, url, browser) {
-  const linked = target.startsWith('emulatorjs');
+  const linked = renderers.has(target);
+  const gpuMode = linked && renderers.get(target) !== 'software';
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   const errors = [];
   let optionalCacheAbsent = false;
@@ -119,7 +125,7 @@ async function trial(target, url, browser) {
   const cdp = await ctx.newCDPSession(page);
   const launch = performance.now();
   if (linked) {
-    if (target === 'emulatorjs-webgpu') await page.selectOption('#renderer', 'webgpu');
+    await page.selectOption('#renderer', renderers.get(target));
     await page.locator('footer input[type=file]').setInputFiles(disc);
     await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent));
     await page.evaluate(startRetroArch);
@@ -142,16 +148,19 @@ async function trial(target, url, browser) {
   });
   await page.waitForTimeout(5000);
   const gpuStats = () => page.evaluate(() => window.EJS_emulator.Module.dolphinGPU);
-  const before = target === 'emulatorjs-webgpu' && await gpuStats();
+  const before = gpuMode && await gpuStats();
   const metrics = await page.evaluate(measureCanvas, {seconds:12, clockHz:486000000});
-  if (target === 'emulatorjs-webgpu') {
+  if (gpuMode) {
     const after = await gpuStats();
     if (!before?.active || !after?.active || !before.epoch || before.epoch !== after.epoch)
       throw Error('WebGPU replay unavailable');
-    const gpu = {};
-    for (const key of ['draws', 'presents', 'frames', 'missPipe', 'missBg', 'skipDraw'])
+    const direct = target === 'emulatorjs-webgpu';
+    if (before.direct !== direct || after.direct !== direct) throw Error('Wrong presentation path');
+    const gpu = {direct};
+    for (const key of ['draws', 'presents', 'frames', 'readbacks', 'missPipe', 'missBg', 'skipDraw'])
       gpu[key] = after[key] - before[key];
     if (!(gpu.draws > 0 && gpu.presents > 0 && gpu.frames > 0)) throw Error('No WebGPU progress');
+    if (direct ? after.readbacks !== 0 : !(gpu.readbacks > 0)) throw Error('Unexpected framebuffer transfers');
     if (gpu.missPipe !== 0 || gpu.missBg !== 0 || gpu.skipDraw !== 0)
       throw Error('Incomplete WebGPU replay ' + JSON.stringify(gpu));
     metrics.gpu = gpu;
@@ -171,11 +180,11 @@ async function trial(target, url, browser) {
 }
 
 async function run(target) {
-  const server = await (target.startsWith('emulatorjs') ? serveEmulatorJS() : serve());
+  const server = await (renderers.has(target) ? serveEmulatorJS() : serve());
   let browser, timer;
   try {
     browser = await chromium.launch(chromiumOptions());
-    await requireHardware(browser, target.endsWith('webgpu'));
+    await requireHardware(browser, !['emulatorjs', 'software'].includes(target));
     const deadline = new Promise((_, reject) => {
       timer = setTimeout(() => reject(Error(target + ' benchmark timed out')), 100000);
     });

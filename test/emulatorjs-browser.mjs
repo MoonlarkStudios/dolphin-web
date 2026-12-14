@@ -8,8 +8,10 @@ import { chromiumOptions, requireHardware } from './chromium.mjs';
 const disc = process.env.GAMECUBE_DISC;
 if (!disc) throw Error('Set GAMECUBE_DISC to a local GameCube disc');
 const renderer = process.env.RENDERER || 'software';
-if (!['software', 'webgpu'].includes(renderer)) throw Error('Expected RENDERER=software or webgpu');
-const webgpu = renderer === 'webgpu';
+if (!['software', 'webgpu', 'webgpu-readback'].includes(renderer))
+  throw Error('Expected RENDERER=software, webgpu or webgpu-readback');
+const webgpu = renderer !== 'software';
+const direct = renderer === 'webgpu';
 const server = await serveEmulatorJS();
 let browser;
 async function runBrowser() {
@@ -47,7 +49,7 @@ async function runBrowser() {
         readFileSync('emulatorjs-build/dolphin-webgpu/replay.js', 'utf8')
     }));
     await unavailable.goto(server.url);
-    await unavailable.selectOption('#renderer', 'webgpu');
+    await unavailable.selectOption('#renderer', renderer);
     await unavailable.locator('input').setInputFiles(invalidDisc);
     await unavailable.locator('output').filter({hasText:'WebGPU unavailable'}).waitFor();
     await unavailable.waitForFunction(() => window.EJS_emulator.failedToStart);
@@ -67,6 +69,16 @@ async function runBrowser() {
   await bad.close();
   const page = await ctx.newPage();
   await page.addInitScript(observeDiscWrite);
+  if (direct) await page.addInitScript(() => {
+    // Verify the actual RetroArch WebGL driver as well as worker messages.
+    window.videoUploads = 0;
+    const gl = WebGL2RenderingContext.prototype;
+    const upload = gl.texSubImage2D;
+    gl.texSubImage2D = function(...args) {
+      if (this.canvas === window.EJS_emulator?.Module?.canvas) ++window.videoUploads;
+      return upload.apply(this, args);
+    };
+  });
   page.on('pageerror', e => {
     if (process.env.VERBOSE) console.log('Page error', e.stack);
     errors.push(e.message);
@@ -105,6 +117,12 @@ async function runBrowser() {
       null, {timeout:60000});
     assert.equal(await page.locator('output').textContent(), 'Running');
     assert.equal(await page.evaluate(() => !!window.EJS_emulator.Module.dolphinGPU?.active), webgpu);
+    assert.equal(await page.evaluate(() => {
+      const e = window.EJS_emulator;
+      return e.Module.canvas !== e.canvas && getComputedStyle(e.Module.canvas).visibility === 'hidden' &&
+        e.canvas.isConnected && getComputedStyle(e.canvas).visibility === 'visible' &&
+        e.canvas.width === 640 && e.canvas.height === 480 && e.Module.dolphinGPU?.direct;
+    }), direct);
     const write = await page.evaluate(() => window.discWrite);
     assert.ok(write?.shared, 'MEMFS did not reuse the local disc buffer');
     assert.equal(write.bytes, statSync(disc).size);
@@ -138,16 +156,28 @@ async function runBrowser() {
     const gpu = c.dolphinGPU;
     const pictures = () => gpu ? gpu.frames : c._GetFrame();
     const frame = () => m.getFrameNum();
+    const fieldRate = c._retro_get_region() === 1 ? 50 : 60000 / 1001;
     const images = new Set();
+    let uploads, firstField;
     const canvas = document.createElement('canvas');
     canvas.width = 80;
     canvas.height = 60;
     const context = canvas.getContext('2d', {willReadFrequently:true});
     for (const target of [120, 300, 480, 660, 840, 1020]) {
       await until(() => frame() >= target, 'frame ' + target);
+      if (gpu?.direct) {
+        uploads ??= window.videoUploads;
+        check(uploads === window.videoUploads, 'Unexpected WebGL texture upload in direct mode');
+        // Drain the bounded queue at both samples. The guest must advance
+        // one VI per frontend iteration even when fields finish in pairs.
+        firstField ??= {ticks:ticks(), frame:frame()};
+        const fields = (ticks() - firstField.ticks) * fieldRate / 486000000;
+        check(Math.abs(fields - (frame() - firstField.frame)) < 3, 'Guest and frontend field counts diverged');
+      }
       const png = await Promise.race([m.screenshot(), wait(5000).then(() => null)]);
-      check(png && png.length > 64, 'No RetroArch screenshot');
+      check(png && png.length > 64, 'No GameManager screenshot');
       const bitmap = await createImageBitmap(new Blob([png], {type:'image/png'}));
+      if (gpu?.direct) check(bitmap.width === 640 && bitmap.height === 480, 'Captured the wrong surface');
       context.drawImage(bitmap, 0, 0, 80, 60);
       bitmap.close();
       const data = context.getImageData(0, 0, 80, 60).data;
@@ -184,7 +214,8 @@ async function runBrowser() {
     await wait(2000);
     sync();
     if (gpu) check(gpu.active && gpu.draws > 0 && gpu.presents >= gpu.frames, 'WebGPU did not draw');
-    const measured = {frames:frame(), pictures:pictures(), draws:gpu?.draws, jitBlocks:c._GetPpcWasmBlockRunCount()>>>0,
+    const measured = {frames:frame(), pictures:pictures(), draws:gpu?.draws, readbacks:gpu?.readbacks,
+      jitBlocks:c._GetPpcWasmBlockRunCount()>>>0,
       images:images.size, ...window.outputStats};
     // Keep a sentinel for another ID of the same file type. Exercise the real
     // toolbar and read back IndexedDB rather than trusting the success toast.
@@ -202,6 +233,18 @@ async function runBrowser() {
     const before = ticks();
     await wait(250);
     check(ticks() === before && m.supportsStates(), 'Pause or state support failed');
+    if (gpu?.direct) {
+      // With no guest frames being produced the visible canvas must remain
+      // available to GameManager and to the toolbar's screenshot action.
+      for (const source of ['canvas', 'retroarch']) {
+        const shot = await Promise.race([e.takeScreenshot(source, 'png', 1), wait(5000)]);
+        check(shot?.blob, 'Missing paused screenshot from ' + source);
+        const bitmap = await createImageBitmap(shot.blob);
+        check(bitmap.width === 640 && bitmap.height === 480, 'Lost the paused surface');
+        bitmap.close();
+      }
+      check(ticks() === before, 'Screenshot advanced the game');
+    }
     const state = m.getState();
     check(state.byteLength >= 64*1024*1024, 'Missing save payload');
     m.toggleMainLoop(1);
@@ -226,6 +269,7 @@ async function runBrowser() {
   });
   console.log(results);
   assert.ok(results.pictures > 0 && results.images >= 2 && results.nonSilent > 0 && results.jitBlocks > 0);
+  if (webgpu) assert.ok(direct ? results.readbacks === 0 : results.readbacks > 0);
   await closeDisc();
   await openDisc();
   assert.ok(await page.evaluate(async () => {

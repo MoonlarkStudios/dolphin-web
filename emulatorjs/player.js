@@ -26,7 +26,8 @@ input.onchange = async () => {
 
   const url = URL.createObjectURL(file);
   renderer.disabled = true;
-  const webgpu = renderer.value === 'webgpu';
+  const direct = renderer.value === 'webgpu';
+  const webgpu = direct || renderer.value === 'webgpu-readback';
   let loading = true;
   const fail = error => {
     if (!loading) return;
@@ -49,14 +50,24 @@ input.onchange = async () => {
     status.textContent = message;
   };
   if (webgpu) {
-    window.EJS_dolphinWebGPU = async runtime => {
+    const start = async ({Module:runtime, canvas, gameManager}) => {
       try {
-        const {startDolphinGPU} = await import('/data/cores/dolphin-webgpu/host.js');
+        const {startDolphinGPU, capturePNG} = await import('/data/cores/dolphin-webgpu/host.js');
+        if (direct) {
+          // RetroArch's ResizeObserver requires a nonzero DOM surface even
+          // when the worker is responsible for all visible output.
+          runtime.canvas.style.cssText = 'position:absolute;visibility:hidden;width:4px;height:3px';
+          canvas.after(runtime.canvas);
+          canvas.width = 640;
+          canvas.height = 480;
+          canvas.style.objectFit = 'contain';
+          gameManager.screenshot = () => capturePNG(canvas);
+        }
         await startDolphinGPU(runtime, error => {
           if (loading) return fail(error);
           console.error(error);
           stop('WebGPU stopped. Close and try Software.');
-        });
+        }, {display:direct ? canvas : null});
         window.addEventListener('pagehide', event => {
           if (!event.persisted) runtime.stopDolphinGPU();
         }, {once:true});
@@ -65,6 +76,7 @@ input.onchange = async () => {
         throw error;
       }
     };
+    window.EJS_dolphinWebGPU = {direct, start};
   }
   // The loader dynamically inserts the remaining scripts and stylesheets.
   window.addEventListener('error', event => {
