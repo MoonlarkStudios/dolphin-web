@@ -5,6 +5,7 @@ import { statSync } from 'node:fs';
 import { serve } from '../scripts/serve.mjs';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { measureCanvas } from './measure-canvas.mjs';
+import { beginBrowserProfile, installProfile, observeStandalone } from './profile.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
 import { chromiumOptions, requireHardware } from './chromium.mjs';
 
@@ -15,6 +16,14 @@ if (!Number.isInteger(seconds) || seconds < 4 || seconds > 600 || seconds % 4)
 const holdA = process.env.BENCH_HOLD_A === '1';
 if (!disc || !state) throw Error('Set GAMECUBE_DISC and GAMECUBE_STATE to a matching disc and raw Dolphin save');
 const targets = process.argv.length > 2 ? process.argv.slice(2) : ['emulatorjs', 'webgpu'];
+const profile = process.env.BENCH_PROFILE;
+const control = process.env.BENCH_CONTROL;
+const controls = new Map([['inline-jit', 'webgpu'], ['gpu-spin', 'emulatorjs-webgpu']]);
+if (control !== undefined && (!profile || targets.some(t => t !== controls.get(control))))
+  throw Error('BENCH_CONTROL requires a profile of webgpu (inline-jit) or emulatorjs-webgpu (gpu-spin)');
+if (profile !== undefined && (!['on', 'no-capture'].includes(profile) ||
+    targets.some(target => !['webgpu', 'emulatorjs-webgpu'].includes(target))))
+  throw Error('BENCH_PROFILE requires on or no-capture and direct WebGPU targets only');
 const renderers = new Map([
   ['emulatorjs', 'software'],
   ['emulatorjs-webgpu', 'webgpu'],
@@ -125,6 +134,7 @@ async function trial(target, url, browser) {
     if (/Dolphin Libretro:|block not installed|Aborted\(|Failed to start game/.test(msg.text())) errors.push(msg.text());
   });
   if (linked) await page.addInitScript(observeDiscWrite);
+  else if (profile) await page.addInitScript(observeStandalone, control === 'inline-jit');
   await page.goto(url);
   await page.evaluate(() => {
     document.querySelector('#view').style.cssText = 'width:640px;height:480px';
@@ -153,6 +163,11 @@ async function trial(target, url, browser) {
   const write = await page.evaluate(() => window.discWrite);
   if (linked && write?.bytes !== statSync(disc).size) throw Error('Disc write not observed');
   await page.waitForTimeout(3000);
+  if (control === 'gpu-spin') {
+    // Same 200 µs idle spin budget as the standalone V8 host. The FIFO
+    // reads this atomic setting on every idle loop, including after restore.
+    await page.evaluate(() => window.EJS_emulator.Module._DolphinWeb_SetGpuSpinBudget(200));
+  }
   await page.locator('#state').setInputFiles(state);
   await page.evaluate(async () => {
     const bytes = await document.querySelector('#state').files[0].arrayBuffer();
@@ -163,7 +178,10 @@ async function trial(target, url, browser) {
   await page.waitForTimeout(5000);
   const gpuStats = () => page.evaluate(() => window.EJS_emulator.Module.dolphinGPU);
   const before = gpuMode && await gpuStats();
-  const metrics = await page.evaluate(measureCanvas, {seconds, clockHz:486000000});
+  if (profile) await page.evaluate(installProfile);
+  const finish = profile && await beginBrowserProfile(browser, cdp);
+  const metrics = await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
+  if (profile) metrics.profile.browser = await finish();
   if (gpuMode) {
     const after = await gpuStats();
     if (!before?.active || !after?.active || !before.epoch || before.epoch !== after.epoch)
@@ -185,7 +203,7 @@ async function trial(target, url, browser) {
   });
   if (failure || errors.length) throw Error(failure || errors[0]);
   return {
-    target, browser:browser.version(), bootMs, holdA,
+    target, browser:browser.version(), bootMs, holdA, ...(control && {control}),
     ...(!linked && {optionalCacheAbsent}),
     ...(linked && {discShared:write.shared, discWriteMs:Math.round(write.ms*100)/100,
       startupBackingMiB:Math.round(backingStorageSize/1048576)}),

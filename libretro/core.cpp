@@ -87,6 +87,35 @@ unsigned observed_stops;
 // field. Only retro_run adds work and only the emulation thread consumes it.
 std::atomic<unsigned> direct_fields;
 
+// Benchmark-only wall times on the host thread. The CPU and replay worker
+// can be running concurrently. No clock reads while profiling is off.
+struct RunProfile {
+  bool active = false;
+  unsigned calls = 0, continued = 0, full = 0, overBudget = 0;
+  double total = 0, longest = 0, queue = 0, pads = 0, sync = 0, video = 0, audio = 0, resume = 0;
+} profile;
+
+struct RunTimer {
+  const double start = profile.active ? emscripten_get_now() : 0;
+  double last = start;
+
+  void mark(double& time) {
+    if (!profile.active) return;
+    const double now = emscripten_get_now();
+    time += now - last;
+    last = now;
+  }
+
+  ~RunTimer() {
+    if (!profile.active) return;
+    const double ms = emscripten_get_now() - start;
+    ++profile.calls;
+    profile.total += ms;
+    profile.longest = std::max(profile.longest, ms);
+    if (ms > (pal ? 20.0 : 1001.0 / 60)) ++profile.overBudget;
+  }
+};
+
 void shutdown(const char* reason) {
   std::fprintf(stderr, "Dolphin Libretro: %s\n", reason);
   failed = true;
@@ -345,25 +374,34 @@ ENTRY void retro_run() {
     shutdown("Missing frontend callbacks");
     return;
   }
+  RunTimer timer;
   if (direct_video) {
     // A slow field can be followed by a short duplicate. Let the second
     // run without blocking the browser at the first boundary. SetPadState
     // publishes locked snapshots and the mixer supports concurrent pulls.
+    if (profile.active && direct_fields.load() == 2) ++profile.full;
     if (!wait_for<false>([] { return direct_fields.load() < 2; }, 10)) {
       shutdown("Direct video queue stalled");
       return;
     }
+    timer.mark(profile.queue);
     update_pads();
+    timer.mark(profile.pads);
     unsigned running = 1;
     if (direct_fields.compare_exchange_strong(running, 2)) {
+      if (profile.active) ++profile.continued;
       PumpHostJobs();
+      timer.mark(profile.sync);
       present();
+      timer.mark(profile.video);
       mix_audio();
+      timer.mark(profile.audio);
       return;
     }
     // The CPU already committed to Break(). Acknowledge before restarting.
     if (!finish_field()) return;
     direct_fields.store(1);
+    timer.mark(profile.sync);
   } else {
     if (!finish_field()) return;
     update_pads();
@@ -379,8 +417,30 @@ ENTRY void retro_run() {
     if (!finish_field()) return;
   }
   present();
+  timer.mark(profile.video);
   mix_audio();
+  timer.mark(profile.audio);
   if (webgpu && !failed) start_field();
+  timer.mark(profile.resume);
+}
+
+// Only the linked frontend exports this hook. Take snapshots synchronously
+// between callbacks so no data is shared with an emulation pthread.
+extern "C" const char* DolphinWeb_Profile(int begin) {
+  if (!loaded || failed || !direct_video || profile.active == (begin != 0)) return nullptr;
+  if (begin) {
+    profile = {};
+    profile.active = true;
+    return "started";
+  }
+  profile.active = false;
+  static char json[512];
+  const int size = std::snprintf(json, sizeof(json),
+      R"({"calls":%u,"continued":%u,"full":%u,"overBudget":%u,"total":%.3f,"longest":%.3f,)"
+      R"("queue":%.3f,"pads":%.3f,"sync":%.3f,"video":%.3f,"audio":%.3f,"resume":%.3f})",
+      profile.calls, profile.continued, profile.full, profile.overBudget, profile.total,
+      profile.longest, profile.queue, profile.pads, profile.sync, profile.video, profile.audio, profile.resume);
+  return size > 0 && size < static_cast<int>(sizeof(json)) ? json : nullptr;
 }
 
 ENTRY void retro_reset() {
@@ -402,6 +462,7 @@ extern "C" int DolphinWeb_ResetPressed() {
 
 ENTRY void retro_unload_game() {
   if (!loaded) return;
+  profile.active = false;
   if (!control(Stop) && !failed) shutdown("Stop failed");
   field_hook.reset();
   loaded = false;

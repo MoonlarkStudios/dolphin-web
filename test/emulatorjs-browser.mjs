@@ -157,6 +157,13 @@ async function runBrowser() {
     const pictures = () => gpu ? gpu.frames : c._GetFrame();
     const frame = () => m.getFrameNum();
     const fieldRate = c._retro_get_region() === 1 ? 50 : 60000 / 1001;
+    check(!c._DolphinWeb_Profile(0), 'Stopped an inactive profile');
+    if (gpu?.direct) {
+      check(c._DolphinWeb_Profile(1), 'Cannot start profiling');
+      check(!c._DolphinWeb_Profile(1), 'Overwrote an active profile');
+    } else {
+      check(!c._DolphinWeb_Profile(1), 'Profiling requires direct mode');
+    }
     const images = new Set();
     let uploads, firstField;
     const canvas = document.createElement('canvas');
@@ -191,6 +198,14 @@ async function runBrowser() {
       if (max - min > 10) images.add(hash);
       sync();
       console.log('Progress',frame(),pictures(),c._GetPpcWasmBlockRunCount(),images.size);
+    }
+    if (gpu?.direct) {
+      const p = JSON.parse(c.UTF8ToString(c._DolphinWeb_Profile(0)));
+      const measured = p.queue + p.pads + p.sync + p.video + p.audio + p.resume;
+      check(p.calls > 0 && p.full <= p.calls && p.continued <= p.calls && p.overBudget <= p.calls,
+        'Invalid field counts');
+      check(measured > 0 && measured <= p.total + 0.01 && p.longest <= p.total, 'Invalid field timing');
+      check(!c._DolphinWeb_Profile(0), 'Reused a stale profile');
     }
     // Read Dolphin's port-zero SI poll, downstream of both input adapters.
     const polled = (bit, down) => {

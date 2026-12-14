@@ -1,0 +1,89 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {runInNewContext} from 'node:vm';
+import {browserDelta, installProfile, observeStandalone} from './profile.mjs';
+import {measureCanvas} from './measure-canvas.mjs';
+
+const baseline = {
+  times:{Timestamp:20, TaskDuration:6, ThreadTime:4},
+  processInfo:[{type:'renderer', id:5, cpuTime:10}, {type:'GPU', id:6, cpuTime:3},
+    {type:'renderer', id:7, cpuTime:4}]
+};
+const next = {
+  times:{Timestamp:30, TaskDuration:12, ThreadTime:9},
+  processInfo:[{type:'renderer', id:7, cpuTime:8}, {type:'renderer', id:5, cpuTime:20},
+    {type:'GPU', id:6, cpuTime:4}]
+};
+
+test('profile pairs processes across snapshots and keeps concurrent CPU times separate', () => {
+  assert.deepEqual(browserDelta(baseline, next),
+    {seconds:10, mainTask:6, mainCpu:5, rendererCpu:14, gpuProcessCpu:1});
+});
+
+test('profile rejects incomplete counters and process churn', () => {
+  for (const edit of [
+    x => { delete x.times.ThreadTime; },
+    x => { x.times.Timestamp = 20; },
+    x => { x.processInfo[0].id++; },
+    x => { x.processInfo.pop(); }
+  ]) {
+    const invalid = structuredClone(next);
+    edit(invalid);
+    assert.throws(() => browserDelta(baseline, invalid));
+  }
+});
+
+test('standalone probe checks the requested compiler mode and counts through a JIT wrap', () => {
+  const frame = {
+    Worker:class extends EventTarget { postMessage() {} },
+    location:new URL('http://localhost/player/frame.html?video=wgpu'),
+    history:{replaceState(_, __, url) { frame.location = url; }}, URL
+  };
+  frame.window = frame;
+  runInNewContext('(' + observeStandalone + ')(true)', frame);
+  assert.equal(frame.location.search, '?video=wgpu&jitoffthread=0');
+  const worker = new frame.Worker();
+  const load = jitOffThread => worker.postMessage({type:'load', payload:{jitOffThread}});
+  assert.throws(() => load(true), /JIT settings/);
+  load(false);
+  const reply = (ppcWasmBlockRunCount, presentationLifetimeFrameCount) =>
+    worker.dispatchEvent(new MessageEvent('message', {data:{ppcWasmBlockRunCount, presentationLifetimeFrameCount}}));
+  reply(0xfffffff0, 30);
+  let now = 0, pulse;
+  const scene = {stick() { now += 1; }};
+  runInNewContext('(' + installProfile + ')()', {
+    window:{scene}, document:{querySelector:() => ({contentWindow:frame})}, performance:{now:() => now},
+    requestAnimationFrame(fn) { pulse = fn; }, cancelAnimationFrame() {}
+  });
+  const probe = scene.startProfile();
+  pulse();
+  now = 30;
+  pulse();
+  reply(10, 32);
+  probe.stick(0);
+  reply(20, 33);
+  assert.deepEqual({...probe.stop()}, {
+    animationCallbacks:2, animationGapP95Ms:30, animationGapsOver25Ms:1,
+    inputMs:1, blocks:36, presentations:3, jitOffThread:false
+  });
+});
+
+test('no-capture control retains timed inputs and guest progress checks, omitting image metrics', async () => {
+  let now = 0;
+  const moves = [];
+  const scene = {
+    canvas:{}, ticks:() => now, stick:x => moves.push(x), audioRunning:() => true,
+    startProfile:() => ({stick:scene.stick, stop:() => ({blocks:4})})
+  };
+  const run = () => runInNewContext('(' + measureCanvas + ')({seconds:4,clockHz:1000,captureVideo:false})', {
+    window:{scene}, document:{createElement:() => ({})}, performance:{now:() => now},
+    OffscreenCanvas:class { getContext() {} }, setTimeout(fn, ms) { now += ms; fn(); }
+  });
+  const result = await run();
+  assert.equal(result.speedPercent, 100);
+  assert.equal(result.profile.captureVideo, false);
+  assert.equal('changedHz' in result, false);
+  assert.deepEqual(moves, [1, -1, 1, 0, 0]);
+  scene.ticks = () => 0;
+  await assert.rejects(run(), /No gameplay progress/);
+});

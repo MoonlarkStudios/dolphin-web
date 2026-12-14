@@ -2,6 +2,23 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 3I profiling
+
+Waiting for the guest dominated the linked player's browser thread. Across two additional checkpoints, **97–99% of the time inside `retro_run`** went to the two-field queue. Both runs used direct WebGPU and recorded zero framebuffer readbacks, missing pipelines, missing bind groups or skipped draws.
+
+| Saved scene | Guest speed, linked / standalone | Main thread CPU, linked / standalone | Linked queue wait | Full at entry | Missed video callbacks, linked / standalone |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A | 69.84% / 90.29% | 98.3% / 4.3% | 54.72 s | 96.3% | 364 / 5 |
+| B | 86.72% / 95.95% | 78.4% / 4.3% | 41.87 s | 71.5% | 442 / 2 |
+
+Each cell comes from one 60-second trial per player and scene on the Phase 3G machine, with five seconds of warmup, active audio and the repeated stick and A sequence. The independent animation probe counted 2,513 and 3,119 callbacks on the linked player, exactly matching the number of core calls. Standalone received 3,600 callbacks in both trials. The linked video and audio callbacks together took 0.66 s and 1.05 s respectively. Input scripting and verification took another 2.11 s and 1.46 s outside those calls.
+
+With canvas sampling disabled and player order reversed, the linked player still spent 56.30 s and 42.90 s waiting. The linked / standalone speeds were 73.13% / 82.09% and 86.33% / 98.60%. Speeds varied across runs. Identical wall-clock inputs can produce different guest workloads.
+
+Two further controls per scene each changed one setting with capture off. Moving standalone JIT compilation onto the emulation thread gave 94.95% and 90.14% guest speed. Giving the linked GPU thread the standalone idle spin budget gave 73.18% and 81.40%. Neither setting consistently closed the gap across scenes.
+
+The [adapter](libretro/core.cpp) waits synchronously when both slots are occupied. Emscripten implements the browser thread's timed futex wait by spinning and servicing queued work. A busy browser thread can miss video callbacks even while the WebGPU worker presents. Time waiting overlaps guest work, so eliminating that spin cannot be assumed to recover the same amount of guest time. [Reproduce the profiles](#profiling-direct-webgpu) to evaluate changes to scheduling and guest throughput separately.
+
 ## Phase 3G results
 
 Direct presentation recorded a median of **28.91 changed images per second**, compared with 24.13 for the same build using readback. The standalone player reached 29.50. Direct mode removed all full-frame transfers from the worker to the browser thread. The readback path transferred a median of 323 images per sample, about 379 MiB at 640 × 480 × 4 bytes.
@@ -83,6 +100,28 @@ BENCH_SECONDS=60 BENCH_HOLD_A=1 npm run bench:gamecube -- emulatorjs-webgpu webg
 ```
 
 Confirm the scene and appropriate controls before interpreting the results. Scripted steering can lead to different paths or collisions. The benchmark measures guest speed and visible changes throughout the sample, including any transitions.
+
+### Profiling direct WebGPU
+
+After setting the paths above, run the same checkpoint with both players. Reverse their order for the control. Use a new process for each trial and leave the machine idle. Omit the profile variables for the original benchmark.
+
+```sh
+export BENCH_SECONDS=60 BENCH_HOLD_A=1
+BENCH_PROFILE=on npm run bench:gamecube -- emulatorjs-webgpu webgpu
+BENCH_PROFILE=no-capture npm run bench:gamecube -- webgpu emulatorjs-webgpu
+BENCH_PROFILE=no-capture BENCH_CONTROL=inline-jit npm run bench:gamecube -- webgpu
+BENCH_PROFILE=no-capture BENCH_CONTROL=gpu-spin npm run bench:gamecube -- emulatorjs-webgpu
+```
+
+The [profiler](test/profile.mjs) runs only for these two direct WebGPU targets. The no-capture control skips the canvas stream, pixel sampling and video callback checks. It omits image metrics and still requires advancing guest ticks, audio, animation callbacks, compiled block execution and presentation progress.
+
+Compare each optional control to the corresponding player's regular no-capture sample. The inline control uses the fork's `jitoffthread=0` setting and checks the standalone worker's load request. The GPU control sets the linked Dolphin GPU thread's idle spin budget to 200 microseconds before restoring the save. This matches the standalone host's default. It affects the emulated GPU's FIFO thread and leaves the browser thread's field queue unchanged.
+
+- `profile.browser` reports seconds from Chromium performance counters. Divide each delta by its own `seconds` interval, which brackets playback and can include stream startup. `mainTask` is elapsed time in browser main-thread tasks. `mainCpu` measures CPU time on that thread. `rendererCpu` includes the main thread and concurrent renderer threads. `gpuProcessCpu` is CPU time in the GPU process. None of these measures device utilization.
+- `profile.run` measures wall milliseconds inside the linked core's `retro_run`. `full` counts calls arriving with two fields pending. `queue` includes waiting for a slot and servicing host jobs. `continued` counts fields added to a running guest. `sync` covers either pumping jobs or acknowledging a stopped guest. `pads`, `video`, `audio` and `resume` cover the remaining stages. The video callback sends duplicates to RetroArch while another worker presents WebGPU frames. `overBudget` counts calls longer than one nominal field.
+- The animation callback probe runs independently of the video stream. `inputMs` includes any guest synchronization used to verify input. `blocks` counts compiled PowerPC block entries, which can differ in cost and instruction count. The standalone player supplies periodic worker snapshots, including its own presentation count. The linked player drains pending fields before reading the counters. Use the canvas sampler for comparisons of visible changes.
+
+The browser counters, core timers and guest execution overlap. A full queue shows the host waiting for the guest. It cannot identify which guest thread or device limited throughput.
 
 ## Reading the results
 

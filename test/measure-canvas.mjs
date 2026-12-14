@@ -1,8 +1,8 @@
 // Runs inside the browser. A core counter can advance even when the displayed
 // image is unchanged. Sample the canvas the same way on both rendering paths.
-export async function measureCanvas({seconds, clockHz}) {
-  const {canvas, ticks, stick, audioRunning} = window.scene;
-  const stream = canvas.captureStream(60);
+export async function measureCanvas({seconds, clockHz, captureVideo = true}) {
+  const {canvas, ticks, stick, audioRunning, startProfile} = window.scene;
+  const stream = captureVideo ? canvas.captureStream(60) : null;
   const video = document.createElement('video');
   video.muted = true;
   video.srcObject = stream;
@@ -35,34 +35,41 @@ export async function measureCanvas({seconds, clockHz}) {
     capture = video.requestVideoFrameCallback(observe);
   };
   try {
-    await video.play();
+    if (stream) await video.play();
     if (!audioRunning()) throw Error('Audio is suspended');
     const startTicks = ticks();
+    const probe = startProfile?.();
+    const move = probe?.stick ?? stick;
     const start = performance.now();
     const until = ms => new Promise(resolve => setTimeout(resolve, start + ms - performance.now()));
-    capture = video.requestVideoFrameCallback(observe);
+    if (stream) capture = video.requestVideoFrameCallback(observe);
     // Repeat the Phase 3A movement every four seconds.
     for (let at = 0; at < seconds * 1000; at += 4000) {
       for (const [offset, x] of [[300, 1], [950, -1], [2250, 1], [2900, 0]]) {
         await until(at + offset);
-        stick(x);
+        move(x);
       }
     }
     await until(seconds * 1000);
     const wall = (performance.now() - start) / 1000;
     const elapsed = (ticks() - startTicks) / clockHz;
-    if (!(elapsed > 0) || !gaps.length || !audioRunning()) throw Error('No gameplay progress, audio or changing video');
+    const profile = probe?.stop();
+    if (!(elapsed > 0) || (captureVideo && !gaps.length) || !audioRunning())
+      throw Error('No gameplay progress, audio or changing video');
     gaps.sort((a, b) => a - b);
     const round = n => Math.round(n * 100) / 100;
     return {
       seconds:round(wall), speedPercent:round(100 * elapsed / wall),
-      observedHz:round(seen / wall), changedHz:round(changes / wall),
-      changeGapP95Ms:round(gaps[Math.ceil(gaps.length * 0.95) - 1]),
-      missedCallbacks:lastFrame - firstFrame + 1 - seen
+      ...(profile && {profile:{captureVideo, ...profile}}),
+      ...(captureVideo && {
+        observedHz:round(seen / wall), changedHz:round(changes / wall),
+        changeGapP95Ms:round(gaps[Math.ceil(gaps.length * 0.95) - 1]),
+        missedCallbacks:lastFrame - firstFrame + 1 - seen
+      })
     };
   } finally {
     if (capture !== undefined) video.cancelVideoFrameCallback(capture);
-    stream.getTracks().forEach(track => track.stop());
+    stream?.getTracks().forEach(track => track.stop());
     video.srcObject = null;
     stick(0);
   }
