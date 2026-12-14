@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
+const types = { '.data': 'application/octet-stream', '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
 export async function serve(port = 0) {
   const routes = new Map([['/', 'demo/index.html'], ['/demo.js', 'demo/demo.js']]);
   for (const name of readdirSync('dist', { recursive: true })) {
@@ -12,7 +12,7 @@ export async function serve(port = 0) {
   return serveFiles(routes, port);
 }
 
-export async function serveFiles(routes, port = 0) {
+export async function serveFiles(routes, port = 0, {blobScripts = false} = {}) {
   const server = createServer((req, res) => {
     const path = routes.get(req.url.split('?')[0]);
     if (!path || !['GET', 'HEAD'].includes(req.method)) {
@@ -24,7 +24,7 @@ export async function serveFiles(routes, port = 0) {
       'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'require-corp',
       'Cache-Control': 'no-store',
-      'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'"
+      'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'" + (blobScripts ? ' blob:' : '') + "; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'"
     });
     res.end(req.method === 'HEAD' ? undefined : readFileSync(path));
   });

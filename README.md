@@ -2,7 +2,9 @@
 
 An experimental TypeScript library for running local GameCube discs in the browser. It wraps a pinned [wasm-dolphin revision](https://github.com/Remenby31/wasm-dolphin/tree/aff2fd53b0a5d28c6615c83607978d6e80bcd54f). It has no catalog, user account, backend or ROMD dependency.
 
-**Status** — A single GameCube RVZ has been exercised in Chromium on Linux using hardware acceleration. The initial benchmark found about 30 changed images per second with WebGPU and six with software in one scene. Both ran at roughly 100% emulation speed. The sample is too small to predict compatibility across games or devices. Wii input and gameplay are outside this prototype. See [EmulatorJS compatibility](EMULATORJS.md) for what a core port would require.
+**Status** — A single GameCube RVZ has been exercised in Chromium on Linux using hardware acceleration. The initial benchmark found about 30 changed images per second with WebGPU and six with software in one scene. Both ran at roughly 100% emulation speed. The sample is too small to predict compatibility across games or devices. Wii input and gameplay are outside this prototype. See [EmulatorJS compatibility](EMULATORJS.md) for the three build targets.
+
+**Phase 3D** — The [threaded EmulatorJS core](emulatorjs/README.md) links Dolphin with RetroArch 1.21.0 for EmulatorJS 4.2.3. It includes a local player and a real-disc browser test. Use `npm run demo:emulatorjs` after the source build.
 
 **Phase 3C** — The optional [Libretro prototype](libretro/README.md) builds a second WASM module from the same Dolphin sources. It has a small keyboard-driven player, a Libretro ABI check and a Chromium test with local discs. Use `npm run demo:libretro` after that build. The usual player still uses the standalone browser runtime.
 

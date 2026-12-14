@@ -1,0 +1,16 @@
+# Use the same zlib-ng as the core. Do not pull another zlib into the link.
+CFLAGS := -sSUPPORT_LONGJMP=wasm $(subst -s USE_ZLIB=1,,$(CFLAGS)) -I$(DOLPHIN_BUILD)/Externals/zlib-ng/zlib-ng
+# The stock OpenAL make rule forces full Asyncify. Only the outer lifecycle
+# calls suspend with JSPI. Keep RetroArch's animation frame callback synchronous.
+DEFINES := $(filter-out -DEMSCRIPTEN_ASYNCIFY -DEMSCRIPTEN_FULL_ASYNCIFY,$(DEFINES))
+$(RARCH_OBJ): $(lastword $(MAKEFILE_LIST))
+.PHONY: frontend
+frontend: $(RARCH_OBJ)
+	$(file >$(OUT)/frontend.rsp,$(RARCH_OBJ))
+	$(file >$(OUT)/exports.txt,$(EXPORTED_FUNCTIONS))
+	$(file >$(OUT)/runtime.txt,$(EXPORTS))
+	@echo "Built $(words $(RARCH_OBJ)) RetroArch objects"
+
+$(OBJDIR)/runloop.o: $(OUT)/runloop.c
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) $(DEFINES) -c -o $@ $<

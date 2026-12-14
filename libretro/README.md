@@ -44,4 +44,4 @@ The probe verifies one video callback and input poll per run, controller connect
 
 ## Scope
 
-Tested with one NTSC GameCube RVZ on Linux Chromium. Other games, regions, formats and browsers need qualification. The optional cheat and memory interfaces are empty and special loads are rejected. Wii controls, hardware rendering, disc swaps and native shared-library builds are outside this prototype. See [EmulatorJS compatibility](../EMULATORJS.md) for the remaining frontend integration. Keep binaries private and follow the [upstream build and source notices](../README.md#verify).
+Tested with one NTSC GameCube RVZ on Linux Chromium. Other games, regions, formats and browsers need qualification. The optional cheat and memory interfaces are empty and special loads are rejected. Wii controls, hardware rendering, disc swaps and native shared-library builds are outside this prototype. See [the separate EmulatorJS build](../emulatorjs/README.md) for RetroArch integration. Keep binaries private and follow the [upstream build and source notices](../README.md#verify).

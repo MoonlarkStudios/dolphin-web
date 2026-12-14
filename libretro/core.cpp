@@ -110,7 +110,11 @@ bool control(Operation action) {
   const int id = RequestCoreControl(action, action == Stop ? nullptr : scratch);
   if (id <= 0) return false;
   int result = 0;
-  if (!wait_for<true>([&] { result = CoreControlResult(id); return result != 0; }, 65) || result == -2) {
+  const auto done = [&] { result = CoreControlResult(id); return result != 0; };
+  // EmulatorJS calls state operations from synchronous GameManager and RetroArch
+  // callbacks. Its browser thread pumps the Emscripten proxy queue while waiting.
+  const bool synchronous = action != Stop && emscripten_is_main_browser_thread();
+  if (!(synchronous ? wait_for<false>(done, 65) : wait_for<true>(done, 65)) || result == -2) {
     CoreControlAbandon(id);
     shutdown("Core control timed out");
     return false;
