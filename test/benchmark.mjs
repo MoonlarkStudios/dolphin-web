@@ -9,6 +9,10 @@ import { observeDiscWrite } from './observe-disc.mjs';
 import { chromiumOptions, requireHardware } from './chromium.mjs';
 
 const { GAMECUBE_DISC:disc, GAMECUBE_STATE:state } = process.env;
+const seconds = Number(process.env.BENCH_SECONDS ?? 12);
+if (!Number.isInteger(seconds) || seconds < 4 || seconds > 600 || seconds % 4)
+  throw Error('BENCH_SECONDS must be a multiple of four from 4 through 600');
+const holdA = process.env.BENCH_HOLD_A === '1';
 if (!disc || !state) throw Error('Set GAMECUBE_DISC and GAMECUBE_STATE to a matching disc and raw Dolphin save');
 const targets = process.argv.length > 2 ? process.argv.slice(2) : ['emulatorjs', 'webgpu'];
 const renderers = new Map([
@@ -22,7 +26,7 @@ if (targets.some(target => !renderers.has(target) && !['webgpu', 'software'].inc
 if (statSync(state).size <= 28 || statSync(state).size > 64 * 1024 * 1024 - 28)
   throw Error('Invalid checkpoint size');
 
-async function startStandalone(renderer) {
+async function startStandalone({renderer, holdA}) {
   const {openGameCube} = await import('/player/index.js');
   const game = await openGameCube(document.querySelector('#view'), document.querySelector('#disc').files[0],
     {renderer, onError: error => { window.sceneError = error.message; }});
@@ -32,13 +36,17 @@ async function startStandalone(renderer) {
     canvas:document.querySelector('#view iframe').contentDocument.querySelector('#screen'),
     restore:bytes => game.importState(bytes),
     ticks:() => game.metrics().ticks,
-    stick:x => game.setPad(0, {buttons:x ? [x > 0 ? 'STICK_RIGHT' : 'STICK_LEFT'] : []}),
+    stick(x) {
+      const buttons = holdA ? ['A'] : [];
+      if (x) buttons.push(x > 0 ? 'STICK_RIGHT' : 'STICK_LEFT');
+      game.setPad(0, {buttons});
+    },
     audioRunning:() => game.metrics().audioRunning,
     close:() => game.close()
   };
 }
 
-async function startRetroArch() {
+async function startRetroArch(holdA) {
   const e = window.EJS_emulator;
   if (!e?.started || e.getCore() !== 'dolphin') throw Error('EmulatorJS failed to boot');
   const {Module:c, gameManager:m} = e;
@@ -71,15 +79,21 @@ async function startRetroArch() {
       if (expectedStick) {
         if (!c._DolphinWeb_SyncField()) throw Error('Guest failed to finish field');
         const stats = c.UTF8ToString(c._GetVideoStats());
+        if (holdA && !(parseInt(stats.match(/ buttons:([0-9a-f]+)/)?.[1], 16) & 0x0100))
+          throw Error('Dolphin did not observe the held A button');
         const actual = Number(stats.match(/ stick:(\d+),/)?.[1]);
         if (actual !== 128 + expectedStick * 101) throw Error('Dolphin did not observe the requested stick movement');
       }
+      if (holdA) m.simulateInput(0, 8, 1);
       m.simulateInput(0, 16, x > 0 ? 32767 : 0);
       m.simulateInput(0, 17, x < 0 ? 32767 : 0);
       expectedStick = x;
     },
     audioRunning:() => !e.muted && c.AL.currentCtx?.audioCtx?.state === 'running',
-    close:() => c.pauseMainLoop()
+    close() {
+      if (holdA) m.simulateInput(0, 8, 0);
+      c.pauseMainLoop();
+    }
   };
 }
 
@@ -128,10 +142,10 @@ async function trial(target, url, browser) {
     await page.selectOption('#renderer', renderers.get(target));
     await page.locator('footer input[type=file]').setInputFiles(disc);
     await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent));
-    await page.evaluate(startRetroArch);
+    await page.evaluate(startRetroArch, holdA);
   } else {
     await page.locator('#disc').setInputFiles(disc);
-    await page.evaluate(startStandalone, target);
+    await page.evaluate(startStandalone, {renderer:target, holdA});
   }
   const bootMs = Math.round(performance.now() - launch);
   if (errors.length) throw Error(errors[0]);
@@ -149,7 +163,7 @@ async function trial(target, url, browser) {
   await page.waitForTimeout(5000);
   const gpuStats = () => page.evaluate(() => window.EJS_emulator.Module.dolphinGPU);
   const before = gpuMode && await gpuStats();
-  const metrics = await page.evaluate(measureCanvas, {seconds:12, clockHz:486000000});
+  const metrics = await page.evaluate(measureCanvas, {seconds, clockHz:486000000});
   if (gpuMode) {
     const after = await gpuStats();
     if (!before?.active || !after?.active || !before.epoch || before.epoch !== after.epoch)
@@ -171,7 +185,7 @@ async function trial(target, url, browser) {
   });
   if (failure || errors.length) throw Error(failure || errors[0]);
   return {
-    target, browser:browser.version(), bootMs,
+    target, browser:browser.version(), bootMs, holdA,
     ...(!linked && {optionalCacheAbsent}),
     ...(linked && {discShared:write.shared, discWriteMs:Math.round(write.ms*100)/100,
       startupBackingMiB:Math.round(backingStorageSize/1048576)}),
@@ -186,7 +200,7 @@ async function run(target) {
     browser = await chromium.launch(chromiumOptions());
     await requireHardware(browser, !['emulatorjs', 'software'].includes(target));
     const deadline = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Error(target + ' benchmark timed out')), 100000);
+      timer = setTimeout(() => reject(Error(target + ' benchmark timed out')), (seconds + 88) * 1000);
     });
     console.log(JSON.stringify(await Promise.race([trial(target, server.url, browser), deadline])));
   } finally {

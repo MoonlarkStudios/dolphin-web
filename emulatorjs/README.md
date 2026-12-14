@@ -55,6 +55,28 @@ The inspector extracts the JavaScript and WASM from the archive, checks them aga
 
 The [browser test](../test/emulatorjs-browser.mjs) uses a temporary Chromium profile restricted to the local server. It checks rejected content, the threaded archive request, PowerPC JIT execution, changing screenshots and nonzero Web Audio buffers. It verifies the GameCube controller bits for keyboard and GameManager input, the reset switch, pause, resume and the applied checkpoint. It checks a toolbar save against another key, reopens the game and induces a core shutdown by removing a required callback. Its timing assumes an animated opening with sound in the first 1,020 emulated fields. The browser profile and its IndexedDB saves are discarded after the test.
 
+## Check a directory of discs
+
+After the build and Chromium setup above, set `GAMECUBE_DIR` to a local folder of uncompressed ISO, GCM or RVZ files. Set `DOLPHIN_LINUX_GPU=1` if your headless Linux setup needs the ANGLE/Vulkan flags.
+
+```sh
+export GAMECUBE_DIR=/absolute/path/to/discs
+npm run test:compatibility
+OBSERVE_SECONDS=30 npm run test:compatibility -- 1 4
+```
+
+The [survey](../test/compatibility.mjs) checks regular files in that directory, ignores subdirectories and archives, and numbers supported files from one in JavaScript's default filename sort order. Each disc has its own number, including second discs. The optional indices in the second command select two entries. Adding or renaming a file can change the numbering.
+
+Each disc boots in a new sandboxed Chromium process with a temporary profile and network access limited to the local player. The default eight-second observation starts at the player's Running signal. The survey checks direct WebGPU, the shared disc write, guest time, frontend progress, draws, visible canvas samples and non-silent Web Audio buffers. It sends no input. The JSON lines omit names, paths, game IDs, images and save data. Keep these results private.
+
+| Result | Interpretation |
+| --- | --- |
+| `changing` | At least two distinct nonuniform images appeared. Logos count. |
+| `static` | One nonuniform image appeared. Check for a prompt or a long intro. |
+| Other | Startup, observation or rendering needs investigation. The command returns a failure after the remaining discs. |
+
+A silent opening alone does not establish an audio failure. Booting a second disc independently cannot verify disc swaps. Check actual gameplay, controls, audio and saves separately. Use the [same-save benchmark](../BENCHMARK.md#reproduce-locally) for timed gameplay.
+
 ## How it works
 
 - [The build script](../scripts/build-emulatorjs.py) uses the pinned `Makefile.emulatorjs` and [Make overlay](dolphin.mk) for RetroArch objects and exports. It reads the Dolphin Ninja link plan to preserve its exact archives, SIMD, embedded system files, JIT helpers and pthread configuration. The frontend and core share one module and zlib implementation. Updating the toolchain or moving the checkout requires a fresh build tree.
@@ -75,6 +97,6 @@ RetroArch keeps a separate hidden WebGL 2 canvas for initialization and its resi
 
 The staged frontend lets MEMFS retain the complete local disc buffer when the response is uncompressed and caching is disabled. Extracted files and cached downloads keep the normal copy behavior. The [gameplay benchmark](../BENCHMARK.md) describes how to check memory use and visible frame changes against the standalone player.
 
-Only one NTSC GameCube RVZ has been exercised on Linux Chromium. JSPI is experimental in this compiler. The browser requires WebGL 2, cross-origin isolation, SharedArrayBuffer and JSPI. The module reserves 1.5 GiB of linear memory. EmulatorJS buffers the disc in its virtual filesystem and a state needs about 64 MiB. Large images, suspended audio and synchronous operations can put pressure on memory or responsiveness. Test them before deploying.
+The startup survey has been exercised with NTSC GameCube RVZs on Linux Chromium. JSPI is experimental in this compiler. The browser requires WebGL 2, cross-origin isolation, SharedArrayBuffer and JSPI. The module reserves 1.5 GiB of linear memory. EmulatorJS buffers the disc in its virtual filesystem and a state needs about 64 MiB. Large images, suspended audio and synchronous operations can put pressure on memory or responsiveness. Test them before deploying.
 
 WebGPU currently requires a hardware adapter in a dedicated worker and a 640 × 480 backbuffer. Wii, multiplayer, durable memory cards, other browser engines and the ROMD player remain untested. A frame counter includes duplicates. Use independently measured game images and audio pacing for performance comparisons. Keep builds private and see the [upstream license and source references](../README.md#verify).

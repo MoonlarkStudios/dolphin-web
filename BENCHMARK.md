@@ -74,6 +74,16 @@ For the two EmulatorJS WebGPU modes the driver measures changes in worker counte
 
 The driver checks the raw save's six-byte game ID, restores it with the standalone API or wraps it in the Libretro adapter's state header for GameManager, and waits for a successful restore. After five seconds of warmup it repeats right, left and right movement three times over 12 seconds. Each cycle holds the stick for 650, 1300 and 650 milliseconds. The EmulatorJS path checks the actual GameCube stick position from Dolphin's controller polls.
 
+### Longer gameplay samples
+
+Use `BENCH_SECONDS` for a multiple of four seconds from 4 through 600. The default is 12. For a scene that needs continuous acceleration, set `BENCH_HOLD_A=1`. This adds A to the repeated stick sequence from its first input onward. The linked player verifies the held button and steering through Dolphin's input poll. For example, with a matching raw checkpoint at a starting line, run the following.
+
+```sh
+BENCH_SECONDS=60 BENCH_HOLD_A=1 npm run bench:gamecube -- emulatorjs-webgpu webgpu
+```
+
+Confirm the scene and appropriate controls before interpreting the results. Scripted steering can lead to different paths or collisions. The benchmark measures guest speed and visible changes throughout the sample, including any transitions.
+
 ## Reading the results
 
 The [canvas sampler](test/measure-canvas.mjs) compares consecutive 96 × 72 images. A change requires at least eight pixels with a summed absolute RGB difference above six. A camera cut, character movement and a menu animation can all count. The sampler reports changes per wall second, the 95th percentile interval between changes, video callbacks per second and missed callbacks. Sampling can itself add load or miss brief changes. The guest speed is elapsed GameCube ticks at 486 MHz divided by elapsed wall time. The test requires a running audio context. It does not grade audio quality or visual accuracy.
