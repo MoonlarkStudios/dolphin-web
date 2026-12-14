@@ -95,7 +95,22 @@ try {
     await action('pause', 'Paused');
     await action('pause', 'Running');
     await action('save', 'Saved in browser');
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      action('export', 'State download requested')
+    ]);
+    try {
+      assert.equal(download.suggestedFilename(), 'dolphin.sav');
+      assert.equal(await download.failure(), null);
+      const stream = await download.createReadStream();
+      let length = 0;
+      for await (const chunk of stream) length += chunk.length;
+      assert.ok(length > 28 && length <= 64 * 1024 * 1024 - 28);
+    } finally {
+      await download.delete();
+    }
     await stop();
+    assert.ok(await page.isDisabled('#export'));
     await launch();
     await action('load', 'Loaded slot 1');
     await page.waitForTimeout(1200);

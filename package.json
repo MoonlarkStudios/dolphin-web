@@ -21,6 +21,7 @@
     "inspect:retroarch": "node scripts/emulatorjs.mjs --retroarch",
     "test:emulatorjs-build": "npm run inspect:retroarch && node --test test/emulatorjs-build.mjs",
     "test:emulatorjs": "npm run test:emulatorjs-build && node test/emulatorjs-browser.mjs",
+    "bench:gamecube": "npm run inspect:emulatorjs && npm run inspect:retroarch && node test/benchmark.mjs",
     "inspect:emulatorjs": "node scripts/emulatorjs.mjs",
     "demo": "node scripts/serve.mjs",
     "test:browser": "node test/browser.mjs"

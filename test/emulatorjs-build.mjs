@@ -1,9 +1,33 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
+
+test('only an uncached, whole, local Dolphin response is handed to MEMFS by reference', async () => {
+  const window = {};
+  runInNewContext(readFileSync('emulatorjs-build/emulator.js', 'utf8'), {window, File});
+  async function writes({core = 'dolphin', gameUrl = 'blob:local', cache = false, archive = false, slice = false} = {}) {
+    const ownership = [];
+    const frontend = Object.assign(Object.create(window.EmulatorJS.prototype), {
+      debug:true, textElem:{}, config:{gameName:'disc.iso', gameUrl, disableDatabases:!cache, disableCue:true},
+      getCore:() => core, localization:text => text, toData:() => false,
+      downloadFile:async () => ({data:new ArrayBuffer(128), headers:{}}),
+      async checkCompression(bytes, message, emit) {
+        emit(archive ? 'entry.iso' : '!!notCompressedData', slice ? bytes.subarray(8) : bytes);
+      },
+      gameManager:{FS:{writeFile(path, data, options) { ownership.push(!!options?.canOwn); }}}
+    });
+    await frontend.downloadRom();
+    return ownership;
+  }
+  assert.deepEqual(await writes(), [true]);
+  for (const options of [{core:'other'}, {gameUrl:'/game.iso'}, {cache:true}, {archive:true}, {slice:true}]) {
+    assert.deepEqual(await writes(options), [false]);
+  }
+});
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'dolphin-build-'));

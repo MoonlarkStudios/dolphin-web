@@ -1,0 +1,69 @@
+// Runs inside the browser. A core counter can advance even when the displayed
+// image is unchanged. Sample the canvas the same way on both rendering paths.
+export async function measureCanvas({seconds, clockHz}) {
+  const {canvas, ticks, stick, audioRunning} = window.scene;
+  const stream = canvas.captureStream(60);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.srcObject = stream;
+  const sample = new OffscreenCanvas(96, 72);
+  const ctx = sample.getContext('2d', {willReadFrequently:true});
+  let previous, firstFrame, lastFrame, lastChange, capture;
+  const gaps = [];
+  let seen = 0, changes = 0;
+  const observe = (_, frame) => {
+    const now = performance.now();
+    ctx.drawImage(video, 0, 0, sample.width, sample.height);
+    const pixels = ctx.getImageData(0, 0, sample.width, sample.height).data;
+    firstFrame ??= frame.presentedFrames;
+    lastFrame = frame.presentedFrames;
+    seen++;
+    if (previous) {
+      let changedPixels = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        const delta = Math.abs(pixels[i] - previous[i]) + Math.abs(pixels[i + 1] - previous[i + 1])
+          + Math.abs(pixels[i + 2] - previous[i + 2]);
+        if (delta > 6 && ++changedPixels >= 8) {
+          changes++;
+          if (lastChange !== undefined) gaps.push(now - lastChange);
+          lastChange = now;
+          break;
+        }
+      }
+    }
+    previous = pixels;
+    capture = video.requestVideoFrameCallback(observe);
+  };
+  try {
+    await video.play();
+    if (!audioRunning()) throw Error('Audio is suspended');
+    const startTicks = ticks();
+    const start = performance.now();
+    const until = ms => new Promise(resolve => setTimeout(resolve, start + ms - performance.now()));
+    capture = video.requestVideoFrameCallback(observe);
+    // Repeat the Phase 3A movement every four seconds.
+    for (let at = 0; at < seconds * 1000; at += 4000) {
+      for (const [offset, x] of [[300, 1], [950, -1], [2250, 1], [2900, 0]]) {
+        await until(at + offset);
+        stick(x);
+      }
+    }
+    await until(seconds * 1000);
+    const wall = (performance.now() - start) / 1000;
+    const elapsed = (ticks() - startTicks) / clockHz;
+    if (!(elapsed > 0) || !gaps.length || !audioRunning()) throw Error('No gameplay progress, audio or changing video');
+    gaps.sort((a, b) => a - b);
+    const round = n => Math.round(n * 100) / 100;
+    return {
+      seconds:round(wall), speedPercent:round(100 * elapsed / wall),
+      observedHz:round(seen / wall), changedHz:round(changes / wall),
+      changeGapP95Ms:round(gaps[Math.ceil(gaps.length * 0.95) - 1]),
+      missedCallbacks:lastFrame - firstFrame + 1 - seen
+    };
+  } finally {
+    if (capture !== undefined) video.cancelVideoFrameCallback(capture);
+    stream.getTracks().forEach(track => track.stop());
+    video.srcObject = null;
+    stick(0);
+  }
+}

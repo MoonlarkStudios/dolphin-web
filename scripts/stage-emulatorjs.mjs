@@ -18,6 +18,13 @@ stage('compression/extract7z.js', [
 // Let RetroArch's ResizeObserver measure the canvas during JSPI startup,
 // then wait before exposing controls or announcing a successful start.
 stage('src/emulator.js', [
+  // This path receives the complete, uncompressed XHR response. The local
+  // player discards it after the write, so MEMFS can retain the same bytes.
+  // Keep the normal copy for cached downloads and extracted archive entries.
+  ['this.gameManager.FS.writeFile(altName, fileData);', `this.gameManager.FS.writeFile(altName, fileData, {
+                            canOwn: this.getCore() === "dolphin" && this.config.disableDatabases &&
+                                this.config.gameUrl.startsWith("blob:") && fileData.byteLength === fileData.buffer.byteLength
+                        });`],
   ['    startGame() {', '    async startGame() {'],
   ['this.game.appendChild(this.canvas);', 'this.canvas.style.visibility = "";'],
   ['this.Module.callMain(args);', `this.canvas.style.visibility = "hidden";

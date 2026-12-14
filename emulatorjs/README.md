@@ -48,6 +48,8 @@ The [browser test](../test/emulatorjs-browser.mjs) uses a temporary Chromium pro
 
 ## Limits
 
+The staged frontend lets MEMFS retain the complete local disc buffer when the response is uncompressed and caching is disabled. Extracted files and cached downloads keep the normal copy behavior. The [gameplay benchmark](../BENCHMARK.md) describes how to check memory use and visible frame changes against the standalone player.
+
 Only one NTSC GameCube RVZ has been exercised on Linux Chromium. JSPI is experimental in this compiler. The browser requires WebGL 2, cross-origin isolation, SharedArrayBuffer and JSPI. The module reserves 1.5 GiB of linear memory. EmulatorJS buffers the disc in its virtual filesystem and a state needs about 64 MiB. Large images, suspended audio and synchronous operations can put pressure on memory or responsiveness. Test them before deploying.
 
 This experiment does not qualify WebGPU, Wii, multiplayer, durable memory cards, other browser engines or the ROMD player. A frame counter includes duplicates. Use independently measured game images and audio pacing for performance comparisons. Keep builds private and see the [upstream license and source references](../README.md#verify).

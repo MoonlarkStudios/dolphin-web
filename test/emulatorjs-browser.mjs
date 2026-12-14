@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { statSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
+import { observeDiscWrite } from './observe-disc.mjs';
 
 const disc = process.env.GAMECUBE_DISC;
 if (!disc) throw Error('Set GAMECUBE_DISC to a local GameCube disc');
@@ -38,6 +40,7 @@ async function runBrowser() {
   }));
   await bad.close();
   const page = await ctx.newPage();
+  await page.addInitScript(observeDiscWrite);
   page.on('pageerror', e => {
     if (process.env.VERBOSE) console.log('Page error', e.stack);
     errors.push(e.message);
@@ -73,6 +76,9 @@ async function runBrowser() {
     await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
       null, {timeout:60000});
     assert.equal(await page.locator('output').textContent(), 'Running');
+    const write = await page.evaluate(() => window.discWrite);
+    assert.ok(write?.shared, 'MEMFS did not reuse the local disc buffer');
+    assert.equal(write.bytes, statSync(disc).size);
     assert.deepEqual(archives.splice(0), [['/data/cores/dolphin-thread-wasm.data', 200]]);
   };
   const closeDisc = async () => {
