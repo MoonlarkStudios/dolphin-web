@@ -43,12 +43,14 @@ export async function inspectRetroArch(archive) {
   }
   const methods = gameManagerBindings(readFileSync('vendor/emulatorjs/data/src/GameManager.js', 'utf8'));
   if (methods.length !== 29) throw Error('Unexpected EmulatorJS 4.2.3 GameManager API');
+  const hooks = ['DolphinWeb_EnableWebGPU', 'DolphinWeb_SyncField', 'DolphinWeb_ResetPressed'];
   const {libretroMissing, emulatorJsMissing} = inspectBindings(
-    await WebAssembly.compile(entry('dolphin_libretro.wasm')), entry('dolphin_libretro.js').toString(), methods);
+    await WebAssembly.compile(entry('dolphin_libretro.wasm')), entry('dolphin_libretro.js').toString(), [...methods, ...hooks]);
   if (libretroMissing.length || emulatorJsMissing.length) {
     throw Error('Missing archive bindings: ' + [...libretroMissing, ...emulatorJsMissing].join(', '));
   }
-  console.log('Checked', methods.length, 'GameManager bindings and', libretroApi.length, 'Libretro entry points in archive');
+  console.log('Checked', methods.length, 'GameManager bindings,', libretroApi.length, 'Libretro entry points and',
+    hooks.length, 'Dolphin hooks in archive');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

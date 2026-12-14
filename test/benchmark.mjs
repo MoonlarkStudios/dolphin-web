@@ -6,12 +6,13 @@ import { serve } from '../scripts/serve.mjs';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { measureCanvas } from './measure-canvas.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
+import { chromiumOptions, requireHardware } from './chromium.mjs';
 
 const { GAMECUBE_DISC:disc, GAMECUBE_STATE:state } = process.env;
 if (!disc || !state) throw Error('Set GAMECUBE_DISC and GAMECUBE_STATE to a matching disc and raw Dolphin save');
 const targets = process.argv.length > 2 ? process.argv.slice(2) : ['emulatorjs', 'webgpu'];
-if (targets.some(target => !['webgpu', 'software', 'emulatorjs'].includes(target))) {
-  throw Error('Expected emulatorjs, webgpu or software');
+if (targets.some(target => !['webgpu', 'software', 'emulatorjs', 'emulatorjs-webgpu'].includes(target))) {
+  throw Error('Expected emulatorjs, emulatorjs-webgpu, webgpu or software');
 }
 if (statSync(state).size <= 28 || statSync(state).size > 64 * 1024 * 1024 - 28)
   throw Error('Invalid checkpoint size');
@@ -57,9 +58,13 @@ async function startRetroArch() {
         await new Promise(resolve => setTimeout(resolve, 30));
       }
     },
-    ticks:() => (c._GetCoreTicksHigh() >>> 0) * 2**32 + (c._GetCoreTicksLow() >>> 0),
+    ticks() {
+      if (!c._DolphinWeb_SyncField()) throw Error('Guest failed to finish field');
+      return (c._GetCoreTicksHigh() >>> 0) * 2**32 + (c._GetCoreTicksLow() >>> 0);
+    },
     stick(x) {
       if (expectedStick) {
+        if (!c._DolphinWeb_SyncField()) throw Error('Guest failed to finish field');
         const stats = c.UTF8ToString(c._GetVideoStats());
         const actual = Number(stats.match(/ stick:(\d+),/)?.[1]);
         if (actual !== 128 + expectedStick * 101) throw Error('Dolphin did not observe the requested stick movement');
@@ -74,7 +79,7 @@ async function startRetroArch() {
 }
 
 async function trial(target, url, browser) {
-  const linked = target === 'emulatorjs';
+  const linked = target.startsWith('emulatorjs');
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   const errors = [];
   let optionalCacheAbsent = false;
@@ -96,6 +101,7 @@ async function trial(target, url, browser) {
     if (response.status() >= 400) errors.push('HTTP ' + response.status() + ' ' + new URL(response.url()).pathname);
   });
   page.on('console', msg => {
+    if (process.env.VERBOSE && !msg.text().startsWith('[s27-')) console.log(msg.text().slice(0,220));
     if (/Dolphin Libretro:|block not installed|Aborted\(|Failed to start game/.test(msg.text())) errors.push(msg.text());
   });
   if (linked) await page.addInitScript(observeDiscWrite);
@@ -113,6 +119,7 @@ async function trial(target, url, browser) {
   const cdp = await ctx.newCDPSession(page);
   const launch = performance.now();
   if (linked) {
+    if (target === 'emulatorjs-webgpu') await page.selectOption('#renderer', 'webgpu');
     await page.locator('footer input[type=file]').setInputFiles(disc);
     await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent));
     await page.evaluate(startRetroArch);
@@ -134,7 +141,21 @@ async function trial(target, url, browser) {
     await window.scene.restore(bytes);
   });
   await page.waitForTimeout(5000);
+  const gpuStats = () => page.evaluate(() => window.EJS_emulator.Module.dolphinGPU);
+  const before = target === 'emulatorjs-webgpu' && await gpuStats();
   const metrics = await page.evaluate(measureCanvas, {seconds:12, clockHz:486000000});
+  if (target === 'emulatorjs-webgpu') {
+    const after = await gpuStats();
+    if (!before?.active || !after?.active || !before.epoch || before.epoch !== after.epoch)
+      throw Error('WebGPU replay unavailable');
+    const gpu = {};
+    for (const key of ['draws', 'presents', 'frames', 'missPipe', 'missBg', 'skipDraw'])
+      gpu[key] = after[key] - before[key];
+    if (!(gpu.draws > 0 && gpu.presents > 0 && gpu.frames > 0)) throw Error('No WebGPU progress');
+    if (gpu.missPipe !== 0 || gpu.missBg !== 0 || gpu.skipDraw !== 0)
+      throw Error('Incomplete WebGPU replay ' + JSON.stringify(gpu));
+    metrics.gpu = gpu;
+  }
   const failure = await page.evaluate(async () => {
     await window.scene.close();
     return window.sceneError;
@@ -150,19 +171,11 @@ async function trial(target, url, browser) {
 }
 
 async function run(target) {
-  const args = ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'];
-  if (process.env.DOLPHIN_LINUX_GPU === '1') {
-    args.push('--enable-gpu', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist',
-      '--disable-features=Vulkan', '--use-angle=vulkan', '--disable-vulkan-surface');
-  }
-  const server = await (target === 'emulatorjs' ? serveEmulatorJS() : serve());
+  const server = await (target.startsWith('emulatorjs') ? serveEmulatorJS() : serve());
   let browser, timer;
   try {
-    browser = await chromium.launch({channel:'chromium', chromiumSandbox:true, args});
-    const {gpu} = await (await browser.newBrowserCDPSession()).send('SystemInfo.getInfo');
-    if (gpu.featureStatus.gpu_compositing !== 'enabled' ||
-        (target === 'webgpu' && gpu.featureStatus.webgpu !== 'enabled'))
-      throw Error('Hardware acceleration unavailable for ' + target);
+    browser = await chromium.launch(chromiumOptions());
+    await requireHardware(browser, target.endsWith('webgpu'));
     const deadline = new Promise((_, reject) => {
       timer = setTimeout(() => reject(Error(target + ' benchmark timed out')), 100000);
     });

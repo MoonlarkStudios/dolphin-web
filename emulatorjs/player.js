@@ -2,6 +2,7 @@ import { readDiscHeader } from '/disc.js';
 
 const input = document.querySelector('input');
 const open = document.querySelector('#open');
+const renderer = document.querySelector('#renderer');
 const status = document.querySelector('output');
 open.onclick = () => input.click();
 input.onchange = async () => {
@@ -24,13 +25,47 @@ input.onchange = async () => {
   }
 
   const url = URL.createObjectURL(file);
+  renderer.disabled = true;
+  const webgpu = renderer.value === 'webgpu';
   let loading = true;
-  const fail = () => {
+  const fail = error => {
     if (!loading) return;
     loading = false;
     URL.revokeObjectURL(url);
+    window.EJS_emulator?.Module?.stopDolphinGPU?.();
     status.textContent = 'Startup failed. Close the player to try another disc.';
+    if (webgpu && error instanceof Error) {
+      console.error(error);
+      status.textContent = 'Startup failed. WebGPU unavailable. Close and try Software.';
+    }
   };
+  const stop = message => {
+    const emulator = window.EJS_emulator;
+    // The stopped core has no game to save or restart on beforeunload.
+    emulator.started = false;
+    emulator.Module.pauseMainLoop();
+    emulator.Module.stopDolphinGPU?.();
+    document.querySelector('#game').inert = true;
+    status.textContent = message;
+  };
+  if (webgpu) {
+    window.EJS_dolphinWebGPU = async runtime => {
+      try {
+        const {startDolphinGPU} = await import('/data/cores/dolphin-webgpu/host.js');
+        await startDolphinGPU(runtime, error => {
+          if (loading) return fail(error);
+          console.error(error);
+          stop('WebGPU stopped. Close and try Software.');
+        });
+        window.addEventListener('pagehide', event => {
+          if (!event.persisted) runtime.stopDolphinGPU();
+        }, {once:true});
+      } catch (error) {
+        fail(error);
+        throw error;
+      }
+    };
+  }
   // The loader dynamically inserts the remaining scripts and stylesheets.
   window.addEventListener('error', event => {
     if (event.target instanceof HTMLScriptElement || event.target instanceof HTMLLinkElement) fail();
@@ -47,14 +82,7 @@ input.onchange = async () => {
       if (!loading) return;
       loading = false;
       URL.revokeObjectURL(url);
-      const emulator = window.EJS_emulator;
-      emulator.Module.onDolphinStop = () => {
-        // The dummy core has no game to save or restart on beforeunload.
-        emulator.started = false;
-        emulator.Module.pauseMainLoop();
-        document.querySelector('#game').inert = true;
-        status.textContent = 'Dolphin stopped. Close the player to start again.';
-      };
+      window.EJS_emulator.Module.onDolphinStop = () => stop('Dolphin stopped. Close the player to start again.');
       status.textContent = 'Running';
     }
   });

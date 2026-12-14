@@ -1,6 +1,6 @@
 # Run Dolphin in EmulatorJS
 
-This private Phase 3D prototype builds a threaded EmulatorJS package from the [Dolphin Libretro adapter](../libretro/core.cpp) and the [EmulatorJS RetroArch fork](https://github.com/EmulatorJS/RetroArch/tree/6dd4353937ef48b6ec0bfbdbb15d1c5992d86927). EmulatorJS 4.2.3 loads the package using its standard core loader and GameManager.
+This private prototype builds a threaded EmulatorJS package from the [Dolphin Libretro adapter](../libretro/core.cpp) and the [EmulatorJS RetroArch fork](https://github.com/EmulatorJS/RetroArch/tree/6dd4353937ef48b6ec0bfbdbb15d1c5992d86927). EmulatorJS 4.2.3 loads the package using its standard core loader and GameManager.
 
 ## Build and play
 
@@ -14,7 +14,9 @@ npm run build:emulatorjs
 npm run demo:emulatorjs
 ```
 
-Open [the local player](http://127.0.0.1:8082/) in Chromium. Use **Open disc** to select a GameCube RVZ, ISO or GCM. The EmulatorJS toolbar provides controller settings, pause, restart and state controls. Restart taps the emulated reset button for half a second. **Close** reloads the document, releasing the emulation threads and session filesystem.
+Open [the local player](http://127.0.0.1:8082/) in Chromium. Choose **WebGPU** for hardware rendering or leave **Software** selected for compatibility. Use **Open disc** to select a GameCube RVZ, ISO or GCM. A missing hardware adapter or a lost device stops the WebGPU session. Choose **Close** to reload the document and select another renderer. This also releases the emulation threads and session filesystem.
+
+The EmulatorJS toolbar provides controller settings, pause, restart and state controls. Restart taps the emulated reset button for half a second.
 
 The default save location is **Download**. **Keep in Browser** writes to IndexedDB for the current origin. Each key uses the game ID, disc number, revision and file extension. Renaming a file keeps its key. Modified images that share all four values share a key too. The old demo used one key per extension, so export any old browser save with the old player before switching. The new player leaves those ambiguous entries untouched. Keep a downloaded backup since the stock toolbar can announce success before the write or load completes.
 
@@ -24,6 +26,9 @@ The fetch command stages missing [pinned checkouts](revisions.json) in temporary
 | --- | --- |
 | `dolphin-thread-wasm.data` | `data/cores/dolphin-thread-wasm.data` |
 | `report.json` | `data/cores/reports/dolphin.json` |
+| `dolphin-webgpu/` | `data/cores/dolphin-webgpu/` for WebGPU |
+| `emulator.js` | `data/src/emulator.js` |
+| `extract7z.js` | `data/compression/extract7z.js` |
 
 The archive contains the classic-script runtime, linked WASM, core and build metadata, and license text. The [demo configuration](player.js) selects `dolphin`, threads and WebGL 2, disables cue generation and uses a local blob URL. The [server](../scripts/serve-emulatorjs.mjs) binds to loopback, enables cross-origin isolation and allows the loader's blob script. The [staging script](../scripts/stage-emulatorjs.mjs) skips the CDN update ping, calls the 7z extractor with Emscripten's `ccall`, attaches the canvas before boot, awaits startup and forwards failures to the player. Use the staged frontend with the package. The vendor checkout and GameManager stay unchanged.
 
@@ -34,9 +39,12 @@ npx playwright install chromium
 npm test
 npm run test:emulatorjs-build
 GAMECUBE_DISC=/absolute/path/to/disc.rvz npm run test:emulatorjs
+GAMECUBE_DISC=/absolute/path/to/disc.rvz RENDERER=webgpu npm run test:emulatorjs
 ```
 
-The inspector extracts the JavaScript and WASM from the archive, checks them against the current link outputs and resolves all 29 GameManager functions and 25 Libretro entry points. [Build tests](../test/emulatorjs-build.mjs) cover stale packages and retries using a temporary local Git fixture.
+Set `DOLPHIN_LINUX_GPU=1` for the headless ANGLE/Vulkan configuration used in the [benchmark](../BENCHMARK.md). The hardware test checks for an accelerated browser, exercises startup with a missing GPU, and requires fresh draws and frames after loading a state.
+
+The inspector extracts the JavaScript and WASM from the archive, checks them against the current link outputs and resolves all 29 GameManager functions, 25 Libretro entry points and three Dolphin hooks. [Build tests](../test/emulatorjs-build.mjs) cover stale packages and retries using a temporary local Git fixture.
 
 The [browser test](../test/emulatorjs-browser.mjs) uses a temporary Chromium profile restricted to the local server. It checks rejected content, the threaded archive request, PowerPC JIT execution, changing screenshots and nonzero Web Audio buffers. It verifies the GameCube controller bits for keyboard and GameManager input, the reset switch, pause, resume and the applied checkpoint. It checks a toolbar save against another key, reopens the game and induces a core shutdown by removing a required callback. Its timing assumes an animated opening with sound in the first 1,020 emulated fields. The browser profile and its IndexedDB saves are discarded after the test.
 
@@ -44,7 +52,13 @@ The [browser test](../test/emulatorjs-browser.mjs) uses a temporary Chromium pro
 
 - [The build script](../scripts/build-emulatorjs.py) uses the pinned `Makefile.emulatorjs` and [Make overlay](dolphin.mk) for RetroArch objects and exports. It reads the Dolphin Ninja link plan to preserve its exact archives, SIMD, embedded system files, JIT helpers and pthread configuration. The frontend and core share one module and zlib implementation. Updating the toolchain or moving the checkout requires a fresh build tree.
 - RetroArch registers its animation loop before loading content. [The package startup adapter](startup.js) holds the first resume until the JSPI main entry point finishes and Dolphin reports a loaded game at the first video field. The staged frontend waits for the same promise before enabling game controls. WebAssembly-native long jumps let this entry point suspend through RetroArch initialization. The core supplies no configurable variables, so the generated copy of the RetroArch run loop guards the missing option manager and returns an empty option string with static lifetime.
-- Dolphin renders in software. RetroArch presents through WebGL 2 and submits audio through OpenAL. The frontend uses nonblocking audio and synchronous frame callbacks. Browser-thread state operations and shutdown pump Emscripten's proxy queue while they wait. A fatal stop retires the player controls before the next browser event. The dedicated-worker Libretro player keeps its asynchronous lifecycle.
+- RetroArch presents through WebGL 2 and submits audio through OpenAL. Software mode waits for Dolphin's CPU framebuffer every field. WebGPU mode allows one video field to run between frontend callbacks. The CPU stops at the field boundary. Input updates, state operations, reset and shutdown wait for it to finish. The dedicated-worker Libretro player keeps its software renderer and asynchronous lifecycle.
+
+### WebGPU rendering
+
+The [demo](player.js) installs `EJS_dolphinWebGPU` only for the WebGPU selection. The staged frontend awaits this hook before `callMain`. The [host](gpu.js) starts a module worker, passes the shared WASM memory, and forwards the Dolphin pthread's command ring descriptor. The native core selects `WebGPU-Real` with the device feature mask before initialization. The [replay worker](gpu-worker.js) uses the fork's pinned command consumer and shader code. It can keep draining commands while the browser thread waits for a state operation. Only one Dolphin instance runs.
+
+RetroArch still owns the visible canvas. The worker asynchronously copies a new 640 × 480 image into one of two readback buffers, converts to XRGB8888 when needed and transfers it to the host. The host writes complete frames into Libretro pixel storage and returns each buffer for reuse. If both slots are occupied, replay continues and skips a display update. After a state load, the host rejects delayed frames from the old timeline. This path preserves GameManager screenshots but costs a GPU readback, a CPU copy and a WebGL upload.
 
 ## Limits
 
@@ -52,4 +66,4 @@ The staged frontend lets MEMFS retain the complete local disc buffer when the re
 
 Only one NTSC GameCube RVZ has been exercised on Linux Chromium. JSPI is experimental in this compiler. The browser requires WebGL 2, cross-origin isolation, SharedArrayBuffer and JSPI. The module reserves 1.5 GiB of linear memory. EmulatorJS buffers the disc in its virtual filesystem and a state needs about 64 MiB. Large images, suspended audio and synchronous operations can put pressure on memory or responsiveness. Test them before deploying.
 
-This experiment does not qualify WebGPU, Wii, multiplayer, durable memory cards, other browser engines or the ROMD player. A frame counter includes duplicates. Use independently measured game images and audio pacing for performance comparisons. Keep builds private and see the [upstream license and source references](../README.md#verify).
+WebGPU currently requires a hardware adapter in a dedicated worker and a 640 × 480 backbuffer. Wii, multiplayer, durable memory cards, other browser engines and the ROMD player remain untested. A frame counter includes duplicates. Use independently measured game images and audio pacing for performance comparisons. Keep builds private and see the [upstream license and source references](../README.md#verify).

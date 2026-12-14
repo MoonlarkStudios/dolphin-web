@@ -92,7 +92,8 @@ functions = [x.strip() for x in (out / 'exports.txt').read_text().split(',') if 
 # browser silently falls back to the PowerPC interpreter after warm-up.
 functions += ['_DolphinWeb_RecordModuleUs', '_DolphinWeb_RecordInstanceUs',
               '_DolphinWeb_RecordCacheHit', '_DolphinWeb_RecordCacheMiss']
-functions += ['_GetVideoStats', '_GetCoreStatus', '_DolphinWeb_ResetPressed',
+functions += ['_GetVideoStats', '_GetCoreStatus', '_DolphinWeb_ResetPressed', '_DolphinWeb_EnableWebGPU',
+              '_DolphinWeb_SyncField',
               '_GetFrame', '_GetCoreTicksHigh', '_GetCoreTicksLow', '_GetLastLoadedCheckpointGeneration',
               '_GetLastLoadedCoreTicksHigh', '_GetLastLoadedCoreTicksLow', '_GetPpcWasmBlockRunCount']
 methods = (out / 'runtime.txt').read_text().strip().split(',')

@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { startDolphinGPU } from '../emulatorjs/gpu.js';
+
+const bytes = 640 * 480 * 4;
+function fixture(enable = () => 16) {
+  const threads = [new EventTarget(), new EventTarget()];
+  const runtime = {
+    PThread:{runningWorkers:[threads[0]], unusedWorkers:[threads[1]]},
+    HEAPU8:new Uint8Array(new SharedArrayBuffer(bytes + 16)),
+    _DolphinWeb_EnableWebGPU:enable
+  };
+  const messages = [], errors = [];
+  let worker, stops = 0;
+  class Replay {
+    constructor() { worker = this; }
+    postMessage(data, transfer) { messages.push(structuredClone(data, {transfer})); }
+    terminate() { ++stops; }
+  }
+  const ready = startDolphinGPU(runtime, error => errors.push(error), Replay);
+  const send = data => worker.onmessage({data});
+  return {ready, runtime, threads, messages, errors, send, stops:() => stops};
+}
+
+test('WebGPU starts before command relay and releases every pthread listener on stop', async () => {
+  let mask;
+  const f = fixture(features => { mask = features; return 16; });
+  assert.equal(f.messages[0].type, 'init');
+  new Uint8Array(f.messages[0].memory)[0] = 42;
+  assert.equal(f.runtime.HEAPU8[0], 42);
+  f.send({type:'ready', features:3});
+  await f.ready;
+  assert.equal(mask, 3);
+  const publish = type => f.threads.forEach(thread => thread.dispatchEvent(new MessageEvent('message', {data:{type}})));
+  publish('unrelated');
+  publish('webgpu-cmd-ring');
+  f.runtime.stopDolphinGPU();
+  f.runtime.stopDolphinGPU();
+  publish('webgpu-cmd-ring');
+  assert.deepEqual(f.messages.map(m => m.type), ['init', 'webgpu-cmd-ring', 'webgpu-cmd-ring']);
+  assert.equal(f.stops(), 1);
+  assert.equal(f.runtime.dolphinGPU.active, false);
+});
+
+test('stale and out-of-order GPU frames are recycled without overwriting the new timeline', async () => {
+  const f = fixture();
+  f.send({type:'ready', features:1});
+  await f.ready;
+  function frame(epoch, serial) {
+    const pixels = new Uint8Array(bytes);
+    pixels[0] = serial;
+    f.send({type:'frame', pixels:pixels.buffer, epoch, serial, slot:1, draws:serial * 10, presents:serial});
+    assert.equal(pixels.buffer.byteLength, 0);
+    assert.equal(f.messages.at(-1).type, 'recycle');
+    assert.equal(f.messages.at(-1).slot, 1);
+  }
+  frame(0, 2);
+  frame(0, 1);
+  assert.equal(f.runtime.HEAPU8[16], 2);
+  f.runtime.resetDolphinGPU();
+  assert.deepEqual(f.messages.at(-1), {type:'restore', epoch:1});
+  frame(0, 3);
+  assert.equal(f.runtime.HEAPU8[16], 2);
+  frame(1, 4);
+  assert.equal(f.runtime.HEAPU8[16], 4);
+  assert.equal(f.runtime.dolphinGPU.frames, 2);
+  assert.equal(f.runtime.dolphinGPU.draws, 40);
+  f.runtime.stopDolphinGPU();
+});
+
+test('a missing adapter or rejected framebuffer fails startup without a software fallback', async () => {
+  for (const enable of [() => 0, () => 17, () => { throw Error('Missing export'); }]) {
+    const f = fixture(enable);
+    f.send({type:'ready', features:1});
+    await assert.rejects(f.ready, /Core rejected renderer|Missing export/);
+    assert.equal(f.stops(), 1);
+  }
+  const f = fixture();
+  f.send({type:'failed', detail:'No hardware adapter'});
+  await assert.rejects(f.ready, /No hardware adapter/);
+  assert.equal(f.stops(), 1);
+});
+
+test('a lost device or malformed frame shuts down replay exactly once', async () => {
+  for (const failure of [{type:'wgpu-device-lost', reason:'lost'}, {type:'frame', pixels:new ArrayBuffer(4)}]) {
+    const f = fixture();
+    f.send({type:'ready', features:1});
+    await f.ready;
+    f.send(failure);
+    f.send(failure);
+    assert.equal(f.stops(), 1);
+    assert.equal(f.errors.length, 1);
+    assert.equal(f.runtime.dolphinGPU.active, false);
+  }
+});

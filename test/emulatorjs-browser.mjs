@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
+import { chromiumOptions, requireHardware } from './chromium.mjs';
 
 const disc = process.env.GAMECUBE_DISC;
 if (!disc) throw Error('Set GAMECUBE_DISC to a local GameCube disc');
+const renderer = process.env.RENDERER || 'software';
+if (!['software', 'webgpu'].includes(renderer)) throw Error('Expected RENDERER=software or webgpu');
+const webgpu = renderer === 'webgpu';
 const server = await serveEmulatorJS();
 let browser;
 async function runBrowser() {
-  browser = await chromium.launch({ channel:'chromium', chromiumSandbox:true, args:[
-    '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-    '--enable-unsafe-swiftshader'
-  ]});
+  browser = await chromium.launch(chromiumOptions({softwareGL:!webgpu}));
+  if (webgpu) await requireHardware(browser, true);
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   const blocked = [], errors = [], archives = [];
   await ctx.route('**/*', route => {
@@ -29,14 +31,38 @@ async function runBrowser() {
   }
   bad.on('pageerror', error => errors.push(error.message));
   await bad.goto(server.url);
+  await bad.selectOption('#renderer', renderer);
   const truncated = Buffer.alloc(128);
   truncated.write('TEST01');
   truncated.writeUInt32BE(0xc2339f3d, 28);
-  await bad.locator('input').setInputFiles({name:'truncated.iso', mimeType:'application/octet-stream', buffer:truncated});
+  const invalidDisc = {name:'truncated.iso', mimeType:'application/octet-stream', buffer:truncated};
+  if (webgpu) {
+    // Force the real replay worker down the no-adapter path before callMain.
+    // A silent fallback would reach the disc check and report a different failure.
+    const unavailable = await ctx.newPage();
+    unavailable.on('pageerror', error => errors.push(error.message));
+    await unavailable.route(server.url + 'data/cores/dolphin-webgpu/replay.js', route => route.fulfill({
+      contentType:'application/javascript',
+      body:'Object.defineProperty(self.navigator,"gpu",{value:undefined});\n' +
+        readFileSync('emulatorjs-build/dolphin-webgpu/replay.js', 'utf8')
+    }));
+    await unavailable.goto(server.url);
+    await unavailable.selectOption('#renderer', 'webgpu');
+    await unavailable.locator('input').setInputFiles(invalidDisc);
+    await unavailable.locator('output').filter({hasText:'WebGPU unavailable'}).waitFor();
+    await unavailable.waitForFunction(() => window.EJS_emulator.failedToStart);
+    assert.ok(await unavailable.evaluate(() => {
+      const e = window.EJS_emulator;
+      return !e.started && !e.Module.dolphinReady && e.Module.dolphinGPU.active === false;
+    }));
+    await unavailable.close();
+  }
+  await bad.locator('input').setInputFiles(invalidDisc);
   await bad.locator('output').filter({hasText:'Startup failed'}).waitFor({timeout:60000});
   assert.ok(await bad.evaluate(() => {
     const e = window.EJS_emulator;
-    return e.failedToStart && !e.started && !!e.Module.dolphinReady && e.gameManager.getFrameNum() === 0;
+    return e.failedToStart && !e.started && !!e.Module.dolphinReady && !e.Module.dolphinGPU?.active &&
+      e.gameManager.getFrameNum() === 0;
   }));
   await bad.close();
   const page = await ctx.newPage();
@@ -72,10 +98,13 @@ async function runBrowser() {
   await page.getByText('Expected a GameCube disc.', {exact:true}).waitFor();
   assert.deepEqual(archives, []);
   const openDisc = async () => {
+    assert.equal(await page.locator('#renderer').inputValue(), 'software');
+    await page.selectOption('#renderer', renderer);
     await page.locator('input').setInputFiles(disc);
     await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
       null, {timeout:60000});
     assert.equal(await page.locator('output').textContent(), 'Running');
+    assert.equal(await page.evaluate(() => !!window.EJS_emulator.Module.dolphinGPU?.active), webgpu);
     const write = await page.evaluate(() => window.discWrite);
     assert.ok(write?.shared, 'MEMFS did not reuse the local disc buffer');
     assert.equal(write.bytes, statSync(disc).size);
@@ -101,7 +130,13 @@ async function runBrowser() {
         await wait(40);
       }
     };
-    const ticks = () => (c._GetCoreTicksHigh()>>>0)*2**32 + (c._GetCoreTicksLow()>>>0);
+    const sync = () => check(c._DolphinWeb_SyncField(), 'Guest failed to finish field');
+    const ticks = () => {
+      sync();
+      return (c._GetCoreTicksHigh()>>>0)*2**32 + (c._GetCoreTicksLow()>>>0);
+    };
+    const gpu = c.dolphinGPU;
+    const pictures = () => gpu ? gpu.frames : c._GetFrame();
     const frame = () => m.getFrameNum();
     const images = new Set();
     const canvas = document.createElement('canvas');
@@ -124,10 +159,12 @@ async function runBrowser() {
         hash = Math.imul(hash ^ data[i], 16777619);
       }
       if (max - min > 10) images.add(hash);
-      console.log('Progress',frame(),c._GetFrame(),c._GetPpcWasmBlockRunCount(),images.size);
+      sync();
+      console.log('Progress',frame(),pictures(),c._GetPpcWasmBlockRunCount(),images.size);
     }
     // Read Dolphin's port-zero SI poll, downstream of both input adapters.
     const polled = (bit, down) => {
+      sync();
       const stats = c.UTF8ToString(c._GetVideoStats());
       const match = stats.match(/ buttons:([0-9a-f]+)/);
       return match && Boolean(parseInt(match[1], 16) & bit) === down;
@@ -145,7 +182,9 @@ async function runBrowser() {
     await until(() => frame() > 1620, 'game menu');
     await press(0x0100, down => m.simulateInput(0, 8, down));
     await wait(2000);
-    const measured = {frames:frame(), xfb:c._GetFrame(), jitBlocks:c._GetPpcWasmBlockRunCount()>>>0,
+    sync();
+    if (gpu) check(gpu.active && gpu.draws > 0 && gpu.presents >= gpu.frames, 'WebGPU did not draw');
+    const measured = {frames:frame(), pictures:pictures(), draws:gpu?.draws, jitBlocks:c._GetPpcWasmBlockRunCount()>>>0,
       images:images.size, ...window.outputStats};
     // Keep a sentinel for another ID of the same file type. Exercise the real
     // toolbar and read back IndexedDB rather than trusting the success toast.
@@ -169,10 +208,16 @@ async function runBrowser() {
     await until(() => ticks() > before + 350000000, 'resume');
     const later = ticks();
     const generation = c._GetLastLoadedCheckpointGeneration();
+    const epoch = gpu?.epoch;
     m.loadState(state);
     await until(() => c._GetLastLoadedCheckpointGeneration() !== generation, 'restore');
     const restored = (c._GetLastLoadedCoreTicksHigh()>>>0)*2**32 + (c._GetLastLoadedCoreTicksLow()>>>0);
     check(restored === before && ticks() < later, 'State did not rewind the guest');
+    if (gpu) {
+      check(gpu.epoch === epoch + 1, 'WebGPU did not invalidate the old timeline');
+      const {draws, frames} = gpu;
+      await until(() => gpu.active && gpu.frames > frames && gpu.draws > draws, 'new WebGPU images after restore');
+    }
     check(c._DolphinWeb_ResetPressed() === 0, 'Reset was already pressed');
     m.restart();
     await until(() => c._DolphinWeb_ResetPressed() === 1, 'reset press');
@@ -180,7 +225,7 @@ async function runBrowser() {
     return {...measured, stateBytes:state.byteLength};
   });
   console.log(results);
-  assert.ok(results.xfb > 0 && results.images >= 2 && results.nonSilent > 0 && results.jitBlocks > 0);
+  assert.ok(results.pictures > 0 && results.images >= 2 && results.nonSilent > 0 && results.jitBlocks > 0);
   await closeDisc();
   await openDisc();
   assert.ok(await page.evaluate(async () => {
@@ -194,7 +239,7 @@ async function runBrowser() {
   await page.evaluate(() => window.EJS_emulator.Module._retro_set_input_poll(0));
   await page.waitForFunction(() => {
     const c = window.EJS_emulator.Module;
-    return !window.EJS_emulator.started && c._retro_serialize_size() === 0 &&
+    return !window.EJS_emulator.started && !c.dolphinGPU?.active && c._retro_serialize_size() === 0 &&
       c.UTF8ToString(c._GetCoreStatus()) === 'Stopped';
   }, null, {timeout:20000});
   await page.locator('output').filter({hasText:'Dolphin stopped'}).waitFor();

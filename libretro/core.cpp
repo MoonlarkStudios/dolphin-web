@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The host is either a dedicated Libretro worker or the RetroArch browser thread.
-// The software backend exposes guest XFB pixels without a browser GPU replay loop.
+// Both renderers deliver XRGB8888 to the ordinary Libretro video callback.
 #include <libretro.h>
 #include <emscripten/emscripten.h>
 #include <emscripten/threading.h>
@@ -22,6 +22,12 @@
 extern "C" {
 int CoreInit();
 int SetVideoBackend(const char*);
+std::uint32_t SetRendererFeatureMask(std::uint32_t);
+void SetWebGpuGeometryPackEnabled(int);
+void SetWebGpuGeometryRangeEnabled(int);
+void SetWebGpuGeometryCacheEnabled(int);
+void SetWebGpuUboCacheEnabled(int);
+void SetWebGpuUboPackEnabled(int);
 int SetCpuThread(int);
 int SetCpuCore(const char*);
 int SetEmulationSpeed(float);
@@ -68,6 +74,7 @@ retro_audio_sample_t sample;
 retro_audio_sample_batch_t batch;
 std::array<bool, 4> plugged{true, false, false, false};
 bool initialized, loaded, failed, pal;
+bool webgpu, field_pending;
 unsigned sample_remainder, input_sequence;
 std::uint32_t last_frame;
 std::array<std::uint32_t, max_width * max_height> pixels;
@@ -105,9 +112,36 @@ bool wait_for(Predicate ready, int seconds) {
   return true;
 }
 
+// The linked GPU host can let one VI run between browser callbacks. Break()
+// is asynchronous, so always wait for the CPU to acknowledge it before
+// changing inputs, observing guest state or submitting a control operation.
+bool finish_field() {
+  if (!field_pending) return true;
+  field_pending = false;
+  if (!wait_for<false>([] { return completed_fields.load(std::memory_order_acquire) != consumed_fields; }, 10)) {
+    shutdown("No VI field from the emulation thread");
+    return false;
+  }
+  Core::System::GetInstance().GetCPU().SetStepping(true);
+  consumed_fields = completed_fields.load(std::memory_order_acquire);
+  PumpHostJobs();
+  return true;
+}
+
+// The fork uses these setters to invalidate packed upload offsets. Advance
+// the placement epoch before loading a state, while the guest is stopped.
+void configure_uploads() {
+  SetWebGpuUboCacheEnabled(0);
+  SetWebGpuUboPackEnabled(1);
+  SetWebGpuGeometryPackEnabled(1);
+  SetWebGpuGeometryRangeEnabled(1);
+}
+
 // RequestCoreControl acknowledges a state only after the CPU has applied it.
 enum Operation { Save = 1, Load = 2, Stop = 5 };
 bool control(Operation action) {
+  if (!finish_field() && action != Stop) return false;
+  if (webgpu && action == Load) configure_uploads();
   const int id = RequestCoreControl(action, action == Stop ? nullptr : scratch);
   if (id <= 0) return false;
   int result = 0;
@@ -156,7 +190,9 @@ void update_pads() {
 
 void present() {
   const auto number = GetFrame();
-  if (number != last_frame) {
+  // In WebGPU mode the browser thread publishes a complete worker frame to
+  // pixels between retro_run calls. Never replace it with the CPU metadata image.
+  if (!webgpu && number != last_frame) {
     last_frame = number;
     const unsigned w = FrameWidth(), h = FrameHeight();
     if (w && h && w <= max_width && h <= max_height) {
@@ -219,12 +255,23 @@ ENTRY void retro_get_system_av_info(retro_system_av_info* info) {
 }
 ENTRY unsigned retro_get_region() { return pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC; }
 
+// Only the EmulatorJS build exports this. The host supplies the device's
+// capabilities before retro_init. Pixel storage never moves during a session.
+extern "C" std::uint32_t* DolphinWeb_EnableWebGPU(unsigned features) {
+  if (initialized || webgpu || !SetVideoBackend("WebGPU-Real")) return nullptr;
+  SetRendererFeatureMask(features);
+  configure_uploads();
+  SetWebGpuGeometryCacheEnabled(1);
+  webgpu = true;
+  return pixels.data();
+}
+
 ENTRY void retro_init() {
   if (initialized) return;
-  SetVideoBackend("Software Renderer");
+  if (!webgpu) SetVideoBackend("Software Renderer");
   SetCpuCore("cached");
   SetCpuThread(1);
-  SetFastSoftwareRaster(1);
+  if (!webgpu) SetFastSoftwareRaster(1);
   SetEmulationSpeed(0); // The frontend owns pacing.
   initialized = CoreInit() != 0;
   if (!initialized) shutdown("Initialization failed");
@@ -275,35 +322,40 @@ ENTRY bool retro_load_game(const retro_game_info* game) {
 }
 
 ENTRY void retro_run() {
-  if (!loaded || failed) return;
+  if (!loaded || failed || !finish_field()) return;
   if (!poll || !input || !video || (!batch && !sample)) {
     shutdown("Missing frontend callbacks");
     return;
   }
   update_pads();
-  auto& cpu = Core::System::GetInstance().GetCPU();
-  cpu.SetStepping(false);
-  if (!wait_for<false>([] { return completed_fields.load(std::memory_order_acquire) != consumed_fields; }, 10)) {
-    shutdown("No VI field from the emulation thread");
-    return;
+  const auto start_field = [] {
+    field_pending = true;
+    Core::System::GetInstance().GetCPU().SetStepping(false);
+  };
+  // Software needs this field's CPU framebuffer synchronously. WebGPU
+  // presents the last completed texture and overlaps the next VI with rAF.
+  if (!webgpu) {
+    start_field();
+    if (!finish_field()) return;
   }
-  // Break() is asynchronous. Wait for the actual idle acknowledgement before
-  // touching the framebuffer or allowing a state operation.
-  cpu.SetStepping(true);
-  consumed_fields = completed_fields.load(std::memory_order_acquire);
-  PumpHostJobs();
   present();
   mix_audio();
+  if (webgpu && !failed) start_field();
 }
 
 ENTRY void retro_reset() {
-  if (loaded && !failed && !ResetCore()) shutdown("Reset failed");
+  if (loaded && !failed && finish_field() && !ResetCore()) shutdown("Reset failed");
+}
+
+// Fence direct diagnostic reads outside Libretro (ticks and controller state).
+extern "C" int DolphinWeb_SyncField() {
+  return loaded && !failed && finish_field();
 }
 
 // The EmulatorJS smoke test samples the active-low switch between retro_run
 // calls while the CPU is idle. A reset is a button tap, not a new boot.
 extern "C" int DolphinWeb_ResetPressed() {
-  if (!loaded || failed || !consumed_fields) return -1;
+  if (!DolphinWeb_SyncField() || !consumed_fields) return -1;
   const auto cause = Core::System::GetInstance().GetProcessorInterface().GetCause();
   return (cause & ProcessorInterface::INT_CAUSE_RST_BUTTON) == 0;
 }
@@ -313,6 +365,7 @@ ENTRY void retro_unload_game() {
   if (!control(Stop) && !failed) shutdown("Stop failed");
   field_hook.reset();
   loaded = false;
+  if (webgpu) EM_ASM({ if (Module['stopDolphinGPU']) Module['stopDolphinGPU'](); });
   // RetroArch can switch to its dummy core after a fatal error. Let the host
   // retire the game UI once the current frame finishes unwinding.
   if (failed && emscripten_is_main_browser_thread()) {
@@ -364,6 +417,7 @@ ENTRY bool retro_unserialize(const void* data, size_t size) {
   // The frontend clock continues across a rewind. Preserve the fractional
   // output sample and discard any duplicate image from the previous timeline.
   pixels.fill(0);
+  if (webgpu) EM_ASM({ if (Module['resetDolphinGPU']) Module['resetDolphinGPU'](); });
   return true;
 }
 

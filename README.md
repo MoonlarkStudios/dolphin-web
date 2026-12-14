@@ -2,7 +2,9 @@
 
 An experimental TypeScript library for running local GameCube discs in the browser. It wraps a pinned [wasm-dolphin revision](https://github.com/Remenby31/wasm-dolphin/tree/aff2fd53b0a5d28c6615c83607978d6e80bcd54f). It has no catalog, user account, backend or ROMD dependency.
 
-**Phase 3E** — The [gameplay benchmark](BENCHMARK.md) measures visible motion in the standalone WebGPU player, standalone software player and threaded EmulatorJS package from the same checkpoint. The standalone demo can export that checkpoint. The local EmulatorJS player now reuses the disc buffer in its virtual filesystem. Qualification covers one GameCube RVZ in Linux Chromium. See [EmulatorJS compatibility](EMULATORJS.md) for the three build targets.
+**Phase 3F** — The [EmulatorJS player](emulatorjs/README.md) can run Dolphin's WebGPU renderer in a dedicated worker. Choose **WebGPU** before opening a disc. Software remains the default. See the [same-save comparison](BENCHMARK.md) for visible motion and frame timing on one GameCube RVZ in Linux Chromium.
+
+**Phase 3E** — The [gameplay benchmark](BENCHMARK.md) measures visible motion from the same checkpoint. The standalone demo can export that checkpoint. The local EmulatorJS player reuses the disc buffer in its virtual filesystem. See [EmulatorJS compatibility](EMULATORJS.md) for the three build targets.
 
 **Phase 3D** — The [threaded EmulatorJS core](emulatorjs/README.md) links Dolphin with RetroArch 1.21.0 for EmulatorJS 4.2.3. It includes a local player and a real-disc browser test. Use `npm run demo:emulatorjs` after the source build.
 

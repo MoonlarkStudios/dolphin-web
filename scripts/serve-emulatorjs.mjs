@@ -14,6 +14,9 @@ export function serveEmulatorJS(port = 0) {
     if (/\.(js|css|wasm|json)$/.test(path) && !path.startsWith('cores/'))
       routes.set('/data/' + path, 'vendor/emulatorjs/data/' + path);
   }
+  for (const path of readdirSync('emulatorjs-build/dolphin-webgpu', {recursive:true})) {
+    if (path.endsWith('.js')) routes.set('/data/cores/dolphin-webgpu/' + path, 'emulatorjs-build/dolphin-webgpu/' + path);
+  }
   routes.set('/data/src/emulator.js', 'emulatorjs-build/emulator.js');
   routes.set('/data/compression/extract7z.js', 'emulatorjs-build/extract7z.js');
   return serveFiles(routes, port, {blobScripts:true});

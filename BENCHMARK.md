@@ -1,8 +1,24 @@
-# Phase 3E gameplay comparison
+# GameCube gameplay comparison
 
-Use the standalone WebGPU player for the next gameplay experiments. The current EmulatorJS package can boot a game, control it and restore states, but animation in the tested room was visibly slow. Its WebGL 2 canvas displays images rendered by Dolphin in software.
+Choose **WebGPU** in the [EmulatorJS demo](emulatorjs/README.md) to try hardware rendering. RetroArch still presents the resulting frames through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
-## Results
+## Phase 3F results
+
+The linked WebGPU core showed **7.7 times as many visible changes per second** as EmulatorJS software in the same saved room. Motion was less consistent than in standalone WebGPU. The median 95th percentile gap between changes was twice as long.
+
+| Player and renderer | Guest speed | Changed images/s | Range of changed images/s | 95th percentile gap between changes |
+| --- | ---: | ---: | ---: | ---: |
+| EmulatorJS WebGPU | 98.84% | 25.75 | 24.49–29.15 | 66.68 ms |
+| EmulatorJS software | 94.64% | 3.33 | 3.33–3.83 | 450.00 ms |
+| Standalone WebGPU | 100.60% | 29.83 | 29.75–29.92 | 33.38 ms |
+
+These are medians of three fresh runs per target. All nine used the Phase 3E disc and checkpoint on the same Linux machine with Chromium 145.0.7632.6, a Ryzen 9 9900X and a GeForce RTX 5080. Each 12-second sample used the same stick sequence, 640 × 480 canvas and active audio. The target order rotated each round. Guest speed can exceed 100% over a short sample.
+
+The linked worker reported 300,149–304,251 draws and 355–361 completed frame transfers per sample, with zero skipped draws, missing pipelines or missing bind groups. The sampler missed 24–90 video callbacks on EmulatorJS WebGPU, 4–8 on EmulatorJS software and 0–4 on standalone WebGPU. A missed callback can hide a change, so the sampled rates describe observable motion under this test. They cannot establish the exact number of frames a monitor displayed.
+
+The [adapter](libretro/core.cpp) allows one guest field to run between browser callbacks in WebGPU mode. The [worker](emulatorjs/gpu-worker.js) replays commands independently, skips duplicate guest frame tags, and reads back images for RetroArch. The comparison includes these scheduling and transfer differences. A useful next experiment is to measure time from each completed readback to the RetroArch canvas and compare with direct presentation while retaining screenshot support.
+
+## Phase 3E baseline
 
 These are medians of three 12-second samples per target on Linux with Chromium 145.0.7632.6, a Ryzen 9 9900X and a GeForce RTX 5080. The order rotated between samples. All nine runs used one NTSC GameCube RVZ and the same saved room with audio enabled.
 
@@ -14,8 +30,6 @@ These are medians of three 12-second samples per target on Linux with Chromium 1
 
 EmulatorJS missed 5–12 video callbacks per sample. Neither standalone path missed any. The comparison covers complete players. It cannot attribute all the difference between software paths to RetroArch. The standalone player and Libretro adapter also differ in scheduling and presentation.
 
-The next rendering experiment should test whether the fork's WebGPU worker can drain graphics commands while RetroArch owns frame timing. The [current adapter](libretro/core.cpp) waits for a video field and reads pixels from the software framebuffer. The [pinned WebGPU backend](https://github.com/Remenby31/wasm-dolphin/blob/aff2fd53b0a5d28c6615c83607978d6e80bcd54f/core/upstream/dolphin_web_core.cpp) can keep those images on the GPU. A prototype needs an explicit path to present them, service the worker during state operations and preserve GameManager screenshots. Repeat this measurement before choosing a browser default for ROMD.
-
 ## Reproduce locally
 
 1. Build the [standalone library](README.md#start-the-local-player) and [EmulatorJS package](emulatorjs/README.md#build-and-play) from the same pinned sources. Install Chromium with `npx playwright install chromium`.
@@ -25,12 +39,14 @@ The next rendering experiment should test whether the fork's WebGPU worker can d
 ```sh
 export GAMECUBE_DISC=/absolute/path/to/disc.rvz
 export GAMECUBE_STATE=/absolute/path/to/dolphin.sav
-npm run bench:gamecube -- emulatorjs webgpu software
-npm run bench:gamecube -- webgpu software emulatorjs
-npm run bench:gamecube -- software emulatorjs webgpu
+npm run bench:gamecube -- emulatorjs-webgpu webgpu emulatorjs
+npm run bench:gamecube -- webgpu emulatorjs emulatorjs-webgpu
+npm run bench:gamecube -- emulatorjs emulatorjs-webgpu webgpu
 ```
 
-The [driver](test/benchmark.mjs) runs the requested targets serially in fresh, sandboxed Chromium processes restricted to the loopback server. Each run prints one JSON record. With no targets, the command compares EmulatorJS and standalone WebGPU. It checks hardware compositing and requires hardware WebGPU for that target. A missing optional prebuilt JIT cache on the standalone host is recorded. Other HTTP errors fail the run.
+The [driver](test/benchmark.mjs) runs the requested targets serially in fresh, sandboxed Chromium processes restricted to the loopback server. Each run prints one JSON record. Use `emulatorjs-webgpu` and `emulatorjs` for the linked hardware and software renderers. Use `webgpu` and `software` for the standalone player. Omitting targets keeps the Phase 3E default of `emulatorjs webgpu`. Both hardware paths require accelerated WebGPU. All targets require hardware compositing. A missing optional prebuilt JIT cache on the standalone host is recorded. Other HTTP errors fail the run.
+
+For `emulatorjs-webgpu`, the driver takes differences in worker counters across the timed interval. It requires an active renderer, a stable post-restore generation, new draw calls, presents and completed readbacks. Missing pipelines, missing bind groups or skipped draws fail the trial. The worker can render the same guest picture more than once. The canvas measurement below is independent of those counters.
 
 The driver checks the raw save's six-byte game ID, restores it with the standalone API or wraps it in the Libretro adapter's state header for GameManager, and waits for a successful restore. After five seconds of warmup it repeats right, left and right movement three times over 12 seconds. Each cycle holds the stick for 650, 1300 and 650 milliseconds. The EmulatorJS path checks the actual GameCube stick position from Dolphin's controller polls.
 
