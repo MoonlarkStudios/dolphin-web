@@ -14,33 +14,37 @@ npm run build:emulatorjs
 npm run demo:emulatorjs
 ```
 
-Open [the local player](http://127.0.0.1:8082/) in Chromium. Use **Open disc** to select a GameCube RVZ, ISO or GCM. The EmulatorJS toolbar provides controller settings, pause, restart and state controls. **Close** reloads the document, releasing the emulation threads and session filesystem. Export any state you want to keep before closing.
+Open [the local player](http://127.0.0.1:8082/) in Chromium. Use **Open disc** to select a GameCube RVZ, ISO or GCM. The EmulatorJS toolbar provides controller settings, pause, restart and state controls. Restart taps the emulated reset button for half a second. **Close** reloads the document, releasing the emulation threads and session filesystem.
 
-The fetch command creates missing [pinned checkouts](revisions.json) under ignored `vendor/`. It refuses mismatched revisions and tracked edits. The build regenerates the standalone Libretro pair, builds RetroArch separately, checks both interfaces and creates the following files under ignored `emulatorjs-build/`.
+The default save location is **Download**. **Keep in Browser** writes to IndexedDB for the current origin. Each key uses the game ID, disc number, revision and file extension. Renaming a file keeps its key. Modified images that share all four values share a key too. The old demo used one key per extension, so export any old browser save with the old player before switching. The new player leaves those ambiguous entries untouched. Keep a downloaded backup since the stock toolbar can announce success before the write or load completes.
+
+The fetch command stages missing [pinned checkouts](revisions.json) in temporary directories under ignored `vendor/` and moves them into place after checkout. Retry the same command after an interrupted fetch. It refuses mismatched revisions and tracked edits. The build regenerates the standalone Libretro pair, builds RetroArch separately, checks both interfaces in the staged archive and creates the following files under ignored `emulatorjs-build/`.
 
 | Local output | EmulatorJS location |
 | --- | --- |
 | `dolphin-thread-wasm.data` | `data/cores/dolphin-thread-wasm.data` |
 | `report.json` | `data/cores/reports/dolphin.json` |
 
-The archive contains the classic-script runtime, linked WASM, core and build metadata, and license text. The [demo configuration](player.js) selects `dolphin`, threads and WebGL 2, disables cue generation and uses a local blob URL. The [server](../scripts/serve-emulatorjs.mjs) binds to loopback, enables cross-origin isolation and allows the loader's blob script. The staged demo skips the CDN update ping and calls the 7z extractor with Emscripten's `ccall` to avoid dynamic code evaluation. Neither change touches the vendor checkout or GameManager.
+The archive contains the classic-script runtime, linked WASM, core and build metadata, and license text. The [demo configuration](player.js) selects `dolphin`, threads and WebGL 2, disables cue generation and uses a local blob URL. The [server](../scripts/serve-emulatorjs.mjs) binds to loopback, enables cross-origin isolation and allows the loader's blob script. The [staging script](../scripts/stage-emulatorjs.mjs) skips the CDN update ping, calls the 7z extractor with Emscripten's `ccall`, attaches the canvas before boot, awaits startup and forwards failures to the player. Use the staged frontend with the package. The vendor checkout and GameManager stay unchanged.
 
 ## Verify with a local game
 
 ```sh
 npx playwright install chromium
 npm test
-npm run inspect:retroarch
+npm run test:emulatorjs-build
 GAMECUBE_DISC=/absolute/path/to/disc.rvz npm run test:emulatorjs
 ```
 
-The inspector verifies that all 29 functions bound by the pinned GameManager and all 25 Libretro entry points resolve through the JS glue to exported WASM functions. The [browser test](../test/emulatorjs-browser.mjs) runs a fresh Chromium profile with requests restricted to the local server. It checks invalid input, the actual threaded archive request, PowerPC JIT execution, changing RetroArch screenshots, nonzero Web Audio buffers, pause, resume, state restoration, reset and closing. It sends Start and A using GameManager. Its timing assumes an animated opening with sound in the first 1,020 emulated fields. No game-specific images or states are stored by the test.
+The inspector extracts the JavaScript and WASM from the archive, checks them against the current link outputs and resolves all 29 GameManager functions and 25 Libretro entry points. [Build tests](../test/emulatorjs-build.mjs) cover stale packages and retries using a temporary local Git fixture.
+
+The [browser test](../test/emulatorjs-browser.mjs) uses a temporary Chromium profile restricted to the local server. It checks rejected content, the threaded archive request, PowerPC JIT execution, changing screenshots and nonzero Web Audio buffers. It verifies the GameCube controller bits for keyboard and GameManager input, the reset switch, pause, resume and the applied checkpoint. It checks a toolbar save against another key, reopens the game and induces a core shutdown by removing a required callback. Its timing assumes an animated opening with sound in the first 1,020 emulated fields. The browser profile and its IndexedDB saves are discarded after the test.
 
 ## How it works
 
 - [The build script](../scripts/build-emulatorjs.py) uses the pinned `Makefile.emulatorjs` and [Make overlay](dolphin.mk) for RetroArch objects and exports. It reads the Dolphin Ninja link plan to preserve its exact archives, SIMD, embedded system files, JIT helpers and pthread configuration. The frontend and core share one module and zlib implementation. Updating the toolchain or moving the checkout requires a fresh build tree.
-- RetroArch registers its animation loop before loading content. [The package startup adapter](startup.js) holds the first resume until the JSPI main entry point finishes. WebAssembly-native long jumps let this entry point suspend through RetroArch initialization. The core supplies no configurable variables, so the generated copy of the RetroArch run loop guards the missing option manager and returns an empty option string with static lifetime.
-- Dolphin renders in software. RetroArch presents through WebGL 2 and submits audio through OpenAL. The frontend uses nonblocking audio and synchronous frame callbacks. Browser-thread state operations pump Emscripten's proxy queue while they wait. The dedicated-worker Libretro player keeps its asynchronous lifecycle.
+- RetroArch registers its animation loop before loading content. [The package startup adapter](startup.js) holds the first resume until the JSPI main entry point finishes and Dolphin reports a loaded game at the first video field. The staged frontend waits for the same promise before enabling game controls. WebAssembly-native long jumps let this entry point suspend through RetroArch initialization. The core supplies no configurable variables, so the generated copy of the RetroArch run loop guards the missing option manager and returns an empty option string with static lifetime.
+- Dolphin renders in software. RetroArch presents through WebGL 2 and submits audio through OpenAL. The frontend uses nonblocking audio and synchronous frame callbacks. Browser-thread state operations and shutdown pump Emscripten's proxy queue while they wait. A fatal stop retires the player controls before the next browser event. The dedicated-worker Libretro player keeps its asynchronous lifecycle.
 
 ## Limits
 

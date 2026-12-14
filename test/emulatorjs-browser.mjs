@@ -6,7 +6,7 @@ const disc = process.env.GAMECUBE_DISC;
 if (!disc) throw Error('Set GAMECUBE_DISC to a local GameCube disc');
 const server = await serveEmulatorJS();
 let browser;
-try {
+async function runBrowser() {
   browser = await chromium.launch({ channel:'chromium', chromiumSandbox:true, args:[
     '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
     '--enable-unsafe-swiftshader'
@@ -19,8 +19,29 @@ try {
     blocked.push(r.method());
     return route.abort();
   });
+  // Pass our initial format check but fail Dolphin's content validation.
+  const bad = await ctx.newPage();
+  if (process.env.VERBOSE) {
+    bad.on('console', msg => console.log('Rejected disc', msg.text().slice(0, 180)));
+    bad.on('pageerror', error => console.log('Rejected disc', error.message));
+  }
+  bad.on('pageerror', error => errors.push(error.message));
+  await bad.goto(server.url);
+  const truncated = Buffer.alloc(128);
+  truncated.write('TEST01');
+  truncated.writeUInt32BE(0xc2339f3d, 28);
+  await bad.locator('input').setInputFiles({name:'truncated.iso', mimeType:'application/octet-stream', buffer:truncated});
+  await bad.locator('output').filter({hasText:'Startup failed'}).waitFor({timeout:60000});
+  assert.ok(await bad.evaluate(() => {
+    const e = window.EJS_emulator;
+    return e.failedToStart && !e.started && !!e.Module.dolphinReady && e.gameManager.getFrameNum() === 0;
+  }));
+  await bad.close();
   const page = await ctx.newPage();
-  page.on('pageerror', e => errors.push(e.message));
+  page.on('pageerror', e => {
+    if (process.env.VERBOSE) console.log('Page error', e.stack);
+    errors.push(e.message);
+  });
   page.on('console', msg => {
     if (/Dolphin Libretro:|block not installed|Aborted\(|Failed to start game/.test(msg.text()))
       errors.push(msg.text().slice(0,160));
@@ -30,8 +51,7 @@ try {
     if (r.url().endsWith('.data')) archives.push([new URL(r.url()).pathname, r.status()]);
     if (r.status() >= 400) errors.push('HTTP ' + r.status());
   });
-  // Observe the actual Web Audio buffers scheduled by RetroArch's OpenAL
-  // driver. The test never replaces audio, video or controller callbacks.
+  // Observe the actual Web Audio buffers scheduled by RetroArch's OpenAL driver.
   await page.addInitScript(() => {
     const start = AudioBufferSourceNode.prototype.start;
     window.outputStats = {buffers:0, nonSilent:0};
@@ -48,19 +68,29 @@ try {
   await page.locator('input').setInputFiles({name:'bad.iso', mimeType:'application/octet-stream', buffer:Buffer.alloc(128)});
   await page.getByText('Expected a GameCube disc.', {exact:true}).waitFor();
   assert.deepEqual(archives, []);
-  await page.locator('input').setInputFiles(disc);
-  await page.waitForFunction(() => document.querySelector('output').textContent === 'Running' ||
-    window.EJS_emulator?.failedToStart, null, {timeout:60000});
-  assert.deepEqual(archives, [['/data/cores/dolphin-thread-wasm.data', 200]]);
+  const openDisc = async () => {
+    await page.locator('input').setInputFiles(disc);
+    await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
+      null, {timeout:60000});
+    assert.equal(await page.locator('output').textContent(), 'Running');
+    assert.deepEqual(archives.splice(0), [['/data/cores/dolphin-thread-wasm.data', 200]]);
+  };
+  const closeDisc = async () => {
+    await page.locator('#open').click();
+    await page.getByText('Open disc', {exact:true}).waitFor();
+  };
+  await openDisc();
+  await page.exposeFunction('startKey', down => down ? page.keyboard.down('Enter') : page.keyboard.up('Enter'));
   const results = await page.evaluate(async () => {
     const e = window.EJS_emulator;
     const { gameManager:m, Module:c } = e;
     const check = (value, error) => { if (!value) throw Error(error); };
     check(e.started && e.getCore() === 'dolphin' && m instanceof window.EJS_GameManager, 'EmulatorJS startup failed');
+    check(/^gc-[0-9a-f]{16}\.(iso|gcm|rvz)$/.test(e.getBaseFileName()), 'Missing disc-specific state name');
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const until = async (condition, label) => {
       const deadline = performance.now() + 45000;
-      while (!condition()) {
+      while (!await condition()) {
         check(performance.now() < deadline, 'Timed out waiting for ' + label);
         await wait(40);
       }
@@ -81,7 +111,8 @@ try {
       bitmap.close();
       const data = context.getImageData(0, 0, 80, 60).data;
       let min = 255, max = 0, hash = 0;
-      for (let i = 0; i < data.length; i += 4) {
+      for (let i = 0; i < data.length; ++i) {
+        if (i % 4 === 3) continue;
         min = Math.min(min, data[i]);
         max = Math.max(max, data[i]);
         hash = Math.imul(hash ^ data[i], 16777619);
@@ -89,20 +120,38 @@ try {
       if (max - min > 10) images.add(hash);
       console.log('Progress',frame(),c._GetFrame(),c._GetPpcWasmBlockRunCount(),images.size);
     }
-    const press = async id => {
-      const at = frame();
-      m.simulateInput(0, id, 1);
-      await until(() => frame() >= at + 6, 'input');
-      m.simulateInput(0, id, 0);
+    // Read Dolphin's port-zero SI poll, downstream of both input adapters.
+    const polled = (bit, down) => {
+      const stats = c.UTF8ToString(c._GetVideoStats());
+      const match = stats.match(/ buttons:([0-9a-f]+)/);
+      return match && Boolean(parseInt(match[1], 16) & bit) === down;
     };
-    await press(3);
+    const press = async (bit, send) => {
+      check(polled(bit, false), 'Button was already pressed');
+      await send(1);
+      await until(() => polled(bit, true), 'GameCube button press ' + bit);
+      await send(0);
+      await until(() => polled(bit, false), 'GameCube button release ' + bit);
+    };
+    await press(0x1000, window.startKey);
     await until(() => frame() > 1400, 'title screen');
-    await press(3);
+    await press(0x1000, down => m.simulateInput(0, 3, down));
     await until(() => frame() > 1620, 'game menu');
-    await press(8);
+    await press(0x0100, down => m.simulateInput(0, 8, down));
     await wait(2000);
     const measured = {frames:frame(), xfb:c._GetFrame(), jitBlocks:c._GetPpcWasmBlockRunCount()>>>0,
       images:images.size, ...window.outputStats};
+    // Keep a sentinel for another ID of the same file type. Exercise the real
+    // toolbar and read back IndexedDB rather than trusting the success toast.
+    const stateKey = e.getBaseFileName() + '.state';
+    const otherKey = stateKey.replace(/^gc-./, prefix => prefix === 'gc-0' ? 'gc-1' : 'gc-0');
+    await e.storage.states.put(otherKey, new Uint8Array([42]));
+    e.changeSettingOption('save-state-location', 'browser');
+    e.elements.bottomBar.saveState[0].click();
+    await until(async () => (await e.storage.states.get(stateKey))?.byteLength >= 64 * 1024 * 1024,
+      'toolbar save in IndexedDB');
+    check((await e.storage.states.get(otherKey))?.[0] === 42, 'Saving overwrote another game');
+    e.changeSettingOption('save-state-location', 'download');
     m.toggleMainLoop(0);
     await wait(150);
     const before = ticks();
@@ -118,18 +167,45 @@ try {
     await until(() => c._GetLastLoadedCheckpointGeneration() !== generation, 'restore');
     const restored = (c._GetLastLoadedCoreTicksHigh()>>>0)*2**32 + (c._GetLastLoadedCoreTicksLow()>>>0);
     check(restored === before && ticks() < later, 'State did not rewind the guest');
-    const at = frame();
+    check(c._DolphinWeb_ResetPressed() === 0, 'Reset was already pressed');
     m.restart();
-    await until(() => frame() >= at + 10, 'post-reset frames');
+    await until(() => c._DolphinWeb_ResetPressed() === 1, 'reset press');
+    await until(() => c._DolphinWeb_ResetPressed() === 0, 'reset release');
     return {...measured, stateBytes:state.byteLength};
   });
   console.log(results);
   assert.ok(results.xfb > 0 && results.images >= 2 && results.nonSilent > 0 && results.jitBlocks > 0);
-  await page.locator('#open').click();
-  await page.getByText('Open disc', {exact:true}).waitFor();
-  assert.deepEqual(blocked, []);
+  await closeDisc();
+  await openDisc();
+  assert.ok(await page.evaluate(async () => {
+    const e = window.EJS_emulator;
+    const state = await e.storage.states.get(e.getBaseFileName() + '.state');
+    return state?.byteLength >= 64 * 1024 * 1024;
+  }), 'Reopening did not find the toolbar save');
+  // Force a core-initiated shutdown inside the real animation frame. This
+  // exercises RetroArch's internal unload call, outside the JSPI entry point.
   assert.deepEqual(errors, []);
+  await page.evaluate(() => window.EJS_emulator.Module._retro_set_input_poll(0));
+  await page.waitForFunction(() => {
+    const c = window.EJS_emulator.Module;
+    return !window.EJS_emulator.started && c._retro_serialize_size() === 0 &&
+      c.UTF8ToString(c._GetCoreStatus()) === 'Stopped';
+  }, null, {timeout:20000});
+  await page.locator('output').filter({hasText:'Dolphin stopped'}).waitFor();
+  await closeDisc();
+  assert.deepEqual(blocked, []);
+  assert.deepEqual(errors, ['Dolphin Libretro: Missing frontend callbacks']);
+}
+
+// A blocked WASM call also blocks browser-side timers.
+let timer;
+try {
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Error('EmulatorJS browser test exceeded 120s')), 120000);
+  });
+  await Promise.race([runBrowser(), deadline]);
 } finally {
+  clearTimeout(timer);
   await browser?.close();
   server.close();
 }

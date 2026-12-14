@@ -16,10 +16,11 @@
     "inspect:libretro": "node scripts/emulatorjs.mjs --libretro",
     "test:libretro": "npm run inspect:libretro && node test/libretro-browser.mjs",
     "fetch:emulatorjs": "python3 scripts/build-emulatorjs.py --fetch",
-    "build:emulatorjs": "npm run compile && npm run build:libretro && python3 scripts/build-emulatorjs.py && npm run inspect:retroarch && node scripts/stage-emulatorjs.mjs && node scripts/package-emulatorjs.mjs",
+    "build:emulatorjs": "npm run compile && npm run build:libretro && python3 scripts/build-emulatorjs.py && node scripts/stage-emulatorjs.mjs && node scripts/package-emulatorjs.mjs",
     "demo:emulatorjs": "node scripts/serve-emulatorjs.mjs",
     "inspect:retroarch": "node scripts/emulatorjs.mjs --retroarch",
-    "test:emulatorjs": "npm run inspect:retroarch && node test/emulatorjs-browser.mjs",
+    "test:emulatorjs-build": "npm run inspect:retroarch && node --test test/emulatorjs-build.mjs",
+    "test:emulatorjs": "npm run test:emulatorjs-build && node test/emulatorjs-browser.mjs",
     "inspect:emulatorjs": "node scripts/emulatorjs.mjs",
     "demo": "node scripts/serve.mjs",
     "test:browser": "node test/browser.mjs"

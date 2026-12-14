@@ -6,13 +6,14 @@ import { gameManagerBindings } from '../scripts/emulatorjs.mjs';
 
 const post = readFileSync('emulatorjs/startup.js', 'utf8');
 
-function fixture() {
+function fixture(capacity = 64 * 1024 * 1024) {
   const events = [];
   const boot = Promise.withResolvers();
   const scope = {
     document: {},
     EJS_Runtime: async () => ({
       callMain(args) { events.push(args[0]); return boot.promise; },
+      _retro_serialize_size() { return capacity; },
       pauseMainLoop() { events.push('pause'); },
       resumeMainLoop() { events.push('resume'); }
     })
@@ -45,12 +46,26 @@ test('a pending pause wins over an early resume, and a rejected boot never resum
     if (fail) {
       boot.reject(Error('boot failed'));
       await assert.rejects(ready, /boot failed/);
+      core.resumeMainLoop();
     } else {
       core.pauseMainLoop();
       boot.resolve(0);
       await ready;
     }
     assert.ok(!events.includes('resume'));
+  }
+});
+
+test('RetroArch returning without a loaded game keeps the loop stopped', async () => {
+  for (const [exit, capacity] of [[0, 0], [1, 64 * 1024 * 1024]]) {
+    const { events, boot, runtime } = fixture(capacity);
+    const core = await runtime;
+    const ready = core.callMain(['/bad.iso']);
+    core.resumeMainLoop();
+    boot.resolve(exit);
+    await assert.rejects(ready, /could not load/);
+    core.resumeMainLoop();
+    assert.deepEqual(events, ['/bad.iso', 'pause']);
   }
 });
 

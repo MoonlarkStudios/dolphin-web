@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 export const libretroApi = [
@@ -32,24 +33,33 @@ export function inspectBindings(wasm, glue, gameManager) {
   };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const retro = process.argv.includes('--libretro');
-  const linked = process.argv.includes('--retroarch');
-  let path = 'dist/cores/dolphin/dolphin-core-upstream.';
-  if (retro) path = 'libretro-build/runtime/dolphin_libretro.';
-  if (linked) path = 'emulatorjs-build/dolphin_libretro.';
-  const methods = linked
-    ? gameManagerBindings(readFileSync('vendor/emulatorjs/data/src/GameManager.js', 'utf8'))
-    : undefined;
-  const result = inspectBindings(await WebAssembly.compile(readFileSync(path + 'wasm')),
-    readFileSync(path + 'js', 'utf8'), methods);
-  if (linked) {
-    if (methods.length !== 29) throw Error('Unexpected EmulatorJS 4.2.3 GameManager API');
-    console.log('Checked', methods.length, 'GameManager bindings and', libretroApi.length, 'Libretro entry points');
+export async function inspectRetroArch(archive) {
+  function entry(name) {
+    const bytes = execFileSync('7z', ['x', '-so', archive, name], {maxBuffer:64 * 1024 * 1024});
+    if (!bytes.equals(readFileSync('emulatorjs-build/' + name))) {
+      throw Error('Archive does not match the current build of ' + name);
+    }
+    return bytes;
   }
-  const {libretroMissing, emulatorJsMissing, dolphinMissing} = result;
-  console.log(JSON.stringify(linked ? {libretroMissing, emulatorJsMissing} : result, null, 2));
-  const missing = retro || linked ? libretroMissing : dolphinMissing;
-  const requireFrontend = linked || process.argv.includes('--require-emulatorjs');
-  if (missing.length || (requireFrontend && emulatorJsMissing.length)) process.exitCode = 1;
+  const methods = gameManagerBindings(readFileSync('vendor/emulatorjs/data/src/GameManager.js', 'utf8'));
+  if (methods.length !== 29) throw Error('Unexpected EmulatorJS 4.2.3 GameManager API');
+  const {libretroMissing, emulatorJsMissing} = inspectBindings(
+    await WebAssembly.compile(entry('dolphin_libretro.wasm')), entry('dolphin_libretro.js').toString(), methods);
+  if (libretroMissing.length || emulatorJsMissing.length) {
+    throw Error('Missing archive bindings: ' + [...libretroMissing, ...emulatorJsMissing].join(', '));
+  }
+  console.log('Checked', methods.length, 'GameManager bindings and', libretroApi.length, 'Libretro entry points in archive');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv.includes('--retroarch')) {
+    await inspectRetroArch('emulatorjs-build/dolphin-thread-wasm.data');
+  } else {
+    const retro = process.argv.includes('--libretro');
+    const path = retro ? 'libretro-build/runtime/dolphin_libretro.' : 'dist/cores/dolphin/dolphin-core-upstream.';
+    const result = inspectBindings(await WebAssembly.compile(readFileSync(path + 'wasm')), readFileSync(path + 'js', 'utf8'));
+    console.log(JSON.stringify(result, null, 2));
+    const missing = retro ? result.libretroMissing : result.dolphinMissing;
+    if (missing.length || (process.argv.includes('--require-emulatorjs') && result.emulatorJsMissing.length)) process.exitCode = 1;
+  }
 }

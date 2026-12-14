@@ -7,21 +7,29 @@ if (typeof document !== 'undefined') {
   EJS_Runtime = async function(options) {
     const runtime = await createRuntime(options);
     const { callMain, resumeMainLoop, pauseMainLoop } = runtime;
-    let starting = false;
+    let ready = false;
     let play = false;
     runtime.callMain = args => {
-      const boot = callMain(args);
-      pauseMainLoop();
-      starting = true;
-      runtime.dolphinReady = Promise.resolve(boot).then(result => {
+      runtime.dolphinReady = (async () => {
+        let boot;
+        try {
+          boot = callMain(args);
+        } finally {
+          pauseMainLoop();
+        }
+        const result = await boot;
+        // The pinned frontend returns zero even when rarch_main fails.
+        // Dolphin exposes state capacity only for a successfully loaded game.
+        if (result || !runtime._retro_serialize_size()) throw Error('Dolphin could not load the disc');
+        ready = true;
         if (play) resumeMainLoop();
         return result;
-      }).finally(() => { starting = false; });
+      })();
       return runtime.dolphinReady;
     };
     runtime.resumeMainLoop = () => {
       play = true;
-      if (!starting) resumeMainLoop();
+      if (ready) resumeMainLoop();
     };
     runtime.pauseMainLoop = () => {
       play = false;

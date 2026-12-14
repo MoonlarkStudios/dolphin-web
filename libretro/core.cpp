@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// A Libretro v1 frontend drives this module inside a dedicated browser worker.
+// The host is either a dedicated Libretro worker or the RetroArch browser thread.
 // The software backend exposes guest XFB pixels without a browser GPU replay loop.
 #include <libretro.h>
 #include <emscripten/emscripten.h>
@@ -14,6 +14,7 @@
 
 #include "Core/Core.h"
 #include "Core/HW/CPU.h"
+#include "Core/HW/ProcessorInterface.h"
 #include "Core/System.h"
 #include "VideoCommon/VideoEvents.h"
 
@@ -88,7 +89,7 @@ void end_field() {
   completed_fields.fetch_add(1, std::memory_order_release);
 }
 
-// The dedicated worker is also Dolphin's host thread. Service its jobs and
+// The frontend runs on Dolphin's host thread. Service its jobs and
 // Emscripten pthread proxies while waiting. No frontend callbacks run on a pthread.
 template<bool yield, class Predicate>
 bool wait_for(Predicate ready, int seconds) {
@@ -111,9 +112,10 @@ bool control(Operation action) {
   if (id <= 0) return false;
   int result = 0;
   const auto done = [&] { result = CoreControlResult(id); return result != 0; };
-  // EmulatorJS calls state operations from synchronous GameManager and RetroArch
-  // callbacks. Its browser thread pumps the Emscripten proxy queue while waiting.
-  const bool synchronous = action != Stop && emscripten_is_main_browser_thread();
+  // GameManager state calls and RetroArch teardown from the animation loop
+  // cannot suspend. Pump pthread proxies on the browser thread. The standalone
+  // worker uses JSPI for all three operations.
+  const bool synchronous = emscripten_is_main_browser_thread();
   if (!(synchronous ? wait_for<false>(done, 65) : wait_for<true>(done, 65)) || result == -2) {
     CoreControlAbandon(id);
     shutdown("Core control timed out");
@@ -254,12 +256,17 @@ ENTRY bool retro_load_game(const retro_game_info* game) {
   loaded = BootDisc(game->path) != 0;
   // Let Emscripten service the worker's asynchronous startup traffic.
   // Stop at a VI boundary so even the first retro_run consumes the supplied input.
-  if (loaded && !wait_for<true>([] { return completed_fields.load() != 0; }, 30)) {
-    retro_unload_game();
-    return false;
-  }
   if (!loaded) {
     field_hook.reset();
+    return false;
+  }
+  // BootDisc submits work to the emulation thread. A malformed image can
+  // pass the header check but stop the CPU before the first field.
+  const auto boot_finished = [&] {
+    return completed_fields.load() != 0 || !Core::IsRunningOrStarting(system);
+  };
+  if (!wait_for<true>(boot_finished, 30) || !Core::IsRunningOrStarting(system)) {
+    retro_unload_game();
     return false;
   }
   system.GetCPU().SetStepping(true);
@@ -292,11 +299,27 @@ ENTRY void retro_run() {
 ENTRY void retro_reset() {
   if (loaded && !failed && !ResetCore()) shutdown("Reset failed");
 }
+
+// The EmulatorJS smoke test samples the active-low switch between retro_run
+// calls while the CPU is idle. A reset is a button tap, not a new boot.
+extern "C" int DolphinWeb_ResetPressed() {
+  if (!loaded || failed || !consumed_fields) return -1;
+  const auto cause = Core::System::GetInstance().GetProcessorInterface().GetCause();
+  return (cause & ProcessorInterface::INT_CAUSE_RST_BUTTON) == 0;
+}
+
 ENTRY void retro_unload_game() {
   if (!loaded) return;
   if (!control(Stop) && !failed) shutdown("Stop failed");
   field_hook.reset();
   loaded = false;
+  // RetroArch can switch to its dummy core after a fatal error. Let the host
+  // retire the game UI once the current frame finishes unwinding.
+  if (failed && emscripten_is_main_browser_thread()) {
+    EM_ASM({
+      if (Module['onDolphinStop']) queueMicrotask(Module['onDolphinStop']);
+    });
+  }
 }
 ENTRY void retro_deinit() {
   retro_unload_game();
@@ -304,7 +327,7 @@ ENTRY void retro_deinit() {
   plugged = {true, false, false, false};
 }
 
-ENTRY size_t retro_serialize_size() { return loaded && !failed ? state_capacity : 0; }
+ENTRY size_t retro_serialize_size() { return loaded && !failed && consumed_fields ? state_capacity : 0; }
 ENTRY bool retro_serialize(void* data, size_t size) {
   if (!loaded || failed || !data || size < state_capacity || !consumed_fields) return false;
   TemporaryFile temp;

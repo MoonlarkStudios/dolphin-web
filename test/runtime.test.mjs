@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { identifyDisc } from '../dist/disc.js';
+import { identifyDisc, readDiscHeader } from '../dist/disc.js';
 import { session } from '../dist/session.js';
 import { inspectBindings, libretroApi } from '../scripts/emulatorjs.mjs';
 
@@ -17,6 +17,24 @@ function disc(ext, magic = 0xc2339f3d) {
 
 test('GameCube ISO, GCM and RVZ read only the embedded header', async () => {
   for (const ext of ['iso', 'gcm', 'RVZ']) assert.equal(await identifyDisc(disc(ext)), 'TEST01');
+});
+
+test('EmulatorJS state keys survive renames and separate games, discs and revisions', async () => {
+  for (const ext of ['iso', 'gcm', 'rvz']) {
+    const media = disc(ext);
+    const { fileName } = await readDiscHeader(media);
+    assert.equal(fileName, 'gc-5445535430310000.' + ext);
+    const renamed = new File([media], 'other.' + ext.toUpperCase());
+    assert.equal((await readDiscHeader(renamed)).fileName, fileName);
+    const keys = new Set([fileName]);
+    for (const index of [0, 5, 6, 7]) {
+      const data = new Uint8Array(await renamed.arrayBuffer());
+      data[(ext === 'rvz' ? 88 : 0) + index] = 0x2f;
+      const other = new File([data], renamed.name);
+      keys.add((await readDiscHeader(other)).fileName);
+    }
+    assert.equal(keys.size, 5);
+  }
 });
 
 test('bad headers, Wii discs and unrelated formats are rejected before boot', async () => {

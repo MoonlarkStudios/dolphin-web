@@ -1,0 +1,58 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'dolphin-build-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  return dir;
+}
+
+test('an interrupted vendor fetch can be retried without disturbing an existing checkout', t => {
+  const cwd = fixture(t);
+  const remote = join(cwd, 'upstream');
+  const checkout = join(cwd, 'vendor', 'fixture');
+  const env = {...process.env, GIT_ALLOW_PROTOCOL:'file', GIT_CONFIG_GLOBAL:'/dev/null', GIT_CONFIG_NOSYSTEM:'1'};
+  const git = (...args) => execFileSync('git', args, {cwd, env, encoding:'utf8'}).trim();
+  git('init', '-q', remote);
+  git('-C', remote, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '-qm', 'fixture', '--allow-empty');
+  const revision = git('-C', remote, 'rev-parse', 'HEAD');
+  mkdirSync(join(cwd, 'scripts'));
+  mkdirSync(join(cwd, 'emulatorjs'));
+  copyFileSync('scripts/build-emulatorjs.py', join(cwd, 'scripts/build-emulatorjs.py'));
+  writeFileSync(join(cwd, 'emulatorjs/revisions.json'), JSON.stringify({fixture:['local/demo', revision]}));
+  const fetch = () => spawnSync('python3', ['scripts/build-emulatorjs.py', '--fetch'], {cwd, env, encoding:'utf8'});
+  const failed = fetch();
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /git exited/);
+  assert.equal(existsSync(checkout), false);
+  // The same invocation can now reach a local fixture, with networking still disabled.
+  Object.assign(env, {GIT_CONFIG_COUNT:'1', GIT_CONFIG_KEY_0:`url.${remote}.insteadOf`,
+    GIT_CONFIG_VALUE_0:'https://github.com/local/demo.git'});
+  const retry = fetch();
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(git('-C', checkout, 'rev-parse', 'HEAD'), revision);
+  writeFileSync(join(checkout, 'local'), 'work');
+  git('-C', checkout, 'add', 'local');
+  assert.match(fetch().stderr, /Unexpected local edits/);
+  assert.equal(git('-C', checkout, 'status', '--porcelain'), 'A  local');
+});
+
+test('an older archive cannot qualify a new build', t => {
+  const cwd = fixture(t);
+  const out = join(cwd, 'emulatorjs-build');
+  mkdirSync(out);
+  mkdirSync(join(cwd, 'vendor/emulatorjs/data/src'), {recursive:true});
+  copyFileSync('vendor/emulatorjs/data/src/GameManager.js', join(cwd, 'vendor/emulatorjs/data/src/GameManager.js'));
+  copyFileSync('emulatorjs-build/dolphin-thread-wasm.data', join(out, 'dolphin-thread-wasm.data'));
+  const inspect = () => spawnSync(process.execPath, [resolve('scripts/emulatorjs.mjs'), '--retroarch'], {cwd, encoding:'utf8'});
+  writeFileSync(join(out, 'dolphin_libretro.wasm'), 'different');
+  assert.match(inspect().stderr, /Archive does not match .*dolphin_libretro\.wasm/);
+  copyFileSync('emulatorjs-build/dolphin_libretro.wasm', join(out, 'dolphin_libretro.wasm'));
+  writeFileSync(join(out, 'dolphin_libretro.js'), 'different');
+  assert.match(inspect().stderr, /Archive does not match .*dolphin_libretro\.js/);
+});

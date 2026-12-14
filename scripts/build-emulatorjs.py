@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+from tempfile import TemporaryDirectory
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--fetch', action='store_true', help='Fetch missing pinned EmulatorJS sources and exit')
@@ -32,9 +33,14 @@ def read(*cmd, cwd=root):
 for directory, (repo, revision) in json.loads((root / 'emulatorjs/revisions.json').read_text()).items():
     checkout = root / 'vendor' / directory
     if options.fetch and not checkout.exists():
-        run('git', 'init', '-q', checkout)
-        run('git', 'fetch', '--depth=1', f'https://github.com/{repo}.git', revision, cwd=checkout)
-        run('git', 'checkout', '-q', '--detach', revision, cwd=checkout)
+        checkout.parent.mkdir(parents=True, exist_ok=True)
+        # Never leave an empty repository at the pinned path after a failed fetch.
+        with TemporaryDirectory(dir=checkout.parent, prefix=f'.{directory}-') as temp:
+            staged = Path(temp) / 'source'
+            run('git', 'init', '-q', staged)
+            run('git', 'fetch', '--depth=1', f'https://github.com/{repo}.git', revision, cwd=staged)
+            run('git', 'checkout', '-q', '--detach', revision, cwd=staged)
+            staged.rename(checkout)
     if not (checkout / '.git').exists() or read('git', 'rev-parse', 'HEAD', cwd=checkout) != revision:
         raise SystemExit(f'Expected {repo} at {revision} in {checkout}. See emulatorjs/README.md.')
     if read('git', 'status', '--porcelain', '--untracked-files=no', cwd=checkout):
@@ -86,14 +92,15 @@ functions = [x.strip() for x in (out / 'exports.txt').read_text().split(',') if 
 # browser silently falls back to the PowerPC interpreter after warm-up.
 functions += ['_DolphinWeb_RecordModuleUs', '_DolphinWeb_RecordInstanceUs',
               '_DolphinWeb_RecordCacheHit', '_DolphinWeb_RecordCacheMiss']
-functions += ['_GetFrame', '_GetCoreTicksHigh', '_GetCoreTicksLow', '_GetLastLoadedCheckpointGeneration',
+functions += ['_GetVideoStats', '_GetCoreStatus', '_DolphinWeb_ResetPressed',
+              '_GetFrame', '_GetCoreTicksHigh', '_GetCoreTicksLow', '_GetLastLoadedCheckpointGeneration',
               '_GetLastLoadedCoreTicksHigh', '_GetLastLoadedCoreTicksLow', '_GetPpcWasmBlockRunCount']
 methods = (out / 'runtime.txt').read_text().strip().split(',')
 methods += ['HEAP32', 'HEAPF32', 'HEAPU32', 'ccall', 'PThread']
 args += ['@' + str(out / 'frontend.rsp'), '-sEXPORT_NAME=EJS_Runtime', '-sENVIRONMENT=web,worker',
          '-lidbfs.js', '-lopenal', '-sEXPORTED_FUNCTIONS=' + ','.join(functions),
          '-sEXPORTED_RUNTIME_METHODS=' + ','.join(dict.fromkeys(methods)),
-         '--emit-symbol-map', '-sSUPPORT_LONGJMP=wasm', '-sJSPI_EXPORTS=main,retro_unload_game,retro_deinit',
+         '--emit-symbol-map', '-sSUPPORT_LONGJMP=wasm', '-sJSPI_EXPORTS=main',
          '--extern-pre-js', str(ra / 'emscripten/pre.js'),
          '--extern-post-js', str(root / 'emulatorjs/startup.js')]
 for name in ['library_rwebcam.js', 'library_platform_emscripten.js']:

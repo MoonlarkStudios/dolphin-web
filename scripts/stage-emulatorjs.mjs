@@ -15,7 +15,14 @@ function stage(path, changes) {
 stage('compression/extract7z.js', [
   ['Module.cwrap("extract","number",["string"])', 'path=>Module.ccall("extract","number",["string"],[path])']
 ]);
-// Disable only the CDN update ping in this local-only demo.
+// Let RetroArch's ResizeObserver measure the canvas during JSPI startup,
+// then wait before exposing controls or announcing a successful start.
 stage('src/emulator.js', [
+  ['    startGame() {', '    async startGame() {'],
+  ['this.game.appendChild(this.canvas);', 'this.canvas.style.visibility = "";'],
+  ['this.Module.callMain(args);', `this.canvas.style.visibility = "hidden";
+            this.game.appendChild(this.canvas);
+            await this.Module.callMain(args);`],
+  ['    startGameError(message) {', '    startGameError(message) {\n        window.EJS_onGameError?.(message);'],
   ['if (this.debug || (window.location && ["localhost", "127.0.0.1"].includes(location.hostname))) this.checkForUpdates();', '']
 ]);
