@@ -6,12 +6,16 @@ import { gameManagerBindings } from '../scripts/emulatorjs.mjs';
 
 const post = readFileSync('emulatorjs/startup.js', 'utf8');
 
-function fixture(capacity = 64 * 1024 * 1024) {
+function fixture(capacity = 64 * 1024 * 1024, worker = false) {
   const events = [];
   const boot = Promise.withResolvers();
   const scope = {
     document: {},
+    EJS_dolphinWebGPU: {worker},
     EJS_Runtime: async () => ({
+      _DolphinWeb_Loop(start) { events.push(start ? 'start' : 'fence'); return 1; },
+      _DolphinWeb_SyncField() { events.push('sync'); return 1; },
+      cwrap: name => value => { events.push([name, value]); return value; },
       callMain(args) { events.push(args[0]); return boot.promise; },
       _retro_serialize_size() { return capacity; },
       pauseMainLoop() { events.push('pause'); },
@@ -74,6 +78,42 @@ test('the Emscripten factory in a pthread worker is left alone', () => {
   const scope = {EJS_Runtime: factory};
   runInNewContext(post, scope);
   assert.equal(scope.EJS_Runtime, factory);
+});
+
+test('worker starts after boot and fences GameManager, diagnostics and browser pause', async () => {
+  const {events, boot, runtime} = fixture(undefined, true);
+  const core = await runtime;
+  const call = core.cwrap('load_state');
+  const ready = core.callMain(['/disc.iso']);
+  core.resumeMainLoop();
+  assert.deepEqual(events, ['/disc.iso', 'pause']);
+  boot.resolve(0);
+  await ready;
+  core.cwrap('simulate_input')(1);
+  assert.equal(call('game.state'), 'game.state');
+  assert.equal(core._DolphinWeb_SyncField(), 1);
+  core.pauseMainLoop();
+  assert.deepEqual(events, ['/disc.iso', 'pause', 'start', 'resume', ['simulate_input', 1], 'fence', ['load_state', 'game.state'],
+    'fence', 'sync', 'pause', 'fence']);
+});
+
+test('worker failures prevent resume and unsafe access to a running core', async () => {
+  for (const start of [false, true]) {
+    const {events, boot, runtime} = fixture(undefined, true);
+    const core = await runtime;
+    core._DolphinWeb_Loop = begin => Number(start && begin);
+    const ready = core.callMain([]);
+    core.resumeMainLoop();
+    boot.resolve(0);
+    if (!start) {
+      await assert.rejects(ready, /Could not start/);
+      assert.ok(!events.includes('resume'));
+    } else {
+      await ready;
+      assert.throws(() => core.cwrap('load_state')('game.state'), /did not finish/);
+      assert.equal(events.at(-1), 'pause');
+    }
+  }
 });
 
 test('GameManager inspection reads all cwrap functions and rejects empty input', () => {

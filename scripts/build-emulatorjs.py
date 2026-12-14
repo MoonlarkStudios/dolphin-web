@@ -66,6 +66,32 @@ loop = loop.replace('if (!core_option_manager_get_idx(runloop_st->core_options, 
                     'if (!runloop_st->core_options) return;\n    if (!core_option_manager_get_idx(runloop_st->core_options, key, &opt_idx)) {')
 (out / 'runloop.c').write_text(loop)
 
+# The browser can update these fields while RetroArch is in runloop_iterate.
+# Stage just the two pinned drivers, leaving upstream sources untouched.
+def stage_driver(path, changes):
+    text = (ra / path).read_text()
+    for old, new in changes:
+        if text.count(old) != 1:
+            raise SystemExit(f'Unexpected {path} driver source at {old}')
+        text = text.replace(old, new)
+    (out / Path(path).name).write_text(text)
+
+stage_driver('input/drivers/emulatorjs_input.c', [
+    (f'int down_{port};', f'_Atomic int down_{port};') for port in range(1, 5)
+])
+stage_driver('frontend/drivers/platform_emulatorjs.c', [
+    ('void emscripten_mainloop(void);', 'void DolphinWeb_BrowserTick(void);\nint DolphinWeb_Loop(int);'),
+    ('emscripten_set_main_loop(emscripten_mainloop,', 'emscripten_set_main_loop(DolphinWeb_BrowserTick,'),
+    ('#ifdef PROXY_TO_PTHREAD\n#include <emscripten/wasm_worker.h>',
+     '#ifdef __EMSCRIPTEN__\n#include <emscripten/wasm_worker.h>'),
+    ('   bool gl_context_lost;', '   _Atomic bool gl_context_lost;'),
+    ('   volatile bool window_hidden;', '   _Atomic bool window_hidden;'),
+    ('   volatile bool power_state_charging;', '   _Atomic bool power_state_charging;'),
+    ('   volatile bool power_state_supported;', '   _Atomic bool power_state_supported;'),
+    ('   emscripten_platform_data->gl_context_lost = false;',
+     '   if (!DolphinWeb_Loop(0)) return;\n   emscripten_platform_data->gl_context_lost = false;')
+])
+
 run('make', '-f', 'Makefile.emulatorjs', '-f', root / 'emulatorjs/dolphin.mk',
     '-j' + jobs, 'frontend', 'CC=emcc', 'CXX=em++', 'LD=em++',
     'HAVE_THREADS=1', 'HAVE_7ZIP=0', 'HAVE_CHD=0', 'HAVE_OPENGLES3=1', 'HAVE_NETWORKING=0',
@@ -87,13 +113,15 @@ pre = args.index('--pre-js') + 1
 args[pre] = str(out / 'jit.js')
 if not any(arg.endswith('/libretro/core.cpp.o') for arg in args):
     raise SystemExit('Missing Libretro adapter in link plan.')
+run(em / 'emcc', '-O3', '-pthread', '-c', root / 'emulatorjs/loop.c', '-o', out / 'loop.o')
+args.append(str(out / 'loop.o'))
 functions = [x.strip() for x in (out / 'exports.txt').read_text().split(',') if x.strip().startswith('_')]
 # The JIT calls these C functions by name from EM_JS. Without them the
 # browser silently falls back to the PowerPC interpreter after warm-up.
 functions += ['_DolphinWeb_RecordModuleUs', '_DolphinWeb_RecordInstanceUs',
               '_DolphinWeb_RecordCacheHit', '_DolphinWeb_RecordCacheMiss']
 functions += ['_GetVideoStats', '_GetCoreStatus', '_DolphinWeb_ResetPressed', '_DolphinWeb_EnableWebGPU',
-              '_DolphinWeb_SyncField', '_DolphinWeb_Profile',
+              '_DolphinWeb_SyncField', '_DolphinWeb_Profile', '_DolphinWeb_Loop',
               '_GetFrame', '_GetCoreTicksHigh', '_GetCoreTicksLow', '_GetLastLoadedCheckpointGeneration',
               '_GetLastLoadedCoreTicksHigh', '_GetLastLoadedCoreTicksLow', '_GetPpcWasmBlockRunCount']
 methods = (out / 'runtime.txt').read_text().strip().split(',')

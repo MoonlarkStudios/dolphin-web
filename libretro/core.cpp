@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The host is either a dedicated Libretro worker or the RetroArch browser thread.
+// RetroArch can run on the browser thread or its own Emscripten pthread.
 // Direct WebGPU presents to the browser canvas. Other modes deliver XRGB8888.
 #include <libretro.h>
 #include <emscripten/emscripten.h>
 #include <emscripten/threading.h>
+#include <emscripten/proxying.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -91,7 +92,7 @@ std::atomic<unsigned> direct_fields;
 // can be running concurrently. No clock reads while profiling is off.
 struct RunProfile {
   bool active = false;
-  unsigned calls = 0, continued = 0, full = 0, overBudget = 0;
+  unsigned calls = 0, workerCalls = 0, continued = 0, full = 0, overBudget = 0;
   double total = 0, longest = 0, queue = 0, pads = 0, sync = 0, video = 0, audio = 0, resume = 0;
 } profile;
 
@@ -110,6 +111,7 @@ struct RunTimer {
     if (!profile.active) return;
     const double ms = emscripten_get_now() - start;
     ++profile.calls;
+    if (!emscripten_is_main_runtime_thread()) ++profile.workerCalls;
     profile.total += ms;
     profile.longest = std::max(profile.longest, ms);
     if (ms > (pal ? 20.0 : 1001.0 / 60)) ++profile.overBudget;
@@ -131,7 +133,7 @@ void end_field() {
 }
 
 // The frontend runs on Dolphin's host thread. Service its jobs and
-// Emscripten pthread proxies while waiting. No frontend callbacks run on a pthread.
+// Emscripten pthread proxies while waiting.
 template<bool yield, class Predicate>
 bool wait_for(Predicate ready, int seconds) {
   const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
@@ -182,7 +184,7 @@ bool control(Operation action) {
   // GameManager state calls and RetroArch teardown from the animation loop
   // cannot suspend. Pump pthread proxies on the browser thread. The standalone
   // worker uses JSPI for all three operations.
-  const bool synchronous = emscripten_is_main_browser_thread();
+  const bool synchronous = emscripten_is_main_browser_thread() || !emscripten_is_main_runtime_thread();
   if (!(synchronous ? wait_for<false>(done, 65) : wait_for<true>(done, 65)) || result == -2) {
     CoreControlAbandon(id);
     shutdown("Core control timed out");
@@ -267,6 +269,16 @@ void mix_audio() {
   } else {
     for (unsigned i = 0; i < frames; ++i) sample(pcm[2*i], pcm[2*i+1]);
   }
+}
+
+// RetroArch's GL context, OpenAL and DOM input queues belong to the runtime
+// thread. The standalone Libretro host already runs on its runtime thread.
+template<void (*callback)()>
+void frontend() {
+  if (emscripten_is_main_runtime_thread()) return callback();
+  if (!emscripten_proxy_sync(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(),
+                            [](void*) { callback(); }, nullptr))
+    shutdown("Frontend proxy failed");
 }
 
 struct TemporaryFile {
@@ -368,6 +380,10 @@ ENTRY bool retro_load_game(const retro_game_info* game) {
   return true;
 }
 
+extern "C" int DolphinWeb_CanRunWorker() {
+  return direct_video && loaded && !failed;
+}
+
 ENTRY void retro_run() {
   if (!loaded || failed) return;
   if (!poll || !input || !video || (!batch && !sample)) {
@@ -385,16 +401,16 @@ ENTRY void retro_run() {
       return;
     }
     timer.mark(profile.queue);
-    update_pads();
+    frontend<update_pads>();
     timer.mark(profile.pads);
     unsigned running = 1;
     if (direct_fields.compare_exchange_strong(running, 2)) {
       if (profile.active) ++profile.continued;
       PumpHostJobs();
       timer.mark(profile.sync);
-      present();
+      frontend<present>();
       timer.mark(profile.video);
-      mix_audio();
+      frontend<mix_audio>();
       timer.mark(profile.audio);
       return;
     }
@@ -416,9 +432,9 @@ ENTRY void retro_run() {
     start_field();
     if (!finish_field()) return;
   }
-  present();
+  frontend<present>();
   timer.mark(profile.video);
-  mix_audio();
+  frontend<mix_audio>();
   timer.mark(profile.audio);
   if (webgpu && !failed) start_field();
   timer.mark(profile.resume);
@@ -436,9 +452,9 @@ extern "C" const char* DolphinWeb_Profile(int begin) {
   profile.active = false;
   static char json[512];
   const int size = std::snprintf(json, sizeof(json),
-      R"({"calls":%u,"continued":%u,"full":%u,"overBudget":%u,"total":%.3f,"longest":%.3f,)"
+      R"({"calls":%u,"workerCalls":%u,"continued":%u,"full":%u,"overBudget":%u,"total":%.3f,"longest":%.3f,)"
       R"("queue":%.3f,"pads":%.3f,"sync":%.3f,"video":%.3f,"audio":%.3f,"resume":%.3f})",
-      profile.calls, profile.continued, profile.full, profile.overBudget, profile.total,
+      profile.calls, profile.workerCalls, profile.continued, profile.full, profile.overBudget, profile.total,
       profile.longest, profile.queue, profile.pads, profile.sync, profile.video, profile.audio, profile.resume);
   return size > 0 && size < static_cast<int>(sizeof(json)) ? json : nullptr;
 }
@@ -518,7 +534,7 @@ ENTRY bool retro_unserialize(const void* data, size_t size) {
   // The frontend clock continues across a rewind. Preserve the fractional
   // output sample and discard any duplicate image from the previous timeline.
   pixels.fill(0);
-  if (webgpu) EM_ASM({ if (Module['resetDolphinGPU']) Module['resetDolphinGPU'](); });
+  if (webgpu) MAIN_THREAD_EM_ASM({ if (Module['resetDolphinGPU']) Module['resetDolphinGPU'](); });
   return true;
 }
 

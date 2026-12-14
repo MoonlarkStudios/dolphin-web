@@ -26,7 +26,8 @@ input.onchange = async () => {
 
   const url = URL.createObjectURL(file);
   renderer.disabled = true;
-  const direct = renderer.value === 'webgpu';
+  const worker = renderer.value === 'webgpu-worker';
+  const direct = worker || renderer.value === 'webgpu';
   const webgpu = direct || renderer.value === 'webgpu-readback';
   let loading = true;
   const fail = error => {
@@ -76,7 +77,7 @@ input.onchange = async () => {
         throw error;
       }
     };
-    window.EJS_dolphinWebGPU = {direct, start};
+    window.EJS_dolphinWebGPU = {direct, worker, start};
   }
   // The loader dynamically inserts the remaining scripts and stylesheets.
   window.addEventListener('error', event => {

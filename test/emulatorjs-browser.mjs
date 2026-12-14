@@ -8,10 +8,10 @@ import { chromiumOptions, requireHardware } from './chromium.mjs';
 const disc = process.env.GAMECUBE_DISC;
 if (!disc) throw Error('Set GAMECUBE_DISC to a local GameCube disc');
 const renderer = process.env.RENDERER || 'software';
-if (!['software', 'webgpu', 'webgpu-readback'].includes(renderer))
-  throw Error('Expected RENDERER=software, webgpu or webgpu-readback');
+if (!['software', 'webgpu', 'webgpu-worker', 'webgpu-readback'].includes(renderer))
+  throw Error('Expected RENDERER=software, webgpu, webgpu-worker or webgpu-readback');
 const webgpu = renderer !== 'software';
-const direct = renderer === 'webgpu';
+const direct = renderer === 'webgpu' || renderer === 'webgpu-worker';
 const server = await serveEmulatorJS();
 let browser;
 async function runBrowser() {
@@ -154,6 +154,9 @@ async function runBrowser() {
       return (c._GetCoreTicksHigh()>>>0)*2**32 + (c._GetCoreTicksLow()>>>0);
     };
     const gpu = c.dolphinGPU;
+    const workerLoop = document.querySelector('#renderer').value === 'webgpu-worker';
+    if (workerLoop || !gpu?.direct)
+      check(!c._DolphinWeb_Loop(1), 'Unexpected or duplicate worker start');
     const pictures = () => gpu ? gpu.frames : c._GetFrame();
     const frame = () => m.getFrameNum();
     const fieldRate = c._retro_get_region() === 1 ? 50 : 60000 / 1001;
@@ -201,6 +204,8 @@ async function runBrowser() {
     }
     if (gpu?.direct) {
       const p = JSON.parse(c.UTF8ToString(c._DolphinWeb_Profile(0)));
+      check(p.workerCalls === (workerLoop ? p.calls : 0),
+        'RetroArch ran on the wrong thread');
       const measured = p.queue + p.pads + p.sync + p.video + p.audio + p.resume;
       check(p.calls > 0 && p.full <= p.calls && p.continued <= p.calls && p.overBudget <= p.calls,
         'Invalid field counts');
@@ -244,7 +249,9 @@ async function runBrowser() {
     check((await e.storage.states.get(otherKey))?.[0] === 42, 'Saving overwrote another game');
     e.changeSettingOption('save-state-location', 'download');
     m.toggleMainLoop(0);
+    const pausedFrame = frame();
     await wait(150);
+    if (workerLoop) check(frame() === pausedFrame, 'Queued iteration escaped pause');
     const before = ticks();
     await wait(250);
     check(ticks() === before && m.supportsStates(), 'Pause or state support failed');

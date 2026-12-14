@@ -22,15 +22,16 @@ const controls = new Map([['inline-jit', 'webgpu'], ['gpu-spin', 'emulatorjs-web
 if (control !== undefined && (!profile || targets.some(t => t !== controls.get(control))))
   throw Error('BENCH_CONTROL requires a profile of webgpu (inline-jit) or emulatorjs-webgpu (gpu-spin)');
 if (profile !== undefined && (!['on', 'no-capture'].includes(profile) ||
-    targets.some(target => !['webgpu', 'emulatorjs-webgpu'].includes(target))))
+    targets.some(target => !['webgpu', 'emulatorjs-webgpu', 'emulatorjs-worker'].includes(target))))
   throw Error('BENCH_PROFILE requires on or no-capture and direct WebGPU targets only');
 const renderers = new Map([
   ['emulatorjs', 'software'],
   ['emulatorjs-webgpu', 'webgpu'],
+  ['emulatorjs-worker', 'webgpu-worker'],
   ['emulatorjs-readback', 'webgpu-readback']
 ]);
 if (targets.some(target => !renderers.has(target) && !['webgpu', 'software'].includes(target))) {
-  throw Error('Expected emulatorjs, emulatorjs-webgpu, emulatorjs-readback, webgpu or software');
+  throw Error('Expected emulatorjs, emulatorjs-worker, emulatorjs-webgpu, emulatorjs-readback, webgpu or software');
 }
 if (statSync(state).size <= 28 || statSync(state).size > 64 * 1024 * 1024 - 28)
   throw Error('Invalid checkpoint size');
@@ -182,11 +183,16 @@ async function trial(target, url, browser) {
   const finish = profile && await beginBrowserProfile(browser, cdp);
   const metrics = await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
+  if (profile && linked) {
+    const {calls, workerCalls} = metrics.profile.run;
+    if (workerCalls !== (target === 'emulatorjs-worker' ? calls : 0))
+      throw Error('RetroArch ran on the wrong thread');
+  }
   if (gpuMode) {
     const after = await gpuStats();
     if (!before?.active || !after?.active || !before.epoch || before.epoch !== after.epoch)
       throw Error('WebGPU replay unavailable');
-    const direct = target === 'emulatorjs-webgpu';
+    const direct = target === 'emulatorjs-webgpu' || target === 'emulatorjs-worker';
     if (before.direct !== direct || after.direct !== direct) throw Error('Wrong presentation path');
     const gpu = {direct};
     for (const key of ['draws', 'presents', 'frames', 'readbacks', 'missPipe', 'missBg', 'skipDraw'])

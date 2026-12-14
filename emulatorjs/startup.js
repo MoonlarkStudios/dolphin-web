@@ -9,6 +9,33 @@ if (typeof document !== 'undefined') {
     const { callMain, resumeMainLoop, pauseMainLoop } = runtime;
     let ready = false;
     let play = false;
+    const worker = globalThis.EJS_dolphinWebGPU?.worker === true;
+    // GameManager binds cwrap before boot. Serialize its synchronous calls
+    // with RetroArch, including state serialization and pause/resume. The
+    // browser is the only source of new ticks, so the remainder of the JS
+    // task can safely read guest diagnostics after SyncField.
+    function fence() {
+      if (worker && ready && !runtime._DolphinWeb_Loop(0)) {
+        pauseMainLoop();
+        throw Error('RetroArch worker did not finish its iteration');
+      }
+    }
+    if (worker) {
+      const guarded = fn => (...args) => {
+        fence();
+        return fn(...args);
+      };
+      const bind = runtime.cwrap;
+      // The input driver publishes controller values atomically. A held
+      // stick can generate several updates per tick and must never wait.
+      runtime.cwrap = (name, ...args) => {
+        const fn = bind(name, ...args);
+        return name === 'simulate_input' ? fn : guarded(fn);
+      };
+      for (const key of ['_DolphinWeb_SyncField', '_DolphinWeb_Profile', '_DolphinWeb_ResetPressed',
+                         '_retro_set_input_poll', '_retro_serialize_size', '_GetLastLoadedCheckpointGeneration'])
+        runtime[key] = guarded(runtime[key]);
+    }
     runtime.callMain = args => {
       runtime.dolphinReady = (async () => {
         let boot;
@@ -21,6 +48,7 @@ if (typeof document !== 'undefined') {
         // The pinned frontend returns zero even when rarch_main fails.
         // Dolphin exposes state capacity only for a successfully loaded game.
         if (result || !runtime._retro_serialize_size()) throw Error('Dolphin could not load the disc');
+        if (worker && !runtime._DolphinWeb_Loop(1)) throw Error('Could not start the RetroArch worker');
         ready = true;
         if (play) resumeMainLoop();
         return result;
@@ -34,6 +62,7 @@ if (typeof document !== 'undefined') {
     runtime.pauseMainLoop = () => {
       play = false;
       pauseMainLoop();
+      fence();
     };
     return runtime;
   };

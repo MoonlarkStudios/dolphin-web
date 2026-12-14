@@ -14,3 +14,9 @@ frontend: $(RARCH_OBJ)
 $(OBJDIR)/runloop.o: $(OUT)/runloop.c
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) $(DEFINES) -c -o $@ $<
+
+$(OBJDIR)/frontend/drivers/platform_emulatorjs.o: $(OUT)/platform_emulatorjs.c
+$(OBJDIR)/input/drivers/emulatorjs_input.o: $(OUT)/emulatorjs_input.c
+$(OBJDIR)/frontend/drivers/platform_emulatorjs.o $(OBJDIR)/input/drivers/emulatorjs_input.o:
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) $(DEFINES) -iquote $(dir $(patsubst $(OBJDIR)/%,%,$@)) -c -o $@ $(OUT)/$(notdir $(@:.o=.c))
