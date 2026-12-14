@@ -1,0 +1,14 @@
+/node_modules/
+/dist/
+/vendor/
+/coverage/
+/test-results/
+*.log
+*.sav
+*.rvz
+*.iso
+*.gcm
+*.raw
+*.gci
+*.wasm
+.env*

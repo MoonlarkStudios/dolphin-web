@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dolphin Web • Local player</title>
+<style>
+  :root{color-scheme:dark;font:16px/1.55 system-ui;background:#0b111b;color:#edf5ff}
+  body{max-width:850px;margin:3vh auto;padding:0 20px}
+  header,section,footer{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+  header,footer{justify-content:space-between}
+  h1{font-size:1.45rem;letter-spacing:-.04em;margin:12px 0}
+  p,footer,header span{font-size:.9rem;color:#a4b6ca}
+  #view{position:relative;aspect-ratio:4/3;max-height:62vh;margin:18px auto;background:#03060b;
+    border:1px solid #314154;border-radius:12px;overflow:hidden}
+  #view iframe{pointer-events:none}
+  #view:empty::after{content:'Open a local GameCube disc to start';position:absolute;inset:0;display:grid;
+    place-items:center;background:radial-gradient(ellipse at top,#15293a,transparent);color:#abc1d6}
+  button,select{background:#1b293b;border:1px solid #35455a;color:inherit;font:inherit;padding:7px 14px;border-radius:8px}
+  button:enabled,select{cursor:pointer}button:disabled,select:disabled{opacity:.45}
+  button:enabled:hover,select:enabled:hover{border-color:#57d3ce}
+  #open{background:#76e4da;color:#062523;font-weight:650}
+  #status{color:#76e4da}#metrics{font-variant-numeric:tabular-nums}kbd{color:white}
+</style>
+<header><h1>Dolphin Web</h1><span>Local GameCube player</span></header>
+<section>
+  <input id="file" type="file" accept=".rvz,.iso,.gcm" hidden>
+  <button id="open">Open disc</button>
+  <select aria-label="Renderer" id="renderer"><option value="webgpu">WebGPU</option><option value="software">Software</option></select>
+  <select aria-label="Save location" id="storage"><option value="session">Session saves</option><option value="browser">Browser saves</option></select>
+</section>
+<div id="view"></div>
+<section>
+  <button disabled id="pause">Pause</button><button disabled id="audio">Enable sound</button>
+  <button disabled id="save">Save to slot 1</button><button disabled id="load">Load slot 1</button>
+  <button disabled id="stop">Stop</button>
+</section>
+<footer><p role="status" id="status">Ready for ISO, GCM or RVZ</p><span id="metrics"></span></footer>
+<p><kbd>Enter</kbd> Start &nbsp; <kbd>X / Z</kbd> A / B &nbsp; <kbd>WASD</kbd> Move &nbsp; <kbd>IJKL</kbd> C-stick &nbsp; <kbd>↑ ↓ ← →</kbd> D-pad<br>
+Standard gamepad supported. Session saves disappear on stop. Browser saves are shared on this origin.</p>
+<script type="module" src="/demo.js"></script>
+</html>
