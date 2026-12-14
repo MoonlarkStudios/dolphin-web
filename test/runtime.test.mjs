@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { identifyDisc } from '../dist/disc.js';
 import { session } from '../dist/session.js';
-import { inspectBindings } from '../scripts/emulatorjs.mjs';
+import { inspectBindings, libretroApi } from '../scripts/emulatorjs.mjs';
 
 function disc(ext, magic = 0xc2339f3d) {
   const data = new DataView(new ArrayBuffer(128));
@@ -92,4 +92,14 @@ test('the ABI check resolves minified function exports and rejects dangling bind
   assert.ok(!abi.dolphinMissing.includes('BootDisc'));
   assert.ok(abi.libretroMissing.includes('retro_run'));
   assert.ok(abi.emulatorJsMissing.includes('simulate_input'));
+});
+
+test('the Libretro check includes the complete v1 surface, including optional stubs', async () => {
+  const wasm = await WebAssembly.compile(Uint8Array.from([0,97,115,109,1,0,0,0]));
+  const { libretroMissing } = inspectBindings(wasm, '');
+  assert.equal(new Set(libretroApi).size, 25);
+  assert.deepEqual(libretroMissing, libretroApi);
+  for (const name of ['retro_unserialize', 'retro_cheat_set', 'retro_load_game_special', 'retro_get_memory_data']) {
+    assert.ok(libretroMissing.includes(name));
+  }
 });

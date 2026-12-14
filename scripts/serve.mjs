@@ -9,6 +9,10 @@ export async function serve(port = 0) {
   for (const name of readdirSync('dist', { recursive: true })) {
     if (Object.hasOwn(types, extname(name))) routes.set('/player/' + name.replaceAll('\\', '/'), 'dist/' + name);
   }
+  return serveFiles(routes, port);
+}
+
+export async function serveFiles(routes, port = 0) {
   const server = createServer((req, res) => {
     const path = routes.get(req.url.split('?')[0]);
     if (!path || !['GET', 'HEAD'].includes(req.method)) {

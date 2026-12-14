@@ -4,6 +4,8 @@ An experimental TypeScript library for running local GameCube discs in the brows
 
 **Status** — A single GameCube RVZ has been exercised in Chromium on Linux using hardware acceleration. The initial benchmark found about 30 changed images per second with WebGPU and six with software in one scene. Both ran at roughly 100% emulation speed. The sample is too small to predict compatibility across games or devices. Wii input and gameplay are outside this prototype. See [EmulatorJS compatibility](EMULATORJS.md) for what a core port would require.
 
+**Phase 3C** — The optional [Libretro prototype](libretro/README.md) builds a second WASM module from the same Dolphin sources. It has a small keyboard-driven player, a Libretro ABI check and a Chromium test with local discs. Use `npm run demo:libretro` after that build. The usual player still uses the standalone browser runtime.
+
 ## Start the local player
 
 Use Node 22 or later, npm and Git. From the root of this checkout, run the following once to fetch the pinned fork and build against its verified JS and WASM pair.

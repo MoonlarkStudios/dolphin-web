@@ -1,0 +1,20 @@
+# Inject only into the separate prototype build. Keep the fork checkout untouched.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  function(enable_retro)
+    if(NOT TARGET dolphin_web_core)
+      return()
+    endif()
+    target_sources(dolphin_web_core PRIVATE "${RETRO_ROOT}/libretro/core.cpp")
+    target_include_directories(dolphin_web_core PRIVATE
+      "${RETRO_ROOT}/vendor/libretro-common/include" "${DOLPHIN_WASM_SHARED_SOURCE_DIR}")
+    set_target_properties(dolphin_web_core PROPERTIES OUTPUT_NAME "dolphin_libretro")
+    # Let a JS frontend register real WASM function pointers through the table.
+    # Only lifecycle calls yield to the worker event loop. retro_run stays synchronous.
+    target_link_options(dolphin_web_core PRIVATE "-sJSPI=1"
+      "-sJSPI_EXPORTS=['retro_load_game','retro_serialize','retro_unserialize','retro_unload_game','retro_deinit']")
+    get_target_property(options dolphin_web_core LINK_OPTIONS)
+    list(TRANSFORM options REPLACE "EXPORTED_RUNTIME_METHODS=\\[" "EXPORTED_RUNTIME_METHODS=['addFunction','removeFunction',")
+    set_property(TARGET dolphin_web_core PROPERTY LINK_OPTIONS "${options}")
+  endfunction()
+  cmake_language(DEFER CALL enable_retro)
+endif()

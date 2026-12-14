@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// A Libretro v1 frontend drives this module inside a dedicated browser worker.
+// The software backend exposes guest XFB pixels without a browser GPU replay loop.
+#include <libretro.h>
+#include <emscripten/emscripten.h>
+#include <emscripten/threading.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+#include "Core/Core.h"
+#include "Core/HW/CPU.h"
+#include "Core/System.h"
+#include "VideoCommon/VideoEvents.h"
+
+// Public C entry points from the pinned Dolphin browser port.
+extern "C" {
+int CoreInit();
+int SetVideoBackend(const char*);
+int SetCpuThread(int);
+int SetCpuCore(const char*);
+int SetEmulationSpeed(float);
+int SetFastSoftwareRaster(int);
+void SetPpcWasmJitWarmup(int, std::uint32_t);
+int SetAudioMuted(int);
+int MountDisc(const char*);
+const char* GetPlatform();
+const char* GetRegion();
+const char* GetGameId();
+int BootDisc(const char*);
+void PumpHostJobs();
+int ResetCore();
+int RequestCoreControl(int, const char*);
+int CoreControlResult(int);
+void CoreControlAbandon(int);
+std::uint32_t GetFrame();
+int FrameWidth();
+int FrameHeight();
+std::uint32_t* FrameBuffer();
+int AudioBufferFrames();
+std::int16_t* AudioBuffer();
+int MixAudio(int);
+int SetPadState(int, int, std::uint32_t, int, int, int, int, int, int, int, int, std::uint32_t);
+}
+
+namespace {
+constexpr unsigned max_width = 720, max_height = 576;
+constexpr unsigned sample_rate = 48000;
+constexpr size_t state_capacity = 64 * 1024 * 1024;
+constexpr char scratch[] = "/tmp/retro-dolphin.sav";
+constexpr char version[] = "aff2fd53-1";
+struct StateHeader {
+  char version[16];
+  char game[8];
+  std::uint32_t length;
+};
+
+retro_environment_t environment;
+retro_input_poll_t poll;
+retro_input_state_t input;
+retro_video_refresh_t video;
+retro_audio_sample_t sample;
+retro_audio_sample_batch_t batch;
+std::array<bool, 4> plugged{true, false, false, false};
+bool initialized, loaded, failed, pal;
+unsigned sample_remainder, input_sequence;
+std::uint32_t last_frame;
+std::array<std::uint32_t, max_width * max_height> pixels;
+unsigned width, height;
+Common::EventHook field_hook;
+std::atomic<unsigned> completed_fields;
+unsigned consumed_fields;
+
+void shutdown(const char* reason) {
+  std::fprintf(stderr, "Dolphin Libretro: %s\n", reason);
+  failed = true;
+  if (environment) environment(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
+}
+
+// Runs on Dolphin's emulation thread. Break requests stepping without blocking
+// the CPU inside the VI handler. This leaves it able to process state/stop jobs.
+void end_field() {
+  Core::System::GetInstance().GetCPU().Break();
+  completed_fields.fetch_add(1, std::memory_order_release);
+}
+
+// The dedicated worker is also Dolphin's host thread. Service its jobs and
+// Emscripten pthread proxies while waiting. No frontend callbacks run on a pthread.
+template<bool yield, class Predicate>
+bool wait_for(Predicate ready, int seconds) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+  while (!ready()) {
+    if (std::chrono::steady_clock::now() >= end) return false;
+    PumpHostJobs();
+    if constexpr (yield)
+      emscripten_sleep(1);
+    else
+      emscripten_thread_sleep(1);
+  }
+  return true;
+}
+
+// RequestCoreControl acknowledges a state only after the CPU has applied it.
+enum Operation { Save = 1, Load = 2, Stop = 5 };
+bool control(Operation action) {
+  const int id = RequestCoreControl(action, action == Stop ? nullptr : scratch);
+  if (id <= 0) return false;
+  int result = 0;
+  if (!wait_for<true>([&] { result = CoreControlResult(id); return result != 0; }, 65) || result == -2) {
+    CoreControlAbandon(id);
+    shutdown("Core control timed out");
+    return false;
+  }
+  return result == 1;
+}
+
+void update_pads() {
+  poll();
+  // In SetPadState bit order. Right shoulder maps to GameCube Z and
+  // triggers map to the analog L/R buttons with a digital end stop.
+  constexpr unsigned buttons[] = {
+    RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_X,
+    RETRO_DEVICE_ID_JOYPAD_Y, RETRO_DEVICE_ID_JOYPAD_START, RETRO_DEVICE_ID_JOYPAD_L2,
+    RETRO_DEVICE_ID_JOYPAD_R2, RETRO_DEVICE_ID_JOYPAD_R, RETRO_DEVICE_ID_JOYPAD_UP,
+    RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT
+  };
+  ++input_sequence;
+  for (unsigned port = 0; port < plugged.size(); ++port) {
+    unsigned mask = 0;
+    auto axis = [port](unsigned stick, unsigned direction) {
+      if (!plugged[port]) return 128;
+      const int value = input(port, RETRO_DEVICE_ANALOG, stick, direction);
+      return 128 + (direction == RETRO_DEVICE_ID_ANALOG_Y ? -value : value) *
+                       (stick == RETRO_DEVICE_INDEX_ANALOG_LEFT ? 101 : 92) / 32767;
+    };
+    if (plugged[port]) {
+      for (unsigned i = 0; i < std::size(buttons); ++i) {
+        if (input(port, RETRO_DEVICE_JOYPAD, 0, buttons[i])) mask |= 1u << i;
+      }
+    }
+    const auto pressure = [mask](unsigned bit) { return mask & (1u << bit) ? 255 : 0; };
+    SetPadState(port, plugged[port], mask, axis(0, 0), axis(0, 1), axis(1, 0), axis(1, 1),
+                pressure(5), pressure(6), pressure(0), pressure(1), input_sequence);
+  }
+}
+
+void present() {
+  const auto number = GetFrame();
+  if (number != last_frame) {
+    last_frame = number;
+    const unsigned w = FrameWidth(), h = FrameHeight();
+    if (w && h && w <= max_width && h <= max_height) {
+      width = w;
+      height = h;
+      // The fork writes little-endian RGBA. Libretro XRGB8888 is 0x00RRGGBB.
+      const auto* source = FrameBuffer();
+      for (size_t i = 0; i < w * h; ++i) {
+        const auto c = source[i];
+        pixels[i] = ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255);
+      }
+    }
+  }
+  video(pixels.data(), width, height, width * sizeof(pixels[0]));
+}
+
+void mix_audio() {
+  // Rational accumulation prevents long-term drift at 60000/1001 fields/s.
+  const unsigned numerator = pal ? 50 : 60000;
+  sample_remainder += sample_rate * (pal ? 1 : 1001);
+  const unsigned frames = sample_remainder / numerator;
+  sample_remainder %= numerator;
+  if (frames > static_cast<unsigned>(AudioBufferFrames())) {
+    shutdown("Mixer buffer too small");
+    return;
+  }
+  auto* pcm = AudioBuffer();
+  const unsigned mixed = std::clamp(MixAudio(frames), 0, static_cast<int>(frames));
+  std::fill(pcm + mixed * 2, pcm + frames * 2, 0);
+  if (batch) {
+    batch(pcm, frames);
+  } else {
+    for (unsigned i = 0; i < frames; ++i) sample(pcm[2*i], pcm[2*i+1]);
+  }
+}
+
+struct TemporaryFile {
+  TemporaryFile() { std::remove(scratch); }
+  ~TemporaryFile() { std::remove(scratch); }
+};
+} // namespace
+
+// Keep the ordinary C ABI visible even with the fork's whole-program LTO.
+#define ENTRY extern "C" EMSCRIPTEN_KEEPALIVE
+
+ENTRY unsigned retro_api_version() { return RETRO_API_VERSION; }
+ENTRY void retro_set_environment(retro_environment_t cb) { environment = cb; }
+ENTRY void retro_set_video_refresh(retro_video_refresh_t cb) { video = cb; }
+ENTRY void retro_set_audio_sample(retro_audio_sample_t cb) { sample = cb; }
+ENTRY void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { batch = cb; }
+ENTRY void retro_set_input_poll(retro_input_poll_t cb) { poll = cb; }
+ENTRY void retro_set_input_state(retro_input_state_t cb) { input = cb; }
+
+ENTRY void retro_get_system_info(retro_system_info* info) {
+  *info = {"Dolphin Web", version, "iso|gcm|rvz", true, false};
+}
+ENTRY void retro_get_system_av_info(retro_system_av_info* info) {
+  info->geometry = {640, 480, max_width, max_height, 4.0f / 3};
+  info->timing = {pal ? 50.0 : 60000.0 / 1001, sample_rate};
+}
+ENTRY unsigned retro_get_region() { return pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC; }
+
+ENTRY void retro_init() {
+  if (initialized) return;
+  SetVideoBackend("Software Renderer");
+  SetCpuCore("cached");
+  SetCpuThread(1);
+  SetFastSoftwareRaster(1);
+  SetEmulationSpeed(0); // The frontend owns pacing.
+  initialized = CoreInit() != 0;
+  if (!initialized) shutdown("Initialization failed");
+}
+
+ENTRY void retro_set_controller_port_device(unsigned port, unsigned device) {
+  if (port >= plugged.size()) return;
+  const auto base = device & RETRO_DEVICE_MASK;
+  plugged[port] = base == RETRO_DEVICE_JOYPAD || base == RETRO_DEVICE_ANALOG;
+}
+
+ENTRY bool retro_load_game(const retro_game_info* game) {
+  if (!initialized || loaded || failed || !game || !game->path || !*game->path || !environment)
+    return false;
+  retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
+  if (!environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) return false;
+  if (!MountDisc(game->path) || std::strcmp(GetPlatform(), "GameCube") != 0) return false;
+  pal = std::strcmp(GetRegion(), "PAL") == 0;
+  sample_remainder = consumed_fields = input_sequence = 0;
+  completed_fields.store(0);
+  width = 640;
+  height = 480;
+  pixels.fill(0);
+  last_frame = GetFrame(); // Exclude the fork's pre-boot metadata image.
+  SetPpcWasmJitWarmup(1, 60);
+  SetAudioMuted(0);
+  auto& system = Core::System::GetInstance();
+  field_hook = system.GetVideoEvents().vi_end_field_event.Register(end_field);
+  loaded = BootDisc(game->path) != 0;
+  // Let Emscripten service the worker's asynchronous startup traffic.
+  // Stop at a VI boundary so even the first retro_run consumes the supplied input.
+  if (loaded && !wait_for<true>([] { return completed_fields.load() != 0; }, 30)) {
+    retro_unload_game();
+    return false;
+  }
+  if (!loaded) {
+    field_hook.reset();
+    return false;
+  }
+  system.GetCPU().SetStepping(true);
+  consumed_fields = completed_fields.load(std::memory_order_acquire);
+  return true;
+}
+
+ENTRY void retro_run() {
+  if (!loaded || failed) return;
+  if (!poll || !input || !video || (!batch && !sample)) {
+    shutdown("Missing frontend callbacks");
+    return;
+  }
+  update_pads();
+  auto& cpu = Core::System::GetInstance().GetCPU();
+  cpu.SetStepping(false);
+  if (!wait_for<false>([] { return completed_fields.load(std::memory_order_acquire) != consumed_fields; }, 10)) {
+    shutdown("No VI field from the emulation thread");
+    return;
+  }
+  // Break() is asynchronous. Wait for the actual idle acknowledgement before
+  // touching the framebuffer or allowing a state operation.
+  cpu.SetStepping(true);
+  consumed_fields = completed_fields.load(std::memory_order_acquire);
+  PumpHostJobs();
+  present();
+  mix_audio();
+}
+
+ENTRY void retro_reset() {
+  if (loaded && !failed && !ResetCore()) shutdown("Reset failed");
+}
+ENTRY void retro_unload_game() {
+  if (!loaded) return;
+  if (!control(Stop) && !failed) shutdown("Stop failed");
+  field_hook.reset();
+  loaded = false;
+}
+ENTRY void retro_deinit() {
+  retro_unload_game();
+  initialized = false;
+  plugged = {true, false, false, false};
+}
+
+ENTRY size_t retro_serialize_size() { return loaded && !failed ? state_capacity : 0; }
+ENTRY bool retro_serialize(void* data, size_t size) {
+  if (!loaded || failed || !data || size < state_capacity || !consumed_fields) return false;
+  TemporaryFile temp;
+  if (!control(Save)) return false;
+  auto* file = std::fopen(scratch, "rb");
+  if (!file) return false;
+  StateHeader header{};
+  std::strncpy(header.version, version, sizeof(header.version) - 1);
+  std::strncpy(header.game, GetGameId(), sizeof(header.game) - 1);
+  auto* payload = static_cast<unsigned char*>(data) + sizeof(header);
+  constexpr size_t limit = state_capacity - sizeof(header);
+  header.length = std::fread(payload, 1, limit, file);
+  const bool ok = header.length && std::fgetc(file) == EOF && !std::ferror(file);
+  std::fclose(file);
+  if (!ok) return false;
+  std::memcpy(data, &header, sizeof(header));
+  std::memset(payload + header.length, 0, limit - header.length);
+  return true;
+}
+ENTRY bool retro_unserialize(const void* data, size_t size) {
+  if (!loaded || failed || !data || size < sizeof(StateHeader)) return false;
+  StateHeader header;
+  std::memcpy(&header, data, sizeof(header));
+  if (std::strncmp(header.version, version, sizeof(header.version)) ||
+      std::strncmp(header.game, GetGameId(), sizeof(header.game)) ||
+      !header.length || header.length > state_capacity - sizeof(header) ||
+      header.length > size - sizeof(header)) return false;
+  TemporaryFile temp;
+  auto* file = std::fopen(scratch, "wb");
+  if (!file) return false;
+  const auto* payload = static_cast<const unsigned char*>(data) + sizeof(header);
+  const bool wrote = std::fwrite(payload, 1, header.length, file) == header.length;
+  if (std::fclose(file) != 0 || !wrote || !control(Load)) return false;
+  // The frontend clock continues across a rewind. Preserve the fractional
+  // output sample and discard any duplicate image from the previous timeline.
+  pixels.fill(0);
+  return true;
+}
+
+// Optional Libretro features outside the prototype.
+ENTRY bool retro_load_game_special(unsigned, const retro_game_info*, size_t) { return false; }
+ENTRY void retro_cheat_reset() {}
+ENTRY void retro_cheat_set(unsigned, bool, const char*) {}
+ENTRY void* retro_get_memory_data(unsigned) { return nullptr; }
+ENTRY size_t retro_get_memory_size(unsigned) { return 0; }

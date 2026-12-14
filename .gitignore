@@ -12,3 +12,5 @@
 *.gci
 *.wasm
 .env*
+
+/libretro-build/
