@@ -5,6 +5,7 @@
 #include "Core/WasmHeadroom.h"
 #include "VideoCommon/VideoEvents.h"
 #include "guest-trace.h"
+#include "guest-controls.h"
 
 extern "C" {
 u32 GetPpcWasmBlockRunCount();
@@ -43,8 +44,11 @@ static void end_field();
 static void boot() {
   trace = EM_ASM_INT({ return globalThis.dolphinGuestTrace === true ? 1 : 0; });
   const int control = EM_ASM_INT({ return globalThis.dolphinGuestControl | 0; });
+  guest_controls::selected = control;
   if (control & 1) SetCachedInterpreterDisableMask(0);
   if (control & 2) DolphinWeb_SetFusedMadd(0);
+  if (control & guest_controls::x64_locals)
+    SetCachedInterpreterDisableMask(GetCachedInterpreterDisableMask() | (1u << 28));
   static auto hook = Core::System::GetInstance().GetVideoEvents().vi_end_field_event.Register(end_field);
 }
 
@@ -114,8 +118,8 @@ static void end_field() {
     const first = $4 >>> 3;
     const timeline = Array.from(HEAPF64.subarray(first, first + $5));
     console.log('[guest-profile]' + JSON.stringify({samples:globalThis.dolphinSamples, timeline,
-      warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, headroom:$6, mask:$7, fused:$8}));
+      warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, headroom:$6, mask:$7, fused:$8, control:$9}));
   }, warmup, index, replay.polls, replay.hash, replay.timeline.data(), replay.timeline.size(),
-     h.on, GetCachedInterpreterDisableMask(), DolphinWeb_FusedMadd());
+     h.on, GetCachedInterpreterDisableMask(), DolphinWeb_FusedMadd(), guest_controls::selected);
 }
 }  // namespace guest_profile

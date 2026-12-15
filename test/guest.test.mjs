@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {compareGuest, guestMetrics, loadGuestAssets} from './guest.mjs';
+import {compareGuest, guestControls, guestMetrics, loadGuestAssets} from './guest.mjs';
 
 test('profile assets keep worker isolation and reject a stale binary or archive', () => {
   const names = ['dolphin-core-upstream.js', 'dolphin-core-upstream.wasm', 'dolphin-thread-wasm.data'];
@@ -34,7 +34,7 @@ function replay() {
   const timeline = Array.from({length:1441}, (_, i) =>
     [100 + i * 5000 / 240, i * 1000 / 240, 1234 + i * 1000000 / 240]).flat();
   return {samples, warmup:300, fields:1440, polls:1740, hash:123, timeline,
-    headroom:1, mask:0x8270000, fused:1};
+    headroom:1, mask:0x8270000, fused:1, control:0};
 }
 
 test('guest profiles verify the active compiler settings and guest input stream', () => {
@@ -43,11 +43,24 @@ test('guest profiles verify the active compiler settings and guest input stream'
   compareGuest(original, other);
   assert.throws(() => guestMetrics(replay(), 1), /JIT configuration/);
   assert.throws(() => guestMetrics(replay(), 2), /JIT configuration/);
-  guestMetrics({...replay(), mask:0, fused:0}, 3);
+  guestMetrics({...replay(), control:3, mask:0, fused:0}, 3);
   assert.throws(() => compareGuest(original, {...other, hash:124}), /replay mismatch/);
   assert.throws(() => compareGuest(original, {...other, fused:0}), /arithmetic/);
   other.periods[2].ticks += 81001;
   assert.throws(() => compareGuest(original, other), /clock mismatch/);
+});
+
+test('worker trials reject stale controls and independently check the active register strategy', () => {
+  for (const policy of ['early-resume', 'wake-slot']) {
+    const control = guestControls.get(policy);
+    assert.throws(() => guestMetrics(replay(), control), /control mismatch/);
+    guestMetrics({...replay(), control}, control);
+    assert.throws(() => guestMetrics({...replay(), control}), /control mismatch/);
+  }
+  const control = guestControls.get('regshape-x64');
+  assert.throws(() => guestMetrics({...replay(), control}, control), /JIT configuration/);
+  guestMetrics({...replay(), mask:0x18270000, control}, control);
+  assert.throws(() => guestMetrics({...replay(), control:undefined}), /Rebuild/);
 });
 
 test('guest rates use matched field boundaries, subtract warmup and unwrap JIT counters', () => {

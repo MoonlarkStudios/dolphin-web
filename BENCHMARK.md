@@ -413,7 +413,17 @@ The test build records the wall clock and two CPU-thread counters at every field
 
 Each period and the whole replay report the 95th percentile, 99th percentile and longest wall interval between fields. A slow field exceeds twice the mean emulated field duration, about 33.37 ms for NTSC. `slowWallMs` sums the entire duration of these fields. `slowSleepMs` and `slowGpuWaitMs` count only throttle sleep and FlushGpu waits within those fields. The remaining time can include guest execution, scheduling delays and other waits. Zero FlushGpu wait leaves other GPU stalls possible.
 
-The controls share the same instrumented worker binary. `legacy` restores a zero interpreter mask and scalar multiply-add. `zero-mask` retains the machine's probed multiply-add path. `scalar` retains the standalone interpreter policy. Every run reads back both settings from the core. On machines without verified fused rounding the scalar control already matches the default.
+The controls share the same instrumented worker binary. `legacy` restores a zero interpreter mask and scalar multiply-add. `zero-mask` retains the machine's probed multiply-add path. `scalar` retains the standalone interpreter policy. Every run reads back the requested control, the actual mask and the fused setting. On machines without verified fused rounding the scalar control already matches the default.
+
+For a single-variable comparison set `BENCH_CONTROL` on the `emulatorjs-worker` guest trial. Leave it unset for the baseline. These experiments require a fresh `npm run build:guest-profile` and are absent from the ordinary player.
+
+| Control | Effect |
+| --- | --- |
+| `early-resume` | After a stop, poll input and confirm that the CPU stopped, then restart it before dispatching video and audio. This overlaps output with the next field, as already happens when the guest keeps running. |
+| `wake-slot` | Signal the waiting RetroArch worker when the guest frees a slot in the two-field queue. The wait still times out after 1 ms to service host jobs and Emscripten proxies. |
+| `regshape-x64` | Set the pinned JIT's x64 register strategy bit (28). Keep the existing interpreter policy and arithmetic mode. |
+
+The two scheduling controls retain the limit of one guest field per `retro_run`. Guest playback overrides controller input and skips canvas and audio coverage checks. Qualify those paths separately before promoting a control to the player.
 
 <details>
 <summary>Compare guest recordings across CPU limits</summary>

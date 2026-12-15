@@ -38,7 +38,12 @@ export function loadGuestAssets(linked, read, trace = false) {
   return assets;
 }
 
-export const guestControls = new Map([['zero-mask', 1], ['scalar', 2], ['legacy', 3]]);
+// The boot flags are read back from the profiling binary. Avoid changing
+// more than one variable at a time when comparing against the default.
+export const guestControls = new Map([
+  ['zero-mask', 1], ['scalar', 2], ['legacy', 3], ['regshape-x64', 4],
+  ['early-resume', 8], ['wake-slot', 16]
+]);
 const periodFields = 240;
 
 // Read the CPU thread's wall clock (ms), throttle sleep and FlushGpu (µs)
@@ -77,9 +82,12 @@ function fieldStats(intervals, threshold) {
   };
 }
 
-export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused}, control = 0, trace) {
-  if (mask !== (control & 1 ? 0 : 0x8270000) || ![0, 1].includes(fused) || ((control & 2) && fused))
+export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused,
+  control:active}, control = 0, trace) {
+  const expectedMask = control & 1 ? 0 : (0x8270000 | (control & 4 ? 1 << 28 : 0));
+  if (mask !== expectedMask || ![0, 1].includes(fused) || ((control & 2) && fused))
     throw Error('Guest JIT configuration mismatch');
+  if (active !== control) throw Error('Guest control mismatch. Rebuild the guest profile.');
   if (fields !== 6 * periodFields || warmup !== 300 || samples?.length !== 7 || headroom !== 1 ||
       !Number.isSafeInteger(polls) || polls < 1 || !Number.isInteger(hash) || (hash >>> 0) !== hash)
     throw Error('Incomplete guest profile');

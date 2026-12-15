@@ -21,6 +21,7 @@
 #include "control.h"
 #include "stick.h"
 #ifdef DOLPHIN_GUEST_PROFILE
+#include "guest-controls.h"
 #include "guest-trace.h"
 #endif
 
@@ -135,7 +136,13 @@ void shutdown(const char* reason) {
 // Runs on Dolphin's emulation thread. Break requests stepping without blocking
 // the CPU inside the VI handler. This leaves it able to process state/stop jobs.
 void end_field() {
-  if (direct_video && direct_fields.load() != 0 && direct_fields.fetch_sub(1) == 2) return;
+  if (direct_video && direct_fields.load() != 0 && direct_fields.fetch_sub(1) == 2) {
+#ifdef DOLPHIN_GUEST_PROFILE
+    if (guest_controls::selected & guest_controls::wake_slot)
+      emscripten_atomic_notify(&direct_fields, 1);
+#endif
+    return;
+  }
   Core::System::GetInstance().GetCPU().Break();
 #ifdef DOLPHIN_GUEST_PROFILE
   guest_trace::stopped();
@@ -145,7 +152,7 @@ void end_field() {
 
 // The frontend runs on Dolphin's host thread. Service its jobs and
 // Emscripten pthread proxies while waiting.
-template<bool yield, class Predicate>
+template<bool yield, bool slot = false, class Predicate>
 bool wait_for(Predicate ready, int seconds) {
   const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
   while (!ready()) {
@@ -153,6 +160,10 @@ bool wait_for(Predicate ready, int seconds) {
     PumpHostJobs();
     if constexpr (yield)
       emscripten_sleep(1);
+#ifdef DOLPHIN_GUEST_PROFILE
+    else if constexpr (slot)
+      guest_controls::wait_for_slot(direct_fields);
+#endif
     else
       emscripten_thread_sleep(1);
   }
@@ -434,7 +445,7 @@ ENTRY void retro_run() {
     // run without blocking the browser at the first boundary. SetPadState
     // publishes locked snapshots and the mixer supports concurrent pulls.
     if (profile.active && direct_fields.load() == 2) ++profile.full;
-    if (!wait_for<false>([] { return direct_fields.load() < 2; }, 10)) {
+    if (!wait_for<false, true>([] { return direct_fields.load() < 2; }, 10)) {
       shutdown("Direct video queue stalled");
       return;
     }
@@ -471,6 +482,17 @@ ENTRY void retro_run() {
     start_field();
     if (!finish_field()) return;
   }
+  // The direct presenter is independent of the CPU framebuffer. Test
+  // overlapping a restart with the same output callback as a continued VI.
+#ifdef DOLPHIN_GUEST_PROFILE
+  if (direct_video && (guest_controls::selected & guest_controls::early_resume)) {
+    start_field();
+    timer.mark(profile.resume);
+    if (!output(timer)) return;
+    timer.mark(profile.audio);
+    return;
+  }
+#endif
   if (!output(timer)) return;
   timer.mark(profile.audio);
   if (webgpu && !failed) start_field();
