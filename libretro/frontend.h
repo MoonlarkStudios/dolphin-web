@@ -15,6 +15,7 @@ typedef struct {
   // Return false without invoking the callback if dispatch failed. The
   // context belongs to the caller and is valid only until dispatch returns.
   bool (*dispatch)(void (*callback)(void*), void* context);
+  // A host with a full output queue may defer mixing by returning zero.
   unsigned (*audio_frames)(unsigned nominal);
   void (*timeline_changed)(enum timeline_event event);
   void (*unloaded)(bool stopped, bool failed);

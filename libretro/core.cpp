@@ -264,6 +264,7 @@ void mix_audio() {
   const unsigned nominal = sample_remainder / numerator;
   sample_remainder %= numerator;
   const unsigned frames = host.audio_frames ? host.audio_frames(nominal) : nominal;
+  if (!frames) return;
   if (frames > static_cast<unsigned>(AudioBufferFrames())) {
     shutdown("Mixer buffer too small");
     return;

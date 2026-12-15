@@ -31,6 +31,9 @@ self.onmessage = async ({data}) => {
         // The vsync texture pool preserves render passes across command drains.
         wgpuPresentVsync = true;
         direct = data.canvas !== null;
+        // The pinned presenter measures the refresh and picture periods.
+        // It holds early frames only when the display outpaces the game.
+        wgpuPresentGamePace = wgpuPresentPaceStats = direct;
         reportSwaps = direct && data.diagnostics === true;
         renderCanvas = data.canvas ?? new OffscreenCanvas(640, 480);
         renderGpu = await createWebGpuPresenter(renderCanvas);
@@ -61,6 +64,7 @@ self.onmessage = async ({data}) => {
         // Return any queued pre-load textures before the next worker rAF.
         // Leave an in-progress render pass owned by Dolphin's command decoder.
         if (direct && wgpuVsync.waiting) wgpuVsync.shown(wgpuVsync.takeNewest());
+        if (direct) wgpuGamePacer.reset({arrival:true});
         epoch = data.epoch;
         wgpuNewFrames.reset();
         break;

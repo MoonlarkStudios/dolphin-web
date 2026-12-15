@@ -6,15 +6,22 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 
-test('adapter handles field rates, audio demand, late control and both GameCube gates', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dolphin-adapter-'));
-  try {
-    const exe = join(dir, 'adapter');
-    execFileSync('c++', ['-std=c++17', '-Wall', '-Wextra', '-Werror', 'test/adapter.cpp', '-o', exe]);
-    execFileSync(exe);
-  } finally {
-    rmSync(dir, {recursive:true, force:true});
-  }
+function runFixture(t, name) {
+  const exe = join(fixture(t), name);
+  execFileSync('c++', ['-std=c++17', '-Wall', '-Wextra', '-Werror', 'test/' + name + '.cpp', '-o', exe]);
+  execFileSync(exe);
+}
+
+test('adapter handles late control and both GameCube gates', t => runFixture(t, 'adapter'));
+test('browser clocks absorb jitter and adapt audio demand during late fields', t => runFixture(t, 'pacing'));
+
+test('OpenAL handles partial packets, suspension under pressure and recovery', t => {
+  const dir = fixture(t);
+  mkdirSync(join(dir, 'emscripten'));
+  writeFileSync(join(dir, 'emscripten/emscripten.h'), '// Emulated by openal.c\n');
+  const exe = join(dir, 'openal');
+  execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', '-I', dir, 'test/openal.c', '-o', exe]);
+  execFileSync(exe);
 });
 
 test('a 72 Hz core can quit on a worker while the browser ticks or pauses', t => {

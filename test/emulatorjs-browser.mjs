@@ -282,6 +282,8 @@ async function runBrowser() {
     const driver = () => JSON.parse(c.UTF8ToString(c._DolphinWeb_AudioStats()));
     if (workerLoop) {
       const was = driver();
+      check(Number.isSafeInteger(was.limited) && Number.isSafeInteger(was.refills),
+        'Missing audio pressure counters');
       await audio.suspend();
       const at = frame();
       await until(() => frame() > at + 20, 'continued playback with suspended audio');

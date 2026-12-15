@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { modules, read } from '../scripts/host-sources.mjs';
 import { inspectRetroArch } from '../scripts/emulatorjs.mjs';
 import { guestAssets } from './guest.mjs';
@@ -17,6 +18,31 @@ test('the staged renderer and replay dependencies match the selected build', () 
     if (path !== 'src/upstream-discio-worker.js')
       assert.ok(readFileSync(gpu + path.slice('src/'.length)).equals(read(path)), path);
   }
+});
+
+test('direct replay paces early frames on a faster display and forgets cadence on restore', async () => {
+  const {createGamePacer} = await import('../' + gpu + 'wgpu-game-pacer.js');
+  const pacer = createGamePacer();
+  const messages = [];
+  const worker = {
+    self:{addEventListener() {}, postMessage:m => messages.push(m.type)},
+    createWebGpuPresenter:async () => ({device:{features:new Set(), addEventListener() {}}}),
+    wgpuVsync:{waiting:0}, wgpuNewFrames:{reset() {}}, wgpuGamePacer:pacer,
+    wgpuPresentGamePace:false, wgpuPresentPaceStats:false
+  };
+  runInNewContext(readFileSync('emulatorjs/gpu-worker.js', 'utf8'), worker);
+  await worker.self.onmessage({data:{type:'init', canvas:{}, memory:new SharedArrayBuffer(16)}});
+  assert.deepEqual(messages, ['ready']);
+  assert.ok(worker.wgpuPresentGamePace && worker.wgpuPresentPaceStats);
+  const refresh = 1000 / 120;
+  for (let i = 0; i < 60; ++i) pacer.stamp(i * 2 * refresh);
+  const now = 120 * refresh;
+  pacer.shown({at:now}, now, refresh);
+  assert.equal(pacer.due({}, now + refresh, refresh), 'early');
+  assert.equal(pacer.due({}, now + 2 * refresh, refresh), 'due');
+  await worker.self.onmessage({data:{type:'restore', epoch:1}});
+  assert.equal(pacer.period, null);
+  assert.equal(pacer.due({}, now + refresh, refresh), 'unpaced');
 });
 
 test('each instrumented binary has a verified package and stays out of the regular player', async () => {

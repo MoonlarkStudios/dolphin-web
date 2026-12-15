@@ -7,13 +7,15 @@
 #include "browser.h"
 
 static struct {
-   unsigned submitted, rejected, suspended, restarts, resets, added, trimmed;
+   unsigned submitted, rejected, suspended, restarts, resets, added, trimmed, limited, refills;
    bool playing, asleep;
 } audio_stats;
+static browser_audio_clock audio_clock;
 
 void Browser_ClearAudio(void)
 {
    al_t *al = browser_output;
+   audio_clock = (browser_audio_clock){0};
    if (!al) return;
    alSourceStop(al->source);
    alSourcei(al->source, AL_BUFFER, 0);
@@ -47,12 +49,20 @@ unsigned Browser_AudioDemand(unsigned nominal, int source_rate)
    // packets that have not been unqueued yet. Read both before reclaiming.
    ALfloat seconds = 0;
    alGetSourcef(al->source, AL_SEC_OFFSET, &seconds);
-   int buffered = ((al->num_buffers - al->res_ptr) * OPENAL_BUFSIZE + al->tmpbuf_ptr) / 4;
-   buffered -= (int)(seconds * al->rate);
-   if (buffered < 0) buffered = 0;
+   int scheduled = (al->num_buffers - al->res_ptr) * OPENAL_BUFSIZE / 4;
+   scheduled -= (int)(seconds * al->rate);
+   if (scheduled < 0) scheduled = 0;
    al_unqueue_buffers(al);
    const int capacity = al->num_buffers * OPENAL_BUFSIZE / 4;
-   const unsigned frames = browser_audio_frames(nominal, source_rate, al->rate, buffered, capacity);
+   const int partial = al->tmpbuf_ptr / 4;
+   const unsigned desired = browser_audio_frames(&audio_clock, nominal, source_rate, al->rate,
+         scheduled, partial, capacity);
+   const unsigned frames = browser_audio_fit(desired, source_rate, al->rate,
+         al->res_ptr * OPENAL_BUFSIZE / 4, partial);
+   // If there will be no write, still detect suspension and clear stale audio.
+   if (!frames && !browser_accept_audio(0)) return nominal;
+   if (frames < desired) ++audio_stats.limited;
+   if (frames > nominal + nominal / 3) ++audio_stats.refills;
    if (frames > nominal) audio_stats.added += frames - nominal;
    else audio_stats.trimmed += nominal - frames;
    return frames;
@@ -63,9 +73,9 @@ const char *Browser_AudioStats(void)
    static char json[256];
    snprintf(json, sizeof(json),
          "{\"submitted\":%u,\"rejected\":%u,\"suspended\":%u,\"restarts\":%u,"
-         "\"resets\":%u,\"added\":%u,\"trimmed\":%u,\"rate\":%d}",
+         "\"resets\":%u,\"added\":%u,\"trimmed\":%u,\"limited\":%u,\"refills\":%u,\"rate\":%d}",
          audio_stats.submitted, audio_stats.rejected, audio_stats.suspended,
          audio_stats.restarts, audio_stats.resets, audio_stats.added, audio_stats.trimmed,
-         browser_output ? browser_output->rate : 0);
+         audio_stats.limited, audio_stats.refills, browser_output ? browser_output->rate : 0);
    return json;
 }
