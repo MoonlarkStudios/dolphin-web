@@ -2,6 +2,80 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 3R restart latency and generated WebAssembly
+
+**Keep the current scheduler and JIT policy.** In the 12 traced worker trials, 276 slow fields followed a stop. The interval from RetroArch's resume request until interpreter entry accounted for 49.7 ms of their 11.31 s total (0.44%). About 3.06 s elapsed before the request and 8.20 s after entry, including 7.11 s of guest thread CPU time. Another 42 slow fields had no stop. The next useful measurements are CPU time by subsystem after entry and the timing of field requests.
+
+In scene A, median restart delays were 64 and 52 µs in the two baseline runs on two cores. Among the 119 slow fields following a stop, the guest used 3.04 s of CPU time after entry. Waiting for the restart itself accounted for 24 ms. Normal field pacing contributes to the time before a request. Neither span directly estimates a recoverable speedup.
+
+With the x64 control, each block loaded roughly half as many general-purpose registers into WebAssembly locals on average. Across the paired two-core runs, average function body size fell by 2.0% in A and 2.8% in B. Frame pacing varied despite the smaller bodies. A had 136 slow fields by default and 142 with x64. B had 13 with each policy. Phase 3Q's reduction in A did not repeat.
+
+<details>
+<summary>Restart measurements and JIT output for all 12 traced worker trials</summary>
+
+Each [field replay](#profiling-by-emulated-field) used a fresh hardware-accelerated Chromium 145 process on the Phase 3I host. Each run measured 1,440 fields after 300 warmup fields. Slow means over twice the guest field duration, about 33.37 ms. The two-CPU runs used one logical CPU on each of two physical cores. The 24-CPU runs allowed the whole host. These trials did not reproduce the high background load in Phase 3P.
+
+On two CPUs, A ran default then x64 and B ran x64 then default. The repeat reversed both the scene order and the order within each pair. On 24 CPUs, A ran x64 then default and B ran default then x64. Paired values are in trial order. Default and x64 used the same profiling binary.
+
+| Scene | CPUs | Policy | Speed % | Field p99 ms | Slow | Restarts | Median µs | p95 µs |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 2 | Default | 97.90 / 97.28 | 43.76 / 47.33 | 58 / 78 | 203 / 233 | 64 / 52 | 716 / 578 |
+| A | 2 | x64 | 97.58 / 97.97 | 43.94 / 45.14 | 66 / 76 | 209 / 275 | 52 / 69 | 613 / 634 |
+| A | 24 | Default | 92.93 | 23.02 | 3 | 2 | 50 | 169 |
+| A | 24 | x64 | 96.26 | 24.34 | 6 | 45 | 29 | 61 |
+| B | 2 | Default | 92.78 / 94.73 | 28.35 / 29.22 | 6 / 7 | 48 / 80 | 66 / 84 | 660 / 520 |
+| B | 2 | x64 | 94.33 / 95.19 | 29.42 / 27.14 | 7 / 6 | 72 / 50 | 38 / 58 | 548 / 553 |
+| B | 24 | Default | 99.90 | 24.06 | 3 | 803 | 24 | 40 |
+| B | 24 | x64 | 99.97 | 24.13 | 2 | 725 | 24 | 40 |
+
+The median and p95 columns measure wall time from the host request to the first guest entry into the cached interpreter. This includes notification, state changes and scheduling. The 24-CPU default in A restarted only twice, too few samples for a useful tail estimate. The maximum difference between native and trace elapsed time at a field boundary was 4.11 ms. Native times determine which fields are slow. All three restart spans use the same Chromium trace clock.
+
+| Scene | CPUs | Policy | Restarted slow fields | Total ms | Before request ms | Restart ms | After entry ms | CPU after entry ms |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 2 | Default | 119 | 4858.72 | 1346.70 | 23.77 | 3488.25 | 3035.69 |
+| A | 2 | x64 | 134 | 5400.22 | 1516.50 | 23.24 | 3860.48 | 3333.29 |
+| A | 24 | Default | 1 | 37.33 | 1.69 | 0.05 | 35.59 | 35.47 |
+| A | 24 | x64 | 5 | 189.30 | 38.98 | 0.17 | 150.14 | 149.64 |
+| B | 2 | Default | 5 | 264.23 | 47.44 | 0.87 | 215.92 | 174.15 |
+| B | 2 | x64 | 7 | 367.76 | 74.77 | 1.48 | 291.51 | 228.15 |
+| B | 24 | Default | 3 | 109.59 | 23.71 | 0.08 | 85.80 | 85.07 |
+| B | 24 | x64 | 2 | 80.94 | 5.56 | 0.04 | 75.34 | 68.10 |
+
+This table sums only slow fields following a stop. Total time comprises the interval before the request, restart delay and wall time after entry. CPU after entry is a subset of the last interval. The two-core rows pool both runs of each policy.
+
+| Scene | CPUs | Policy | Modules | Ops | GPRs | Body bytes | Module bytes | Guest CPU s/run |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 2 | Default | 5727 | 9.43 | 4.64 | 1895.13 | 2194.14 | 21.52 |
+| A | 2 | x64 | 6029 | 9.52 | 2.40 | 1857.47 | 2156.41 | 21.25 |
+| A | 24 | Default | 2654 | 9.72 | 4.69 | 2040.42 | 2339.42 | 25.74 |
+| A | 24 | x64 | 2686 | 9.85 | 2.40 | 2026.95 | 2325.88 | 24.72 |
+| B | 2 | Default | 6296 | 8.11 | 4.56 | 1219.61 | 1518.56 | 22.88 |
+| B | 2 | x64 | 6480 | 8.03 | 2.16 | 1185.85 | 1484.71 | 22.61 |
+| B | 24 | Default | 3218 | 8.09 | 4.59 | 1239.40 | 1538.34 | 22.53 |
+| B | 24 | x64 | 3092 | 8.06 | 2.17 | 1189.96 | 1488.82 | 22.73 |
+
+The module count includes ordinary blocks emitted by the guest CPU before cache lookup. Ops, general-purpose registers (GPRs) and byte counts are averages per module. The CPU column averages guest thread CPU seconds per run. The profile stores aggregate counts only. The exact set of emitted blocks can differ between runs, even with matching controller polls and guest ticks. This comparison cannot isolate a per-block saving or establish how many registers the browser used.
+
+</details>
+
+<details>
+<summary>Four untraced worker controls and two standalone checks</summary>
+
+The same checkpoints ran on two CPUs with tracing disabled on the linked worker. Each policy ran once per scene. The standalone checks used field tracing and no RetroArch restart markers. All nine runs per scene agreed on controller poll count, replay hash, arithmetic mode and all six guest clock spans within tolerance. These are guest timing trials. They do not measure displayed images or audio coverage.
+
+| Scene | Policy | Speed % | Field p99 ms | Slow |
+| --- | --- | ---: | ---: | ---: |
+| A | Default | 98.85 | 42.29 | 55 |
+| A | x64 | 97.89 | 46.03 | 71 |
+| A | Standalone | 99.60 | 38.47 | 41 |
+| B | Default | 94.31 | 28.23 | 7 |
+| B | x64 | 95.90 | 28.78 | 8 |
+| B | Standalone | 95.28 | 29.56 | 8 |
+
+With tracing off, x64 lost 0.96 percentage points of speed in A and gained 1.59 in B. B ran faster in each of the three two-core pairs in this phase, although Phase 3Q showed the opposite. Its p99 timing worsened in two of the three pairs. One untraced pair per scene cannot establish tracing overhead. The standalone trials check the shared replay contract and absence of adapter markers. They use a different player and tracing configuration from the untraced controls.
+
+</details>
+
 ## Phase 3Q performance experiments
 
 **Keep the current player defaults.** None of the four [guest controls](#profiling-by-emulated-field) consistently improved speed and pacing in both scenes. We also tested batching OpenAL submissions. It saved calls but failed to reduce output time. The measurements and test controls remain available. The batching code was left out of the player.
