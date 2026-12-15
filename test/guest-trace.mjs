@@ -27,15 +27,15 @@ export async function beginGuestTrace(browser) {
 export function guestThreads(marks, intervals, threshold, linked, periodFields = intervals.length) {
   if (!Number.isSafeInteger(periodFields) || periodFields <= 0 || intervals.length % periodFields)
     throw Error('Incomplete guest trace period');
-  const boundaries = new Map(), resumes = new Map();
+  const boundaries = new Map(), resumes = new Map(), entries = new Map();
   for (const mark of marks) {
-    const parts = /^dolphin\.(field|break|resume)\.(\d+)$/.exec(mark.name);
+    const parts = /^dolphin\.(field|break|resume|enter)\.(\d+)$/.exec(mark.name);
     if (!parts || ![mark.pid, mark.tid, mark.ts].every(Number.isSafeInteger))
       throw Error('Invalid guest trace mark');
     const [, kind, number] = parts;
     const index = Number(number);
-    const target = kind === 'resume' ? resumes : boundaries;
-    if (target.has(index) || index > intervals.length || (target === resumes && index === intervals.length))
+    const target = kind === 'resume' ? resumes : kind === 'enter' ? entries : boundaries;
+    if (target.has(index) || index > intervals.length || (target !== boundaries && index === intervals.length))
       throw Error('Duplicate or out-of-range guest trace mark');
     if (!linked && kind !== 'field') throw Error('Unexpected standalone adapter mark');
     target.set(index, {...mark, kind});
@@ -49,19 +49,26 @@ export function guestThreads(marks, intervals, threshold, linked, periodFields =
     if (b.pid !== first.pid || b.tid !== first.tid || !Number.isSafeInteger(a.tts) ||
         !Number.isSafeInteger(b.tts) || a.tts > b.tts || a.ts >= b.ts)
       throw Error('Invalid guest thread clock or identity');
-    const resume = resumes.get(index);
-    if ((a.kind === 'break') !== !!resume) throw Error('Guest break and resume mismatch');
+    const resume = resumes.get(index), entry = entries.get(index);
+    if ((a.kind === 'break') !== !!resume || !!resume !== !!entry)
+      throw Error('Guest break, resume and entry mismatch. Rebuild the guest profile.');
     if (resume) {
       hostTid ??= resume.tid;
       if (resume.pid !== first.pid || resume.tid === first.tid || resume.tid !== hostTid ||
           resume.ts < a.ts || resume.ts > b.ts)
         throw Error('Invalid guest resume thread or timestamp');
+      if (entry.pid !== first.pid || entry.tid !== first.tid || entry.ts < resume.ts || entry.ts > b.ts ||
+          !Number.isSafeInteger(entry.tts) || entry.tts < a.tts || entry.tts > b.tts)
+        throw Error('Invalid guest interpreter entry thread or timestamp');
     }
     nativeMs += interval.wall;
     maxSkewMs = Math.max(maxSkewMs, Math.abs((b.ts - first.ts) / 1000 - nativeMs));
     rows.push({
       wall:(b.ts - a.ts) / 1000, cpu:(b.tts - a.tts) / 1000,
       before:resume ? (resume.ts - a.ts) / 1000 : 0, resumed:!!resume,
+      latency:entry ? (entry.ts - resume.ts) / 1000 : 0,
+      afterWall:entry ? (b.ts - entry.ts) / 1000 : 0,
+      afterCpu:entry ? (b.tts - entry.tts) / 1000 : 0,
       slow:interval.wall > threshold
     });
   }
@@ -82,9 +89,17 @@ export function guestThreads(marks, intervals, threshold, linked, periodFields =
 function summary(rows) {
   const sum = fn => rows.reduce((total, row) => total + fn(row), 0);
   const wallMs = sum(r => r.wall), cpuMs = sum(r => r.cpu);
+  // A restart includes state changes, notification and scheduling up to
+  // entry into CachedInterpreter::Run. Only the guest supplies CPU time.
+  const delays = rows.filter(r => r.resumed).map(r => r.latency).sort((a, b) => a - b);
+  const percentile = p => delays[Math.ceil(p * delays.length) - 1];
+  const restart = delays.length ? {
+    totalMs:sum(r => r.latency), p50Ms:percentile(.50), p95Ms:percentile(.95), maxMs:delays.at(-1),
+    afterEntryWallMs:sum(r => r.afterWall), afterEntryCpuMs:sum(r => r.afterCpu)
+  } : null;
   // Some CPU work can overlap the span before SetStepping(false). Even
   // assigning all guest CPU to the remaining span leaves this much off CPU.
-  return {fields:rows.length, resumed:sum(r => Number(r.resumed)), wallMs, cpuMs,
+  return {fields:rows.length, resumed:delays.length, restart, wallMs, cpuMs,
     offCpuMs:wallMs - cpuMs, beforeResumeMs:sum(r => r.before),
     outsideResumeMinMs:sum(r => Math.max(0, r.wall - r.cpu - r.before))};
 }

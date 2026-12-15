@@ -58,11 +58,13 @@ test('only guest builds carry field timing marks and only the linked probe can m
   const guest = out + 'guest/';
   for (const script of [out + 'dolphin_libretro.js', 'libretro-build/runtime/dolphin_libretro.js',
       'dist/cores/dolphin/dolphin-core-upstream.js']) {
-    assert.doesNotMatch(readFileSync(script, 'utf8'), /dolphin\.(field|break|resume)\.|dolphinGuestTrace/, script);
+    assert.doesNotMatch(readFileSync(script, 'utf8'), /dolphin\.(field|break|resume|enter)\.|dolphinGuestTrace/, script);
   }
   const linked = readFileSync(guest + 'dolphin_libretro.js', 'utf8');
   const standalone = readFileSync(guest + 'dolphin-core-upstream.js', 'utf8');
   for (const source of [linked, standalone]) assert.match(source, /dolphin\.field\./);
-  assert.match(linked, /dolphin\.resume\./);
-  assert.doesNotMatch(standalone, /dolphin\.resume\./);
+  for (const marker of [/dolphin\.resume\./, /dolphin\.enter\./]) {
+    assert.match(linked, marker);
+    assert.doesNotMatch(standalone, marker);
+  }
 });

@@ -63,6 +63,27 @@ test('worker trials reject stale controls and independently check the active reg
   assert.throws(() => guestMetrics({...replay(), control:undefined}), /Rebuild/);
 });
 
+test('linked emission counts exclude warmup and handle periods with no new modules', () => {
+  const data = replay();
+  for (const [i, sample] of data.samples.entries()) {
+    const n = 10 + Math.floor(i / 2);
+    sample.emitted = {modules:n, ops:n * 7, bytes:n * 200, body:n * 90, gprs:n * 5};
+  }
+  const {guest} = guestMetrics(data, 0, {linked:true});
+  assert.deepEqual(guest.emitted, {modules:3, ops:21, bytes:600, body:270, gprs:15});
+  assert.deepEqual(guest.periods.map(p => p.emitted.modules), [0,1,0,1,0,1]);
+  assert.equal(guestMetrics(replay()).guest.emitted, undefined);
+  assert.throws(() => guestMetrics(replay(), 0, {linked:true}), /emission counter/);
+  const control = guestControls.get('regshape-x64');
+  assert.throws(() => guestMetrics({...data, control, mask:0x18270000}, control, {linked:true}),
+    /Inconsistent guest emission/);
+  for (const change of [{bytes:0}, {ops:2.5}, {gprs:undefined}, {body:4000}, {modules:42}]) {
+    const broken = structuredClone(data);
+    Object.assign(broken.samples[4].emitted, change);
+    assert.throws(() => guestMetrics(broken, 0, {linked:true}), /emission/);
+  }
+});
+
 test('guest rates use matched field boundaries, subtract warmup and unwrap JIT counters', () => {
   const {guest, seconds, speedPercent} = guestMetrics(replay());
   assert.equal(seconds, 30);

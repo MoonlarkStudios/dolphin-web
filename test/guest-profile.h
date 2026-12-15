@@ -5,6 +5,7 @@
 #include "Core/WasmHeadroom.h"
 #include "VideoCommon/VideoEvents.h"
 #include "guest-trace.h"
+#include "guest-emission.h"
 #include "guest-controls.h"
 
 extern "C" {
@@ -25,6 +26,7 @@ struct Sample {
   double wall, ticks, sleep, gpuWait, gpuWaits;
   u32 blocks, compiles;
   double compile, discWait;
+  guest_emission::Counts emitted;
 };
 struct Replay {
   bool active = false;
@@ -87,7 +89,7 @@ static Sample snapshot(double now) {
   return {now, double(Core::System::GetInstance().GetCoreTiming().GetTicks()),
           h.cpu_sleep_us, h.flush_gpu_wait_us, h.flush_gpu_waits,
           GetPpcWasmBlockRunCount(), jit[0], jit[1] + jit[2] * 4294967296.,
-          dvd[7] + dvd[8] * 4294967296.};
+          dvd[7] + dvd[8] * 4294967296., guest_emission::counts};
 }
 
 static void end_field() {
@@ -113,6 +115,12 @@ static void end_field() {
       globalThis.dolphinSamples.push({wall:$0, ticks:$1, sleep:$2, gpuWait:$3,
         gpuWaits:$4, blocks:$5 >>> 0, compiles:$6 >>> 0, compile:$7, discWait:$8});
     }, s.wall, s.ticks, s.sleep, s.gpuWait, s.gpuWaits, s.blocks, s.compiles, s.compile, s.discWait);
+#ifdef DOLPHIN_GUEST_PROFILE
+    const auto& e = s.emitted;
+    EM_ASM({
+      globalThis.dolphinSamples.at(-1).emitted = ({modules:$0, ops:$1, bytes:$2, body:$3, gprs:$4});
+    }, double(e.modules), double(e.ops), double(e.bytes), double(e.body), double(e.gprs));
+#endif
   }
   EM_ASM({
     const first = $4 >>> 3;

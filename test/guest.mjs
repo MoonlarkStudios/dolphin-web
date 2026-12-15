@@ -82,8 +82,26 @@ function fieldStats(intervals, threshold) {
   };
 }
 
+// Each sample counts ordinary modules emitted so far, before the browser's
+// cache lookup. A block can be emitted multiple times. A hot block can run
+// without emitting any new code in the period.
+function emissionDelta(first, last, maxGprs) {
+  const counts = {};
+  for (const key of ['modules', 'ops', 'bytes', 'body', 'gprs']) {
+    const a = first.emitted?.[key], b = last.emitted?.[key];
+    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a < 0 || b < a)
+      throw Error('Invalid guest emission counter ' + key + '. Rebuild the guest profile.');
+    counts[key] = b - a;
+  }
+  const {modules, ops, bytes, body, gprs} = counts;
+  if (modules ? ops < modules || body < modules || bytes <= body || gprs > modules * maxGprs
+              : ops || bytes || body || gprs)
+    throw Error('Inconsistent guest emission counters');
+  return counts;
+}
+
 export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused,
-  control:active}, control = 0, trace) {
+  control:active}, control = 0, {marks, linked = false} = {}) {
   const expectedMask = control & 1 ? 0 : (0x8270000 | (control & 4 ? 1 << 28 : 0));
   if (mask !== expectedMask || ![0, 1].includes(fused) || ((control & 2) && fused))
     throw Error('Guest JIT configuration mismatch');
@@ -116,14 +134,18 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   const guestSeconds = totals.ticks / 486000000;
   const intervals = fieldIntervals(timeline, samples, fields);
   const slowThresholdMs = 2 * guestSeconds * 1000 / fields;
+  const thread = marks && guestThreads(marks, intervals, slowThresholdMs, linked, periodFields);
+  const maxGprs = control & 4 ? 4 : 32;
   for (const [i, row] of periods.entries()) {
     const start = i * periodFields;
     Object.assign(row, fieldStats(intervals.slice(start, start + periodFields), slowThresholdMs));
+    if (linked) row.emitted = emissionDelta(samples[i], samples[i + 1], maxGprs);
   }
+  if (linked) totals.emitted = emissionDelta(samples[0], samples.at(-1), maxGprs);
   return {seconds, speedPercent:guestSeconds * 100 / seconds,
     guest:{fields, warmup, polls, hash, mask, fused, guestSeconds, ...totals,
       slowThresholdMs, ...fieldStats(intervals, slowThresholdMs), periods,
-      ...(trace && {thread:guestThreads(trace.marks, intervals, slowThresholdMs, trace.linked, periodFields)})}};
+      ...(thread && {thread})}};
 }
 
 export function compareGuest(first, next) {
@@ -137,7 +159,7 @@ export function compareGuest(first, next) {
   if (first.fused !== next.fused) throw Error('Different fused arithmetic capability');
 }
 
-export async function measureGuest(page, result, control, trace) {
+export async function measureGuest(page, result, control, {linked, finishTrace}) {
   await page.evaluate(() => {
     if (!window.scene.audioRunning()) throw Error('Audio is suspended');
     window.probe = window.scene.startProfile();
@@ -147,8 +169,8 @@ export async function measureGuest(page, result, control, trace) {
     if (!window.scene.audioRunning()) throw Error('Audio is suspended');
     return window.probe.stop();
   });
-  const timing = trace && {marks:await trace.finish(), linked:trace.linked};
-  const metrics = guestMetrics(JSON.parse(raw), control, timing);
+  const marks = finishTrace && await finishTrace();
+  const metrics = guestMetrics(JSON.parse(raw), control, {marks, linked});
   // The browser probe surrounds the native window. Its counters include
   // warmup and IPC latency, so never use them to calculate guest rates.
   return {...metrics, profile:{captureVideo:false, includesWarmup:true, ...profile}};

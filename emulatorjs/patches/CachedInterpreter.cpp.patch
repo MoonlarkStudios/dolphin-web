@@ -1,0 +1,25 @@
+# wasm-dolphin/vendor/dolphin/Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreter.cpp
+# SHA256 665cc25b66fb8e11ca82f3692626e0376cf60276454f29165a07b746ea4240ba
+# Linked guest probe only. The ordinary block builder is the sole caller that records emit failures.
+--- a/CachedInterpreter.cpp
++++ b/CachedInterpreter.cpp
+@@ -4,4 +4,7 @@
+ #include "Core/PowerPC/CachedInterpreter/CachedInterpreter.h"
+ #include "Core/PowerPC/CachedInterpreter/WasmDeferredCompileQueue.h"
++
++#include "guest-emission.h"
++#include "guest-trace.h"
+
+ #include <algorithm>
+@@ -8730,4 +8733,6 @@
+   code.insert(code.end(), body.begin(), body.end());
+   EmitSection(bytes, 10, code);
++  if (record_emit_failure)
++    guest_emission::record(ops.size(), bytes.size(), body.size(), s_gpr_rc.present);
+
+   s_gpr_rc.active = false;  // §28cx C1: cache state is per-block; clear on exit
+@@ -11123,3 +11128,4 @@
+ void CachedInterpreter::Run()
+ {
++  guest_trace::entered();
+   auto& core_timing = m_system.GetCoreTiming();

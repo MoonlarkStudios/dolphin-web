@@ -469,13 +469,25 @@ BENCH_CONTROL=zero-mask npm run bench:gamecube -- emulatorjs-worker
 BENCH_CONTROL=scalar npm run bench:gamecube -- emulatorjs-worker
 ```
 
-The [profiling build](scripts/build-emulatorjs.py) stages two instrumented source files. Separate [CMake targets](emulatorjs/target.cmake) compile the standalone and linked profiles with their own dependencies. A failed rebuild invalidates the previous profile digests. Only the test runner serves those artifacts, using verified digests under ignored `emulatorjs-build/guest/`. Ordinary demo routes, production archives, the standalone lock and both source trees stay intact. The profiling binaries override input after a restore. Keep them out of player packages.
+The [profiling build](scripts/build-emulatorjs.py) stages the core and disc I/O probes for both profiles. Only the linked [CMake target](emulatorjs/target.cmake) compiles the staged cached interpreter. A failed rebuild invalidates the previous profile digests. Only the test runner serves those artifacts, using verified digests under ignored `emulatorjs-build/guest/`. Ordinary demo routes, production archives, the standalone lock and both source trees stay intact. The profiling binaries override input after a restore. Keep them out of player packages.
 
 The [CPU-thread probe](test/guest-profile.h) starts on a successful state load. It supplies neutral input for 300 video fields, then replays six 240-field periods. On the first period's field 18 it holds A. Each period steers right at field 18, left at 57, right at 135 and straight at 174. The probe replaces controller 1 at the serial interface and disconnects ports 2–4. This bypasses keyboard and GameManager input latency. Verify those paths separately with the browser test.
 
 The probe measures wall time and guest ticks at the same field boundaries. The driver compares the number and rolling hash of controller 1 polls (field index, button mask and steering), including warmup, and checks each period's tick span within 81,000 ticks. Run both targets in one command for these checks. Across invocations compare the same fields in the JSON. Matching inputs and clock spans cannot guarantee identical game behavior in a dual-threaded emulator.
 
 Use `guest` for measured counters. It includes compiled block entries, compilation time, throttle sleep, waits in FlushGpu and disc completion waits. Browser, RetroArch and presentation diagnostics include warmup and message delivery, so their totals cover a longer window. This mode does not sample the canvas or establish displayed FPS.
+
+The linked profile reports `guest.emitted` for the entire measured window and `guest.periods[].emitted` for each period. The [emission probe](test/guest-emission.h) counts ordinary blocks successfully emitted on the guest CPU before cache lookup. It excludes warmup, failed emissions and the separate region builder. Repeated emissions count again. A block can execute many times without another emission.
+
+| Counter | Meaning |
+| --- | --- |
+| `modules` | WebAssembly modules emitted for ordinary blocks |
+| `ops` | PowerPC operations supplied to the emitter, including entries it may skip |
+| `bytes` | Total module bytes, including imports and metadata |
+| `body` | Function body bytes, including local declarations |
+| `gprs` | General-purpose registers loaded into locals in the prologue |
+
+Compare body bytes and register loads per module when emission counts differ. Check operations per module for changes in workload. The counters measure generated Wasm, separate from the browser's machine code, register allocation and dynamic memory traffic.
 
 The test build records the wall clock and two CPU-thread counters at every field boundary. It sends them after capture and the driver verifies all seven snapshots before summarizing. Rebuild both profiling binaries when the trace format changes.
 
@@ -549,6 +561,9 @@ The whole recording also includes `slowResumed` for slow intervals starting at a
 | `cpuMs` | CPU time on the guest thread alone. This includes emulator and profiling work. |
 | `offCpuMs` | Wall time minus guest CPU time. Blocking and scheduler delays can both contribute. |
 | `beforeResumeMs` | Time from a stopped field boundary to the host's next resume request. Work on the guest thread can overlap this span. |
+| `restart.totalMs` | Time from RetroArch requesting a resume to the guest entering `CachedInterpreter::Run`, summed over restarted fields. Includes state changes, wakeup and scheduling. |
+| `restart.p50Ms`, `p95Ms`, `maxMs` | Distribution of those delays among restarts only. The entire `restart` object is null if there were none. |
+| `restart.afterEntryWallMs`, `afterEntryCpuMs` | Wall time and guest thread CPU time from interpreter entry through the next field boundary, summed over restarted fields. |
 | `outsideResumeMinMs` | Lower bound on off-CPU time outside that span. For each field, subtract guest CPU time and time before the resume request from wall time, then keep positive differences. |
 | `guest.thread.maxSkewMs` | Largest absolute difference between native elapsed time and trace elapsed time at a field boundary, relative to the first boundary. |
 

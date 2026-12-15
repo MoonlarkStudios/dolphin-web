@@ -59,7 +59,11 @@ get_filename_component(upstream "${DOLPHIN_WASM_CORE_SOURCE}" DIRECTORY)
 set_source_files_properties("${probe}" PROPERTIES GENERATED TRUE
   INCLUDE_DIRECTORIES "${upstream};${RETRO_ROOT}/test")
 list(REMOVE_ITEM sources "${DOLPHIN_WASM_CORE_SOURCE}")
-add_retroarch(dolphin_guest_linked "${guest}" "${probe}" ${sources})
+# Resolve the interpreter from a staged translation unit before the core
+# archive. Other targets keep the original object from that archive.
+set(interpreter "${guest}/CachedInterpreter.cpp")
+set_source_files_properties("${interpreter}" PROPERTIES GENERATED TRUE)
+add_retroarch(dolphin_guest_linked "${guest}" "${probe}" "${interpreter}" ${sources})
 target_compile_definitions(dolphin_guest_linked PRIVATE DOLPHIN_GUEST_PROFILE)
 target_include_directories(dolphin_guest_linked PRIVATE "${RETRO_ROOT}/test")
 add_web_executable(dolphin_guest_standalone "${probe}")

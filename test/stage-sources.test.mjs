@@ -58,7 +58,8 @@ test('source checks write nothing and native and browser patches only publish th
   assert.equal(browser.status, 0, browser.stderr);
   const guest = stage('guest');
   assert.equal(guest.status, 0, guest.stderr);
-  assert.deepEqual(readdirSync(join(out, 'guest')).sort(), ['dolphin_web_core.cpp', 'dolphin_web_discio.cpp']);
+  assert.deepEqual(readdirSync(join(out, 'guest')).sort(),
+    ['CachedInterpreter.cpp', 'dolphin_web_core.cpp', 'dolphin_web_discio.cpp']);
   const verified = stage('verify');
   assert.equal(verified.status, 0, verified.stderr);
   for (const [name, input] of Object.entries(inputs)) {

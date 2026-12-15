@@ -14,6 +14,7 @@ GROUPS = {
     'guest': (
         'wasm-dolphin/core/upstream/dolphin_web_core.cpp',
         'wasm-dolphin/core/upstream/dolphin_web_discio.cpp',
+        'wasm-dolphin/vendor/dolphin/Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreter.cpp',
     ),
     'native': (
         'ejs-retroarch/runloop.c',

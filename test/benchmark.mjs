@@ -225,7 +225,7 @@ async function trial(target, url, browser) {
 async function measureSegment(target, page, browser, cdp, result) {
   const linked = renderers.has(target);
   const gpuMode = linked && renderers.get(target) !== 'software';
-  const trace = traceGuest && {linked, finish:await beginGuestTrace(browser)};
+  const finishTrace = traceGuest && await beginGuestTrace(browser);
   await page.evaluate(async () => {
     const bytes = await document.querySelector('#state').files[0].arrayBuffer();
     if (new TextDecoder().decode(new Uint8Array(bytes, 0, 6)) !== window.scene.gameId)
@@ -238,7 +238,7 @@ async function measureSegment(target, page, browser, cdp, result) {
   const replay = control === 'replay-4' && await beginReplayBudget(page);
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
-  const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control), trace)
+  const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control), {linked, finishTrace})
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
   if (stability) Object.assign(metrics, summarizeStability(metrics.audio, metrics.presentation, seconds));
