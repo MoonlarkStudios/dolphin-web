@@ -2,6 +2,123 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4E direct browser host
+
+**Keep the direct player opt-in.** The shared engine runs the same guest
+workload without a Libretro or RetroArch frontend. The direct build is close
+to the EmulatorJS worker on these saves. Neither browser route consistently
+reaches the native reference across both scenes.
+
+### Comparing the direct host with three reference players
+
+The [desktop runner](test/desktop/README.md#include-the-direct-browser-host)
+used the [Phase 4A machine and saves](#phase-4a-desktop-comparison).
+Each comparison included native JIT64, standalone WebGPU, the EmulatorJS
+worker and the [direct host](browser/README.md). The chronological order was
+A reverse, B forward, B reverse, A forward. The tables show forward / reverse.
+Each player ran alone. All browser runs used field tracing without CPU sampling.
+No compiler experiments were enabled. The direct build uses the same
+rounding probe and interpreter mask as the two existing browser players.
+
+The comparison uses 300 warmup fields and six intervals of 240 measured fields
+each. Guest clocks, controller hash, poll count, arithmetic capability and
+per-interval picture progress must match the native reference within the
+[existing tolerances](test/desktop/metrics.mjs). A slow field takes more than
+twice the mean emulated field duration. CPU time measures only the emulation
+thread. Fresh pictures count Dolphin's nonduplicate presentations in the
+24.024 guest seconds under test. These rates describe paced playback.
+An uncapped comparison would be needed to measure throughput headroom.
+
+### Paced gameplay across four players
+
+| Scene | Player | Real time % | Fresh pictures | Fresh / wall s | CPU ms / guest s | Field p99 ms | Slow fields |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | Native JIT64 | 100.00 / 100.00 | 1440 / 1440 | 59.9 / 59.9 | 107.7 / 113.3 | 16.71 / 16.71 | 0 / 0 |
+| A | Standalone | 93.84 / 93.14 | 1362 / 1351 | 53.2 / 52.4 | 1059.9 / 1068.0 | 23.60 / 24.70 | 2 / 1 |
+| A | EmulatorJS worker | 94.02 / 93.26 | 1364 / 1360 | 53.4 / 52.8 | 1058.4 / 1067.1 | 23.13 / 23.02 | 3 / 2 |
+| A | Direct | 93.92 / 93.26 | 1361 / 1367 | 53.2 / 53.1 | 1058.7 / 1067.0 | 23.47 / 23.05 | 1 / 1 |
+| B | Native JIT64 | 100.00 / 100.00 | 1440 / 1440 | 59.9 / 59.9 | 114.8 / 111.4 | 16.71 / 16.70 | 0 / 0 |
+| B | Standalone | 99.68 / 99.91 | 1440 / 1440 | 59.7 / 59.9 | 978.0 / 982.2 | 22.84 / 22.44 | 1 / 1 |
+| B | EmulatorJS worker | 99.50 / 99.11 | 1440 / 1440 | 59.6 / 59.4 | 978.8 / 988.1 | 24.00 / 23.88 | 3 / 2 |
+| B | Direct | 99.45 / 98.68 | 1440 / 1440 | 59.6 / 59.2 | 976.8 / 993.0 | 22.77 / 23.10 | 2 / 2 |
+
+All 16 trials passed the comparison checks. In A the direct player was
+within 0.11 percentage points of the EmulatorJS worker in both orders.
+In B it trailed the worker by 0.05 and 0.42 points, while its field p99
+was lower in both orders. Two trials per scene cannot establish a small
+speed advantage. Native met its cap with substantially more CPU headroom.
+
+### Field scheduling
+
+A stop occurs when the guest consumes the last admitted field before the
+host supplies another. The first interval below runs from the guest VI
+boundary until the host requests resume. It includes intentional pacing,
+CPU stop acknowledgement and host work. Restart runs from that request
+to the first interpreter entry, including thread scheduling. Both columns
+sum wall time across the entire replay. They can overlap guest CPU work.
+
+| Scene | Player | Stops | Before resume ms | Restart ms | Slow fields after stop |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A | EmulatorJS worker | 3 / 3 | 16.2 / 9.1 | 0.2 / 0.2 | 0 / 2 |
+| A | Direct | 23 / 6 | 40.8 / 9.0 | 0.8 / 0.3 | 1 / 0 |
+| B | EmulatorJS worker | 424 / 285 | 540.2 / 377.5 | 10.4 / 7.5 | 2 / 2 |
+| B | Direct | 438 / 260 | 573.4 / 350.3 | 11.1 / 6.9 | 1 / 2 |
+
+In A the direct guest used 99.43% and 99.51% of the wall interval on
+its CPU thread. Even the larger 40.8 ms before resume is small against
+the roughly 1.6 s deficit over real time. In B more fields reached the
+end of their admission window before the next request. Restart latency
+totaled at most 11.1 ms. The direct host makes this timing visible without
+installing a new scheduler or compiler in Dolphin.
+
+### Output and warmup
+
+The device probes cover browser playback after restore, including warmup.
+Their windows differ from the guest sample above. The first direct prototype
+nested the display worker under the engine worker. It submitted only 549
+pictures over about 33 seconds in a diagnostic run. Starting the display
+worker directly from the frame restored the display clock. Subsequent
+comparisons used the sibling workers and the same floating-point probe as
+the other browser hosts. Early diagnostic runs omitted the rounding probe
+and are excluded from the comparison.
+
+| Scene | Player | Display window s | Fresh swaps / wall s | Fresh swap p99 ms | Gaps over 50 ms | Timer presentations |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| A | Direct | 32.52 / 32.73 | 49.6 / 49.4 | 50.05 / 50.01 | 30 / 17 | 0 / 0 |
+| B | Direct | 29.85 / 30.02 | 55.8 / 55.9 | 33.43 / 33.39 | 7 / 3 | 0 / 0 |
+
+A fresh swap is a new framebuffer tag submitted to the canvas. It does not
+establish distinct image content or the instant a monitor scanned it out.
+The direct and EmulatorJS workers reported zero framebuffer readbacks,
+missing pipelines, missing bind groups or skipped draws during the captures.
+
+The direct host refills the worklet at field boundaries and on the port's
+timer, letting the mixer fill short queues. A larger low-water reserve with
+the port's rate controller still produced repeated underruns during development.
+The direct host disables that controller. This can trade gaps for repeated
+audio. These counts measure short worklet callbacks only, and a single gap can
+span several callbacks. The original standalone player uses its own defaults.
+EmulatorJS uses a different output path and has no comparable worklet counter.
+
+| Scene | Player | Underrun callbacks | After five seconds of wall time |
+| --- | --- | ---: | ---: |
+| A | Standalone | 8 / 17 | 0 / 0 |
+| A | Direct | 19 / 15 | 0 / 0 |
+| B | Standalone | 2 / 0 | 0 / 0 |
+| B | Direct | 0 / 0 | 0 / 0 |
+
+All reported short callbacks occurred during the first five seconds of capture.
+A can still have audible gaps near restore. Its p99 time between fresh canvas
+submissions also reached 50 ms even though guest field p99 stayed below
+24 ms. Both issues matter when evaluating playability.
+
+The [compiler research](ARCHITECTURE.md#compiler-and-execution-research)
+prioritizes dispatch and block exits with a real execution-loop regression
+test. These trials cover two short NTSC scenes on one hardware configuration.
+Before changing the default, repeat under contention, measure longer audio
+and presentation windows, verify interactive input latency and check more
+titles. Software rendering remains on the existing host.
+
 ## Phase 4D floating-point checks on fallback
 
 **Keep both guards experimental.** Deferring the checks preserved a 2.83% uncapped gain over baseline in B. It trailed the eager guard there, and A showed no consistent gain. Normal-speed playback showed no clear advantage for the deferred version on either save.
