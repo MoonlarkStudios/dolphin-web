@@ -4,6 +4,8 @@ Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to pr
 
 ## Phase 3Q performance experiments
 
+**Keep the current player defaults.** None of the four [guest controls](#profiling-by-emulated-field) consistently improved speed and pacing in both scenes. We also tested batching OpenAL submissions. It saved calls but failed to reduce output time. The measurements and test controls remain available. The batching code was left out of the player.
+
 ### Guest execution under contention
 
 In scene A's two baseline runs, 138 of 441 fields after a stop were slow (31.3%), compared with 15 of 2,439 continuous fields (0.62%). This reproduces the Phase 3P association. A stop can coincide with changes in the guest workload, so these counts alone cannot establish its cost.
@@ -18,7 +20,7 @@ The two scheduling changes kept RetroArch's two-field queue and required a separ
 <details>
 <summary>All 18 guest replays</summary>
 
-Each trial used the same guest-profile binary, before the audio change, with the [field replay and tracing method](#profiling-by-emulated-field). Chromium 145 and its children were restricted to two logical CPUs on separate physical cores. Whole-host CPU use peaked at 13% in one-second samples. These runs test contention within the assigned CPUs. They did not reproduce Phase 3P's heavy background load.
+Each trial used the same guest-profile binary and standard audio driver. We followed the [field replay and tracing method](#profiling-by-emulated-field). Chromium 145 and its children were restricted to two logical CPUs on separate physical cores. Whole-host CPU use peaked at 13% in one-second samples. These runs test contention within the assigned CPUs. They did not reproduce Phase 3P's heavy background load.
 
 The first block ran default, early resume, queue wake and x64 in A, then the reverse in B. The second block reversed each order, with the GPU trial before A and after B. Paired values follow trial order within each control. Every run used a fresh process and 300 warmup fields. All 1,440 measured fields per run matched on controller hash, poll count, arithmetic mode and six guest clock spans within tolerance. Slow means over 33.37 ms. The final column counts slow fields immediately following a stop.
 
@@ -34,6 +36,36 @@ The first block ran default, early resume, queue wake and x64 in A, then the rev
 | B | wake-slot | 91.63 / 96.43 | 23.71 / 22.58 | 30.01 / 29.27 | 9 / 8 | 7 / 5 |
 | B | regshape-x64 | 93.37 / 96.74 | 23.03 / 22.34 | 28.24 / 28.15 | 5 / 6 | 4 / 4 |
 | B | replay-4 | 94.21 | 22.68 | 27.60 | 6 | 3 |
+
+</details>
+
+### OpenAL queue submissions
+
+The trial grouped up to four ready 256-frame packets from one write. An empty source still received its first packet immediately. The driver sent the batch at the last free slot or before a partial tail. Both paths used the same queue capacity, packet size and audio demand policy.
+
+Across eight samples per build, the trial reduced source-state queries from 33,106 to 10,902 (67.1%). It still uploaded each packet and scheduled Web Audio buffers individually. Combined video and audio dispatch averaged 544 µs per call with the default and 558 µs with batching. This includes thread handoff and waiting. It cannot isolate the CPU cost of OpenAL.
+
+All four two-core comparisons were slower with batching, by 0.99 to 1.62 percentage points. Speed moved in both directions with all CPUs available. Uncovered audio totaled 180.53 ms with the default and 199.62 ms with batching. The variation between runs is large enough that the totals alone cannot establish a difference in audio quality.
+
+<details>
+<summary>All 16 browser measurements</summary>
+
+Each [stability trial](#measuring-audio-and-presentation) ran for 24 seconds in a fresh Chromium 145 process with a restored checkpoint, direct WebGPU, the RetroArch worker and the same timed controller sequence. This measures live playback with real input polling. The number of emulated fields and input polls varies with playback speed.
+
+The first series ran the default in A then B with 24 CPUs, followed by B then A with two CPUs. Batching ran in reverse order. The second series paired the batched build immediately before its original counterpart in each condition. Paired values are first and second series. We verified both archive digests before the second series.
+
+“Gap” measures uncovered time on the Web Audio schedule. Output time includes both callbacks because they share a synchronous dispatch. All runs had non-silent audio, no rejected frames and zero framebuffer readbacks. No listening test or physical output latency measurement was performed.
+
+| Scene | CPUs | Build | Source queries | Gap ms | Restarts | Speed % | Image changes/s | Output µs/call |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 24 | Default | 4144 / 4150 | 0.00 / 0.51 | 1 / 2 | 90.91 / 91.01 | 50.79 / 44.87 | 404 / 423 |
+| A | 24 | Batch | 1311 / 1340 | 10.67 / 0.00 | 1 / 1 | 90.14 / 91.88 | 50.00 / 51.21 | 459 / 420 |
+| A | 2 | Default | 4131 / 4127 | 29.75 / 69.51 | 4 / 7 | 97.65 / 96.38 | 38.66 / 38.65 | 715 / 716 |
+| A | 2 | Batch | 1418 / 1411 | 60.30 / 81.34 | 8 / 9 | 96.54 / 95.38 | 34.59 / 33.93 | 731 / 723 |
+| B | 24 | Default | 4135 / 4137 | 0.00 / 0.00 | 0 / 0 | 99.72 / 99.83 | 58.11 / 58.34 | 284 / 290 |
+| B | 24 | Batch | 1411 / 1441 | 0.00 / 0.00 | 0 / 0 | 97.72 / 99.96 | 56.58 / 58.79 | 327 / 288 |
+| B | 2 | Default | 4145 / 4137 | 0.00 / 80.76 | 0 / 6 | 88.40 / 86.91 | 36.36 / 46.74 | 748 / 820 |
+| B | 2 | Batch | 1289 / 1281 | 29.46 / 17.85 | 2 / 2 | 86.78 / 85.92 | 47.86 / 39.79 | 809 / 757 |
 
 </details>
 
