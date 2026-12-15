@@ -19,7 +19,7 @@ function marks() {
 }
 
 test('guest thread timing separates continuous execution from intervals spanning a resume', () => {
-  const timing = guestThreads(marks(), intervals, 33, true);
+  const timing = guestThreads(marks(), intervals, 33, {linked:true});
   assert.equal(timing.maxSkewMs, 0);
   assert.equal(timing.all.cpuMs, 50);
   assert.deepEqual(timing.slow, {fields:2, resumed:1, wallMs:90, cpuMs:40,
@@ -36,7 +36,7 @@ test('CPU samples follow the guest entry mark and reconcile across periods and s
     callFrame:{scriptId:'1', functionName:'wasm-function[' + id + ']'}}));
   const profile = {startTime:0, endTime:101000, nodes,
     samples:[1,2,1], timeDeltas:[26000,2000,13000]};
-  const t = guestThreads(marks(), intervals, 33, true, 1, {symbols, profile});
+  const t = guestThreads(marks(), intervals, 33, {linked:true, periodFields:1, cpu:{symbols, profile}});
   assert.equal(t.all.cpuProfile.samples, 2);
   assert.equal(t.slowResumed.cpuProfile.beforeEntryCpuMs, 1);
   assert.equal(t.slowResumed.cpuProfile.estimatedMs.dispatch, 9);
@@ -51,7 +51,7 @@ test('restart latency uses only restarted fields and accepts unordered events', 
   data[1].name = 'dolphin.break.1';
   data.push({...data[4], name:'dolphin.resume.1', ts:42000},
     {...data[5], name:'dolphin.enter.1', ts:50000, tts:16000});
-  const {all} = guestThreads(data.reverse(), intervals, 33, true);
+  const {all} = guestThreads(data.reverse(), intervals, 33, {linked:true});
   assert.equal(all.resumed, 2);
   assert.deepEqual(all.restart, {totalMs:10, p50Ms:2, p95Ms:8, maxMs:8,
     afterEntryWallMs:54, afterEntryCpuMs:33.5});
@@ -64,31 +64,31 @@ test('a stop on a period boundary belongs to the next period and adds no extra C
   data[4].name = 'dolphin.resume.1';
   data[4].ts = 61000;
   Object.assign(data[5], {name:'dolphin.enter.1', ts:62000, tts:12000});
-  const t = guestThreads(data, intervals, 33, true, 1);
+  const t = guestThreads(data, intervals, 33, {linked:true, periodFields:1});
   assert.deepEqual(t.periods.map(p => p.slow.beforeResumeMs), [0, 20, 0]);
   assert.deepEqual(t.periods.map(p => p.all.cpuMs), [10, 30, 10]);
   assert.deepEqual(t.periods.map(p => p.all.restart?.totalMs), [undefined, 1, undefined]);
   assert.deepEqual(t.periods.map(p => p.slow.fields), [1, 1, 0]);
-  assert.throws(() => guestThreads(data, intervals, 33, true, 2), /period/);
+  assert.throws(() => guestThreads(data, intervals, 33, {linked:true, periodFields:2}), /period/);
 });
 
 test('a resume span overlapping guest work cannot subtract another field’s off-CPU time', () => {
   const data = marks();
   data[4].ts = 40000;
   data[5].ts = 40500;
-  const timing = guestThreads(data, intervals, 33, true);
+  const timing = guestThreads(data, intervals, 33, {linked:true});
   assert.equal(timing.slowResumed.outsideResumeMinMs, 0);
   assert.equal(timing.slow.outsideResumeMinMs, 20);
 });
 
 test('standalone accepts continuous fields only and preserves native slow-field classification', () => {
   const standalone = marks().slice(0, 4).map(m => ({...m, name:m.name.replace('break', 'field')}));
-  const t = guestThreads(standalone, [{wall:39}, {wall:51}, {wall:10}], 39.5, false);
+  const t = guestThreads(standalone, [{wall:39}, {wall:51}, {wall:10}], 39.5, {linked:false});
   assert.equal(t.maxSkewMs, 1);
   assert.equal(t.slow.fields, 1);
   assert.equal(t.slow.cpuMs, 30);
   assert.equal(t.slowResumed.fields, 0);
-  assert.throws(() => guestThreads(marks(), intervals, 33, false), /standalone/);
+  assert.throws(() => guestThreads(marks(), intervals, 33, {linked:false}), /standalone/);
 });
 
 test('rejects partial traces, ambiguous pairings, guest clock resets and thread changes', () => {
@@ -104,7 +104,7 @@ test('rejects partial traces, ambiguous pairings, guest clock resets and thread 
   ]) {
     const data = marks();
     change(data);
-    assert.throws(() => guestThreads(data, intervals, 33, true), /guest/i);
+    assert.throws(() => guestThreads(data, intervals, 33, {linked:true}), /guest/i);
   }
 });
 

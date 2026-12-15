@@ -5,12 +5,12 @@ import {parseGuestSymbols} from './guest-cpu.mjs';
 
 // Only installed on a fresh, loopback-only Playwright context. Neither demo
 // server serves the instrumented binaries or accepts request paths as files.
-export function guestAssets(linked, trace, cpu) {
+export function guestAssets(options) {
   const dir = 'emulatorjs-build/guest/';
-  return loadGuestAssets(linked, name => readFileSync(dir + name), trace, cpu);
+  return loadGuestAssets(name => readFileSync(dir + name), options);
 }
 
-export function loadGuestAssets(linked, read, trace = false, cpu) {
+export function loadGuestAssets(read, {linked, trace = false, sampleCpu = false}) {
   const digests = JSON.parse(read('digests.json'));
   const assets = new Map();
   function verified(name) {
@@ -40,7 +40,7 @@ export function loadGuestAssets(linked, read, trace = false, cpu) {
     stage(prefix, 'dolphin-core-upstream.wasm', 'application/wasm');
     assets.set(prefix + 'core.lock.json', {json:{schemaVersion:1, sha256:digests['dolphin-core-upstream.wasm']}});
   }
-  const symbols = cpu && parseGuestSymbols(verified('dolphin_libretro.js.symbols').toString());
+  const symbols = sampleCpu && parseGuestSymbols(verified('dolphin_libretro.js.symbols').toString());
   return {assets, symbols};
 }
 
@@ -140,7 +140,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   const guestSeconds = totals.ticks / 486000000;
   const intervals = fieldIntervals(timeline, samples, fields);
   const slowThresholdMs = 2 * guestSeconds * 1000 / fields;
-  const thread = marks && guestThreads(marks, intervals, slowThresholdMs, linked, periodFields, cpu);
+  const thread = marks && guestThreads(marks, intervals, slowThresholdMs, {linked, periodFields, cpu});
   const maxGprs = control & 4 ? 4 : 32;
   for (const [i, row] of periods.entries()) {
     const start = i * periodFields;

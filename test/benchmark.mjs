@@ -139,7 +139,7 @@ async function trial(target, url, browser) {
   const linked = renderers.has(target);
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   const errors = [];
-  const {assets, symbols} = guest ? guestAssets(linked, traceGuest, sampleCpu) : {};
+  const {assets, symbols} = guest ? guestAssets({linked, trace:traceGuest, sampleCpu}) : {};
   if (control === 'replay-4') installReplayBudget(assets);
   const result = Promise.withResolvers();
   let optionalCacheAbsent = false;

@@ -26,7 +26,7 @@ export async function beginGuestTrace(browser) {
 
 // A resume mark comes from RetroArch, on a different thread. Its wall
 // timestamp divides the field. Its CPU clock has no relation to Dolphin's.
-export function guestThreads(marks, intervals, threshold, linked, periodFields = intervals.length, cpu) {
+export function guestThreads(marks, intervals, threshold, {linked, periodFields = intervals.length, cpu}) {
   if (!Number.isSafeInteger(periodFields) || periodFields <= 0 || intervals.length % periodFields)
     throw Error('Incomplete guest trace period');
   const boundaries = new Map(), resumes = new Map(), entries = new Map();

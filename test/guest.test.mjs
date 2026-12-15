@@ -7,21 +7,21 @@ test('profile assets keep worker isolation and reject a stale binary or archive'
   const names = ['dolphin-core-upstream.js', 'dolphin-core-upstream.wasm', 'dolphin-thread-wasm.data'];
   const hashes = Object.fromEntries(names.map(name => [name, createHash('sha256').update(name).digest('hex')]));
   const read = name => name === 'digests.json' ? JSON.stringify(hashes) : Buffer.from(name);
-  const {assets} = loadGuestAssets(false, read);
+  const {assets} = loadGuestAssets(read, {linked:false});
   const prefix = '/player/cores/dolphin/';
   assert.equal(assets.get(prefix + names[0]).headers['Cross-Origin-Embedder-Policy'], 'require-corp');
   assert.equal(assets.get(prefix + 'core.lock.json').json.sha256, hashes[names[1]]);
-  assert.deepEqual([...loadGuestAssets(true, read).assets.keys()], ['/data/cores/' + names[2]]);
-  const {assets:traced} = loadGuestAssets(false, read, true);
+  assert.deepEqual([...loadGuestAssets(read, {linked:true}).assets.keys()], ['/data/cores/' + names[2]]);
+  const {assets:traced} = loadGuestAssets(read, {linked:false, trace:true});
   assert.deepEqual(traced.get(prefix + names[1]), assets.get(prefix + names[1]));
   assert.equal(traced.get(prefix + names[0]).body.toString(),
     'globalThis.dolphinGuestTrace=true;\n' + names[0]);
   assert.equal(assets.get(prefix + names[0]).body.toString(), names[0]);
-  assert.deepEqual(loadGuestAssets(true, read, true), loadGuestAssets(true, read));
+  assert.deepEqual(loadGuestAssets(read, {linked:true, trace:true}), loadGuestAssets(read, {linked:true}));
   for (const stale of names) {
     for (const trace of [true, false])
-      assert.throws(() => loadGuestAssets(stale === names[2], name => name === stale ? 'stale' : read(name), trace),
-        /build mismatch/);
+      assert.throws(() => loadGuestAssets(name => name === stale ? 'stale' : read(name),
+        {linked:stale === names[2], trace}), /build mismatch/);
   }
 });
 
@@ -32,12 +32,12 @@ test('the linker map is verified locally and never served to the benchmark page'
   const hashes = Object.fromEntries(Object.entries(data).map(([name, body]) =>
     [name, createHash('sha256').update(body).digest('hex')]));
   const read = name => name === 'digests.json' ? JSON.stringify(hashes) : Buffer.from(data[name]);
-  const {assets, symbols} = loadGuestAssets(true, read, true, true);
+  const {assets, symbols} = loadGuestAssets(read, {linked:true, trace:true, sampleCpu:true});
   assert.equal(symbols.get(1), 'CachedInterpreter::Run()');
   assert.deepEqual([...assets.keys()], ['/data/cores/dolphin-thread-wasm.data']);
   data[map] += '\n3:WrongBuild()';
-  assert.throws(() => loadGuestAssets(true, read, true, true), /build mismatch/);
-  assert.deepEqual(loadGuestAssets(true, read, true).assets, assets);
+  assert.throws(() => loadGuestAssets(read, {linked:true, trace:true, sampleCpu:true}), /build mismatch/);
+  assert.deepEqual(loadGuestAssets(read, {linked:true, trace:true}).assets, assets);
 });
 
 function replay() {
