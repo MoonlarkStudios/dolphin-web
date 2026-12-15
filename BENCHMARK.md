@@ -383,6 +383,32 @@ JS
 
 </details>
 
+### Tracing slow guest fields
+
+Rebuild the [guest profiles](#profiling-by-emulated-field) before tracing. Start with an ordinary replay of the same checkpoint to check the effect of tracing. On Linux, choose two logical CPUs on different physical cores and repeat without `taskset` for the unrestricted comparison.
+
+```sh
+unset BENCH_TRACE BENCH_CONTROL BENCH_SEGMENTS BENCH_SECONDS
+export BENCH_PROFILE=guest BENCH_HOLD_A=1
+taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker
+BENCH_TRACE=1 taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker webgpu
+```
+
+The [trace reader](test/guest-trace.mjs) needs Chromium User Timing events with per-thread CPU timestamps. Only the [test binaries](test/guest-trace.h) emit the markers. The linked adapter records when it requests a stop after a field and when RetroArch is about to resume the guest. Both players mark the same 1,441 guest boundaries, including the start of the first measured field. The reader matches marks by index, verifies the thread identities and rejects missing or duplicate marks, data loss and invalid clocks. It discards the events after computing aggregate timings.
+
+Use `guest.thread.all` for the whole recording and `guest.thread.slow` for fields over the existing guest threshold. `slowResumed` contains slow intervals starting at a stop. `slowContinuous` contains the rest. Standalone has no RetroArch stops. A continuous interval can still include other waits.
+
+| Metric | Interpretation |
+| --- | --- |
+| `wallMs` | Elapsed time between guest thread marks. The native guest clock determines which intervals are slow. |
+| `cpuMs` | CPU time on the guest thread alone. This includes emulator and profiling work. |
+| `offCpuMs` | Wall time minus guest CPU time. Blocking and scheduler delays can both contribute. |
+| `beforeResumeMs` | Time from a stopped field boundary to the host's next resume request. Work on the guest thread can overlap this span. |
+| `outsideResumeMinMs` | Lower bound on off-CPU time outside that span. For each field, subtract guest CPU time and time before the resume request from wall time, then keep positive differences. |
+| `guest.thread.maxSkewMs` | Largest absolute difference between native elapsed time and trace elapsed time at a field boundary, relative to the first boundary. |
+
+The trace cannot distinguish a thread waiting to be scheduled from one waiting on a lock. Time before a resume includes the effects of normal pacing. It cannot be treated as time a different scheduling policy would recover.
+
 ## Reading the results
 
 The [canvas sampler](test/measure-canvas.mjs) compares consecutive 96 × 72 images. A change requires at least eight pixels with a summed absolute RGB difference above six. A camera cut, character movement and a menu animation can all count. The sampler reports changes per wall second, the 95th percentile interval between changes, video callbacks per second and missed callbacks. Sampling can itself add load or miss brief changes. The guest speed is elapsed GameCube ticks at 486 MHz divided by elapsed wall time. The test requires a running audio context. It does not grade audio quality or visual accuracy.
