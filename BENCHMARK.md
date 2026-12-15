@@ -218,6 +218,18 @@ Compare `windows[].changedHz` with `windows[].newHz` to see how the rate of samp
 - `audio.driver.limited` counts pulls reduced to fit the available slots. `refills` counts pulls that exceeded the normal one-third correction during recovery. A pull can satisfy both conditions. Older players omit both counters.
 - [Presentation timing](test/presentation.mjs) uses the replay worker's swap timestamps and frame tags. `newHz` counts new tags per wall second. A repeated tag, a dropped swap and an unchanged sampled image represent different events. The browser independently samples canvas changes. Both gap distributions include the time before the first change and after the last. Neither probe measures physical monitor refresh.
 
+### Repeating an active section
+
+For a checkpoint that reaches a menu after 30 seconds, use five shorter samples in the same player. Pick a segment duration that keeps the scene active and inspect the image change rate and longest gap for every segment.
+
+```sh
+BENCH_PROFILE=stability BENCH_SECONDS=24 BENCH_SEGMENTS=5 BENCH_HOLD_A=1 npm run bench:gamecube -- emulatorjs-worker
+```
+
+Each segment starts from the original checkpoint with neutral controls and a fresh five-second warmup. The test verifies the load generation and presentation reset, restarts the same timed input pattern and checks audio and GPU progress separately for each segment. The browser, compiled code and render resources stay warm. The limit is ten segments and 600 measured seconds in total.
+
+Repeated runs report time-weighted speed and image changes, new tags per second, total uncovered audio, rejected stereo frames and the longest sampled image gap. `segments` retains each sample, including slow or low-motion periods. Loading and warming up are excluded. Use a single uninterrupted run to check long-term drift or the [guest profiler](#profiling-by-emulated-field) to compare matching controller polls.
+
 ### Profiling direct WebGPU
 
 After setting the paths above, run the same checkpoint with both players. Reverse their order for the control. Use a new process for each trial and leave the machine idle. Omit the profile variables for the original benchmark.

@@ -6,7 +6,7 @@ import { serve } from '../scripts/serve.mjs';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { measureCanvas } from './measure-canvas.mjs';
 import { observeAudioSchedule } from './audio-schedule.mjs';
-import { summarizeStability } from './stability.mjs';
+import { measureSegments, segmentCount, summarizeStability } from './stability.mjs';
 import { guestAssets, guestControls, compareGuest, measureGuest } from './guest.mjs';
 import { beginBrowserProfile, gpuBudgets, installProfile, observeStandalone, setGpuBudget } from './profile.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
@@ -22,6 +22,7 @@ const targets = process.argv.length > 2 ? process.argv.slice(2) : ['emulatorjs',
 const profile = process.env.BENCH_PROFILE;
 const guest = profile === 'guest';
 const stability = profile === 'stability';
+const segments = segmentCount(process.env.BENCH_SEGMENTS, profile, seconds);
 if (stability && targets.some(t => t !== 'emulatorjs-worker' && t !== 'emulatorjs-webgpu'))
   throw Error('Stability measurements require a direct EmulatorJS target');
 if (guest && (!holdA || process.env.BENCH_SECONDS))
@@ -78,6 +79,9 @@ async function startRetroArch({holdA, stability}) {
   window.scene = {
     gameId, canvas:e.canvas,
     async restore(bytes) {
+      // The sampler returns the stick to neutral but leaves A held. Every
+      // warmup needs the same neutral controls, even in a reused player.
+      if (holdA && stability) m.simulateInput(0, 8, 0);
       // Libretro accepts a bare core state. Prefix the exact StateHeader from
       // libretro/core.cpp. Dolphin still validates the original save payload.
       const data = new Uint8Array(28 + bytes.byteLength);
@@ -121,7 +125,6 @@ async function startRetroArch({holdA, stability}) {
 
 async function trial(target, url, browser) {
   const linked = renderers.has(target);
-  const gpuMode = linked && renderers.get(target) !== 'software';
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   const errors = [];
   const assets = guest && guestAssets(linked);
@@ -191,6 +194,28 @@ async function trial(target, url, browser) {
   // The FIFO reads this atomic setting on every idle loop, including after restore.
   if (gpuBudgets.has(control)) await page.evaluate(setGpuBudget, gpuBudgets.get(control));
   await page.locator('#state').setInputFiles(state);
+  const metrics = await measureSegments(segments, async () => {
+    const sample = await measureSegment(target, page, browser, cdp, result);
+    if (errors.length) throw Error(errors[0]);
+    return sample;
+  });
+  const failure = await page.evaluate(async () => {
+    await window.scene.close();
+    return window.sceneError;
+  });
+  if (failure || errors.length) throw Error(failure || errors[0]);
+  return {
+    target, browser:browser.version(), bootMs, holdA, ...(control && {control}),
+    ...(!linked && {optionalCacheAbsent}),
+    ...(linked && {discShared:write.shared, discWriteMs:Math.round(write.ms*100)/100,
+      startupBackingMiB:Math.round(backingStorageSize/1048576)}),
+    ...metrics
+  };
+}
+
+async function measureSegment(target, page, browser, cdp, result) {
+  const linked = renderers.has(target);
+  const gpuMode = linked && renderers.get(target) !== 'software';
   await page.evaluate(async () => {
     const bytes = await document.querySelector('#state').files[0].arrayBuffer();
     if (new TextDecoder().decode(new Uint8Array(bytes, 0, 6)) !== window.scene.gameId)
@@ -218,6 +243,7 @@ async function trial(target, url, browser) {
     const direct = target === 'emulatorjs-webgpu' || target === 'emulatorjs-worker';
     if (before.direct !== direct || after.direct !== direct) throw Error('Wrong presentation path');
     const gpu = {direct};
+    if (segments > 1) gpu.epoch = before.epoch;
     if (stability) {
       for (const key of ['dropped', 'byTimer', 'byLate', 'byNoBeginFrame']) {
         gpu[key] = after[key] - before[key];
@@ -232,18 +258,7 @@ async function trial(target, url, browser) {
       throw Error('Incomplete WebGPU replay ' + JSON.stringify(gpu));
     metrics.gpu = gpu;
   }
-  const failure = await page.evaluate(async () => {
-    await window.scene.close();
-    return window.sceneError;
-  });
-  if (failure || errors.length) throw Error(failure || errors[0]);
-  return {
-    target, browser:browser.version(), bootMs, holdA, ...(control && {control}),
-    ...(!linked && {optionalCacheAbsent}),
-    ...(linked && {discShared:write.shared, discWriteMs:Math.round(write.ms*100)/100,
-      startupBackingMiB:Math.round(backingStorageSize/1048576)}),
-    ...metrics
-  };
+  return metrics;
 }
 
 async function run(target) {
@@ -253,7 +268,7 @@ async function run(target) {
     browser = await chromium.launch(chromiumOptions());
     await requireHardware(browser, !['emulatorjs', 'software'].includes(target));
     const deadline = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Error(target + ' benchmark timed out')), (guest ? 150 : seconds + 88) * 1000);
+      timer = setTimeout(() => reject(Error(target + ' benchmark timed out')), (guest ? 150 : (seconds + 20) * segments + 68) * 1000);
     });
     return await Promise.race([trial(target, server.url, browser), deadline]);
   } finally {
