@@ -5,7 +5,7 @@ import { revision } from './runtime.mjs';
 const checkout = resolve(process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin');
 const git = (...args) => execFileSync('git', ['-C', checkout, ...args], { maxBuffer:32 << 20 });
 if (git('rev-parse', 'HEAD').toString().trim() !== revision) {
-  throw new Error('Unexpected wasm-dolphin revision. See scripts/runtime.mjs.');
+  throw new Error('Unexpected wasm-dolphin revision. See scripts/runtime.json.');
 }
 
 export const read = file => git('show', revision + ':' + file);

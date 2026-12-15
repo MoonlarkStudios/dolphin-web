@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { revision } from './runtime.mjs';
+import { revision, dolphinRevision } from './runtime.mjs';
 
 export const source = resolve(process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin');
 const file = resolve(source, 'build/repro', process.platform + '-' + process.arch,
@@ -19,7 +19,7 @@ function commit(path) {
   return execFileSync('git', ['-C', path, 'rev-parse', 'HEAD'], {encoding:'utf8'}).trim();
 }
 if (commit(source) !== revision || config.sourceDir !== resolve(source, 'vendor/dolphin') ||
-    commit(config.sourceDir) !== 'e22551eae1c84a7e4d0b6a5c519ef4ed4ef69df1') {
+    commit(config.sourceDir) !== dolphinRevision) {
   throw Error('Source does not match the pinned browser build.');
 }
 if (execFileSync('git', ['-C', source, 'status', '--porcelain', '--untracked-files=no']).length)

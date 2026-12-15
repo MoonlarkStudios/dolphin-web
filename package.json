@@ -12,6 +12,7 @@
     "build": "npm run compile && node scripts/stage.mjs",
     "test": "npm run compile && node --test test/*.test.mjs",
     "build:libretro": "node scripts/build-libretro.mjs",
+    "build:desktop": "python3 -B test/desktop/build.py",
     "build:guest-profile": "python3 -B scripts/build-emulatorjs.py --guest-profile && node scripts/package-emulatorjs.mjs --guest-profile",
     "build:guest-dispatch": "python3 -B scripts/build-emulatorjs.py --guest-profile --dispatch && node scripts/package-emulatorjs.mjs --guest-profile --dispatch",
     "demo:libretro": "node scripts/serve-libretro.mjs",
@@ -27,6 +28,7 @@
     "test:emulatorjs": "npm run test:emulatorjs-build && node test/emulatorjs-browser.mjs",
     "test:compatibility": "npm run inspect:retroarch && node test/compatibility.mjs",
     "bench:gamecube": "npm run inspect:emulatorjs && npm run inspect:retroarch && node test/benchmark.mjs",
+    "bench:desktop": "node test/desktop/run.mjs",
     "inspect:emulatorjs": "node scripts/emulatorjs.mjs",
     "demo": "node scripts/serve.mjs",
     "test:browser": "node test/browser.mjs"

@@ -1,0 +1,121 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync, spawnSync} from 'node:child_process';
+import {cpSync, mkdirSync, unlinkSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {fixture} from './build-fixture.mjs';
+import {desktopMetrics, comparePlayers} from './desktop/metrics.mjs';
+
+test('desktop build verification binds the executable, probe and exact system data', t => {
+  const cwd = fixture(t);
+  const scripts = join(cwd, 'test/desktop');
+  cpSync('test/desktop', scripts, {recursive:true});
+  cpSync('scripts/runtime.json', join(cwd, 'scripts/runtime.json'));
+  const replay = join(cwd, 'test/guest-replay.h');
+  cpSync('test/guest-replay.h', replay);
+  const out = join(cwd, 'emulatorjs-build/desktop');
+  const runtime = join(out, 'runtime');
+  mkdirSync(join(runtime, 'Sys'), {recursive:true});
+  const exe = join(runtime, 'dolphin-emu-nogui');
+  writeFileSync(exe, 'native');
+  const check = () => spawnSync('python3', ['-B', 'test/desktop/build.py', '--verify'], {cwd});
+  assert.match(check().stderr.toString(), /Missing or stale/);
+  execFileSync('python3', ['-B', '-c', [
+    'import sys, json',
+    'sys.path.insert(0, "test/desktop")',
+    'from build import OUT, fingerprint',
+    '(OUT / "digests.json").write_text(json.dumps(fingerprint(OUT / "runtime")))'
+  ].join('\n')], {cwd});
+  assert.equal(check().status, 0);
+  writeFileSync(exe, 'changed');
+  assert.match(check().stderr.toString(), /Missing or stale/);
+  writeFileSync(exe, 'native');
+  const stale = join(runtime, 'Sys', 'extra.ini');
+  writeFileSync(stale, 'stale');
+  assert.match(check().stderr.toString(), /Missing or stale/);
+  unlinkSync(stale);
+  assert.equal(check().status, 0);
+  writeFileSync(replay, 'different probe');
+  assert.match(check().stderr.toString(), /Missing or stale/);
+  cpSync('test/guest-replay.h', replay);
+  assert.equal(check().status, 0);
+  writeFileSync(join(cwd, 'scripts/runtime.json'), JSON.stringify({dolphinRevision:'new'}));
+  assert.match(check().stderr.toString(), /Missing or stale/);
+});
+
+function capture(unlimited = true) {
+  const timeline = Array.from({length:1441}, (_, i) => 100 + i * 2);
+  return {
+    fields:1440, warmup:300, cpu:'JIT64', renderer:'Vulkan', frequency:486000000,
+    speed:unlimited ? 0 : 1, syncOnIdle:unlimited, fused:1, dualCore:true, adapter:'Hardware GPU',
+    polls:3480, hash:42, timeline,
+    samples:Array.from({length:7}, (_, i) => ({
+      wall:timeline[240 * i], ticks:1000000 + 1945944000 * i, cpu:50 + 300 * i,
+      presents:301 + 240 * i, newPresents:300 + 240 * i
+    }))
+  };
+}
+
+const line = data => '[desktop-profile]' + JSON.stringify(data) + '\n';
+
+test('native replay measures guest time independently of desktop CPU and presentation', () => {
+  const row = desktopMetrics('boot\n' + line(capture()), true);
+  assert.equal(row.guest.guestSeconds, 24.024);
+  assert.equal(row.guest.wallMs, 2880);
+  assert.equal(row.guest.cpuMs, 1800);
+  assert.equal(row.guest.fieldP99Ms, 2);
+  assert.equal(row.guest.slowFields, 0);
+  assert.equal(row.guest.newPresents, 1440);
+  assert.ok(Math.abs(row.speedPercent - 834.16667) < .0001);
+});
+
+test('reject missing or repeated loads, invalid settings, counter resets and stalled graphics', () => {
+  assert.throws(() => desktopMetrics('boot failed', true), /single successful/);
+  assert.throws(() => desktopMetrics(line(capture()).repeat(2), true), /single successful/);
+  for (const change of [
+    {cpu:'Cached Interpreter'}, {renderer:'Null'}, {adapter:'llvmpipe'}, {speed:1},
+    {syncOnIdle:false}, {frequency:1}, {dualCore:false}, {fused:2}
+  ]) assert.throws(() => desktopMetrics(line({...capture(), ...change}), true), /configuration/);
+  for (const edit of [
+    d => d.timeline.pop(), d => { d.timeline[200] = d.timeline[199]; },
+    d => d.samples.pop(), d => { d.samples[1].wall++; }, d => { d.samples[3].ticks = 0; },
+    d => { d.samples[3].cpu = 1; }, d => { d.samples[4].newPresents = d.samples[3].newPresents; },
+    d => { d.samples[4].presents--; }
+  ]) {
+    const data = capture();
+    edit(data);
+    assert.throws(() => desktopMetrics(line(data), true), /desktop/);
+  }
+});
+
+test('paired replays require matching inputs, clock spans, arithmetic, speed and fresh pictures', () => {
+  const native = desktopMetrics(line(capture()), true);
+  const browser = {...structuredClone(native), target:'webgpu'};
+  comparePlayers([browser, native], true);
+  const boundary = structuredClone(browser);
+  boundary.guest.periods[1].newPresents = 239;
+  boundary.guest.periods[2].newPresents = 241;
+  comparePlayers([native, boundary], true);
+  assert.throws(() => comparePlayers([browser, browser], true), /target/);
+  for (const edit of [
+    g => g.polls++, g => g.hash++, g => { g.fused = 0; }, g => { g.speed = 1; },
+    g => { g.periods[0].ticks += 81001; }, g => { g.periods[3].newPresents = 238; }
+  ]) {
+    const other = structuredClone(browser);
+    edit(other.guest);
+    assert.throws(() => comparePlayers([native, other], true));
+  }
+  const paced = desktopMetrics(line(capture(false)), false);
+  const standalone = {...paced, target:'webgpu'};
+  const linked = {...paced, target:'emulatorjs-worker', guest:{...paced.guest, speed:0}};
+  comparePlayers([paced, standalone, linked], false);
+  assert.throws(() => comparePlayers([paced, standalone], false), /target/);
+  assert.throws(() => comparePlayers([native, browser, linked], true), /target/);
+  const partial = structuredClone(linked);
+  partial.guest.periods[5].newPresents = 120;
+  assert.throws(() => comparePlayers([paced, standalone, partial], false), /fresh pictures/);
+  partial.guest.periods[5].newPresents = 215;
+  assert.throws(() => comparePlayers([paced, standalone, partial], false), /fresh pictures/);
+  partial.guest.periods[5].newPresents = 216;
+  comparePlayers([paced, standalone, partial], false);
+});

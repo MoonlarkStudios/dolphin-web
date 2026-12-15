@@ -1,0 +1,75 @@
+import {compareGuest} from '../guest.mjs';
+
+const fields = 1440, period = 240, frequency = 486000000;
+
+// Accept only one completed capture. Boot, failed restore and teardown output
+// must never be mistaken for a short (and therefore "fast") sample.
+export function desktopMetrics(stdout, unlimited) {
+  const prefix = '[desktop-profile]';
+  const rows = stdout.split('\n').filter(line => line.startsWith(prefix));
+  if (rows.length !== 1) throw Error('Expected a single successful desktop checkpoint replay');
+  const data = JSON.parse(rows[0].slice(prefix.length));
+  const {samples, timeline, polls, hash, warmup, fused, speed, syncOnIdle, adapter} = data;
+  if (data.cpu !== 'JIT64' || data.renderer !== 'Vulkan' || data.dualCore !== true ||
+      data.frequency !== frequency || ![0, 1].includes(fused) || speed !== (unlimited ? 0 : 1) ||
+      syncOnIdle !== unlimited || typeof adapter !== 'string' || !adapter.trim() ||
+      /llvmpipe|lavapipe|swiftshader|software/i.test(adapter))
+    throw Error('Unexpected desktop CPU, Vulkan adapter or pacing configuration');
+  if (data.fields !== fields || warmup !== 300 || !Array.isArray(samples) || samples.length !== 7 ||
+      !Number.isSafeInteger(polls) || polls <= 0 || hash !== (hash >>> 0) ||
+      !Array.isArray(timeline) || timeline.length !== fields + 1 ||
+      !timeline.every((t, i) => Number.isFinite(t) && t >= 0 && (!i || t > timeline[i - 1])))
+    throw Error('Incomplete desktop replay');
+  for (const [i, sample] of samples.entries()) {
+    if (sample.wall !== timeline[i * period] || !Number.isFinite(sample.cpu) || sample.cpu < 0 ||
+        ![sample.ticks, sample.presents, sample.newPresents].every(n => Number.isSafeInteger(n) && n >= 0))
+      throw Error('Invalid desktop sample');
+  }
+  const periods = samples.slice(1).map((s, i) => {
+    const first = samples[i];
+    const ticks = s.ticks - first.ticks;
+    const cpuMs = s.cpu - first.cpu;
+    const newPresents = s.newPresents - first.newPresents;
+    if (ticks <= 0 || cpuMs <= 0 || newPresents <= 0 || newPresents > s.presents - first.presents)
+      throw Error('Missing desktop CPU or video progress');
+    return {ticks, cpuMs, newPresents};
+  });
+  const total = key => periods.reduce((n, p) => n + p[key], 0);
+  const wallMs = timeline.at(-1) - timeline[0];
+  const guestSeconds = total('ticks') / frequency;
+  const gaps = timeline.slice(1).map((t, i) => t - timeline[i]).sort((a, b) => a - b);
+  return {
+    target:'desktop', speedPercent:100 * guestSeconds / (wallMs / 1000),
+    guest:{fields, warmup, polls, hash, fused, speed, syncOnIdle, periods, wallMs, guestSeconds,
+      cpuMs:total('cpuMs'), newPresents:total('newPresents'),
+      fieldP99Ms:gaps[Math.ceil(.99 * fields) - 1],
+      slowFields:gaps.filter(ms => ms > 2000 * guestSeconds / fields).length}
+  };
+}
+
+export function players(unlimited) {
+  // RetroArch budgets VI fields even when Dolphin reports a zero speed cap.
+  return unlimited ? ['desktop', 'webgpu'] : ['desktop', 'webgpu', 'emulatorjs-worker'];
+}
+
+// These checkpoints produce one XFB per VI. Allow a GPU completion to
+// straddle a sample boundary. Throughput needs matched work. During paced
+// playback missed pictures are a result in their own right, so report them
+// but reject a sustained shortfall of more than 10% in any four-second span.
+export function comparePlayers(results, unlimited) {
+  const targets = players(unlimited);
+  const reference = results.find(row => row.target === 'desktop');
+  if (results.length !== targets.length || !targets.every(t => results.some(row => row.target === t)))
+    throw Error('Missing or duplicate benchmark target');
+  for (const {target, guest} of results) {
+    const tolerance = unlimited || target === 'desktop' ? 1 : period / 10;
+    if (guest.periods?.length !== fields / period ||
+        !guest.periods.every((p, i) => Number.isSafeInteger(p.newPresents) &&
+            Math.abs(p.newPresents - period) <= tolerance &&
+            Math.abs(p.newPresents - reference.guest.periods[i].newPresents) <= tolerance))
+      throw Error('Mismatched fresh pictures for the 60 Hz replay in ' + target);
+    if (guest.syncOnIdle !== unlimited || guest.speed !== (unlimited || target === 'emulatorjs-worker' ? 0 : 1))
+      throw Error('Mismatched playback settings');
+    compareGuest(reference.guest, guest);
+  }
+}
