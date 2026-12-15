@@ -13,15 +13,13 @@ parser.add_argument('--guest-profile', action='store_true', help='Build isolated
 parser.add_argument('--dispatch', action='store_true', help='Include the guest dispatch experiments')
 parser.add_argument('--fast', action='store_true', help='Include the standalone block exit experiment')
 parser.add_argument('--codegen', action='store_true', help='Include the byte swap and FP helper experiments')
+parser.add_argument('--guard', action='store_true', help='Include the guarded single-precision experiment')
 parser.add_argument('--fetch', action='store_true', help='Fetch missing pinned EmulatorJS sources and exit')
 parser.add_argument('--check', action='store_true', help='Verify the pinned checkouts and integration patches')
 options = parser.parse_args()
-if options.dispatch and not options.guest_profile:
-    parser.error('--dispatch requires --guest-profile')
-if options.fast and not options.guest_profile:
-    parser.error('--fast requires --guest-profile')
-if options.codegen and not options.guest_profile:
-    parser.error('--codegen requires --guest-profile')
+for group in ['dispatch', 'fast', 'codegen', 'guard']:
+    if getattr(options, group) and not options.guest_profile:
+        parser.error(f'--{group} requires --guest-profile')
 
 root = Path(__file__).resolve().parents[1]
 ra = root / 'vendor/ejs-retroarch'
@@ -125,6 +123,8 @@ if options.guest_profile:
         targets.append('dolphin_guest_fast')
     if options.codegen:
         targets.extend(['dolphin_guest_swap', 'dolphin_guest_fp'])
+    if options.guard:
+        targets.append('dolphin_guest_guard')
     if options.dispatch:
         targets.extend(['dolphin_guest_direct', 'dolphin_guest_transitions'])
     for target in targets:

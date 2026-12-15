@@ -89,12 +89,42 @@ npm run --silent bench:desktop -- unlimited reverse trace swap fp
 npm run --silent bench:desktop -- paced forward trace swap fp
 ```
 
+The separate `guard` build changes the conditions for emitting exact
+single-precision arithmetic. It uses the baseline interpreter and byte
+swap. The guest still falls back for exceptional operands, unavailable FP
+hardware and pending faults on the new path. To repeat this comparison, use
+the same two saves for the following commands, alternating the order.
+
+```sh
+npm run build:guest-guard
+npm run check:upgrade
+npm run --silent bench:desktop -- unlimited forward trace guard
+npm run --silent bench:desktop -- unlimited reverse trace guard
+npm run --silent bench:desktop -- paced reverse trace guard
+```
+
+Each build command writes a fresh manifest. To package multiple experiments
+together, pass the same flags to the builder and packager in sequence.
+
+```sh
+python3 -B scripts/build-emulatorjs.py --guest-profile --codegen --guard
+node scripts/package-emulatorjs.mjs --guest-profile --codegen --guard
+```
+
 The upgrade check runs the [differential tests](../guest-oracle.mjs) on
 the baseline and every packaged standalone experiment. To repeat just
 those tests, run `node test/guest-oracle.mjs swap fp`. These synthetic
 programs need no disc. Each must compile in full and agree with Dolphin's
 interpreter on the resulting state and memory. The swap build must also
 produce a smaller WASM module for the mixed load/store program.
+
+The same tests count actual calls to the generated block's `env.fp` import
+on selected inputs. This catches an inactive optimization even if the
+result is correct. When `guard` is packaged, the suite also runs a seeded
+sweep of the three operations with both MSR exception modes, individual
+trap enables and pending faults. It runs with fusion off and repeats with
+fusion on when the Node runtime supports it. These checks finish before
+timed browser trials.
 
 To repeat the broader Phase 4C sweep, run the pinned differential driver
 with `fused=0`. Repeat with `fused=1` only when the targeted test reports
@@ -104,7 +134,7 @@ to the interpreter.
 
 ```sh
 fused=0
-for folder in emulatorjs-build/guest emulatorjs-build/guest/swap emulatorjs-build/guest/fp
+for folder in emulatorjs-build/guest emulatorjs-build/guest/swap emulatorjs-build/guest/fp emulatorjs-build/guest/guard
 do
   node "$DOLPHIN_SOURCE/tests/jit-oracle-fuzz.mjs" --core "$folder" \
     --seed 2060 --per-instruction 12 --programs 300 --fma 512 \

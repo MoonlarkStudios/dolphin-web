@@ -144,14 +144,15 @@ test('fast comparisons require distinct interpreters, matching CPU sampling and 
 });
 
 test('codegen comparisons validate every variant and reject swapped or duplicate binaries', () => {
-  const variants = ['swap', 'fp'];
-  assert.deepEqual(players(false, variants), ['desktop', 'webgpu', 'webgpu-swap', 'webgpu-fp', 'emulatorjs-worker']);
+  const variants = ['swap', 'fp', 'guard'];
+  assert.deepEqual(players(false, variants),
+    ['desktop', 'webgpu', 'webgpu-swap', 'webgpu-fp', 'webgpu-guard', 'emulatorjs-worker']);
   for (const invalid of [['fp','fp'], ['other'], ['direct-block']])
     assert.throws(() => players(true, invalid), /distinct/);
   const desktop = desktopMetrics(line(capture()), true);
   const browser = (target, dispatch) => ({target, guest:{...desktop.guest, dispatch}});
   const swap = browser('webgpu-swap', 4);
-  const results = [browser('webgpu-fp', 5), swap, browser('webgpu', 0), desktop];
+  const results = [browser('webgpu-guard', 6), browser('webgpu-fp', 5), swap, browser('webgpu', 0), desktop];
   comparePlayers(results, true, {variants});
   swap.guest.dispatch = 5;
   assert.throws(() => comparePlayers(results, true, {variants}), /binary/);

@@ -103,6 +103,11 @@ test('standalone build groups reject missing siblings and repeated WASM binaries
   }
   manifest['fp/' + wasm] = 'fp';
   assert.deepEqual(enabled(), ['fast', 'swap', 'fp']);
+  add('guard');
+  assert.deepEqual(enabled(), ['fast', 'swap', 'fp', 'guard']);
+  delete manifest['guard/' + wasm];
+  assert.throws(enabled, /build:guest-guard/);
+  add('guard');
   for (const file of standaloneFiles) {
     delete manifest['swap/' + file];
     assert.throws(enabled, /build:guest-codegen/);
