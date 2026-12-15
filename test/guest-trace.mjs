@@ -1,0 +1,81 @@
+// User Timing instant events carry Chromium's monotonic wall and thread
+// clocks in microseconds. Keep only these test marks in the fresh browser.
+export async function beginGuestTrace(browser) {
+  const session = await browser.newBrowserCDPSession();
+  const marks = [];
+  session.on('Tracing.dataCollected', ({value}) => {
+    for (const {name, cat, ph, pid, tid, ts, tts} of value) {
+      if (cat === 'blink.user_timing' && ph === 'I' && name.startsWith('dolphin.'))
+        marks.push({name, pid, tid, ts, tts});
+    }
+  });
+  await session.send('Tracing.start', {categories:'-*,blink.user_timing', transferMode:'ReportEvents'});
+  return async () => {
+    try {
+      const complete = new Promise(resolve => session.once('Tracing.tracingComplete', resolve));
+      await session.send('Tracing.end');
+      if ((await complete).dataLossOccurred) throw Error('Guest trace lost events');
+      return marks;
+    } finally {
+      await session.detach();
+    }
+  };
+}
+
+// A resume mark comes from RetroArch, on a different thread. Its wall
+// timestamp divides the field. Its CPU clock has no relation to Dolphin's.
+export function guestThreads(marks, intervals, threshold, linked) {
+  const boundaries = new Map(), resumes = new Map();
+  for (const mark of marks) {
+    const parts = /^dolphin\.(field|break|resume)\.(\d+)$/.exec(mark.name);
+    if (!parts || ![mark.pid, mark.tid, mark.ts].every(Number.isSafeInteger))
+      throw Error('Invalid guest trace mark');
+    const [, kind, number] = parts;
+    const index = Number(number);
+    const target = kind === 'resume' ? resumes : boundaries;
+    if (target.has(index) || index > intervals.length || (target === resumes && index === intervals.length))
+      throw Error('Duplicate or out-of-range guest trace mark');
+    if (!linked && kind !== 'field') throw Error('Unexpected standalone adapter mark');
+    target.set(index, {...mark, kind});
+  }
+  if (boundaries.size !== intervals.length + 1) throw Error('Missing guest trace boundary');
+  const first = boundaries.get(0);
+  const rows = [];
+  let hostTid, nativeMs = 0, maxSkewMs = 0;
+  for (const [index, interval] of intervals.entries()) {
+    const a = boundaries.get(index), b = boundaries.get(index + 1);
+    if (b.pid !== first.pid || b.tid !== first.tid || !Number.isSafeInteger(a.tts) ||
+        !Number.isSafeInteger(b.tts) || a.tts > b.tts || a.ts >= b.ts)
+      throw Error('Invalid guest thread clock or identity');
+    const resume = resumes.get(index);
+    if ((a.kind === 'break') !== !!resume) throw Error('Guest break and resume mismatch');
+    if (resume) {
+      hostTid ??= resume.tid;
+      if (resume.pid !== first.pid || resume.tid === first.tid || resume.tid !== hostTid ||
+          resume.ts < a.ts || resume.ts > b.ts)
+        throw Error('Invalid guest resume thread or timestamp');
+    }
+    nativeMs += interval.wall;
+    maxSkewMs = Math.max(maxSkewMs, Math.abs((b.ts - first.ts) / 1000 - nativeMs));
+    rows.push({
+      wall:(b.ts - a.ts) / 1000, cpu:(b.tts - a.tts) / 1000,
+      before:resume ? (resume.ts - a.ts) / 1000 : 0, resumed:!!resume,
+      slow:interval.wall > threshold
+    });
+  }
+  if (first.tts === boundaries.get(intervals.length).tts) throw Error('Guest CPU clock did not advance');
+  const slow = rows.filter(r => r.slow);
+  return {maxSkewMs, all:summary(rows), slow:summary(slow),
+    slowResumed:summary(slow.filter(r => r.resumed)),
+    slowContinuous:summary(slow.filter(r => !r.resumed))};
+}
+
+function summary(rows) {
+  const sum = fn => rows.reduce((total, row) => total + fn(row), 0);
+  const wallMs = sum(r => r.wall), cpuMs = sum(r => r.cpu);
+  // Some CPU work can overlap the span before SetStepping(false). Even
+  // assigning all guest CPU to the remaining span leaves this much off CPU.
+  return {fields:rows.length, resumed:sum(r => Number(r.resumed)), wallMs, cpuMs,
+    offCpuMs:wallMs - cpuMs, beforeResumeMs:sum(r => r.before),
+    outsideResumeMinMs:sum(r => Math.max(0, r.wall - r.cpu - r.before))};
+}

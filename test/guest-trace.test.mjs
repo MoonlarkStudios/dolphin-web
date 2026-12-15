@@ -1,0 +1,79 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
+import {beginGuestTrace, guestThreads} from './guest-trace.mjs';
+
+const intervals = [{wall:40}, {wall:50}, {wall:10}];
+function marks() {
+  const mark = (name, ts, tts, tid = 2) => ({name:'dolphin.' + name, pid:1, tid, ts, tts});
+  // Trace batches can arrive out of timestamp order. Only the guest's
+  // thread clock is comparable across these intervals.
+  return [
+    mark('break.0', 1000, 500),
+    mark('field.1', 41000, 10500),
+    mark('field.2', 91000, 40500),
+    mark('break.3', 101000, 50500),
+    mark('resume.0', 26000, 999999, 3)
+  ];
+}
+
+test('guest thread timing separates continuous execution from intervals spanning a resume', () => {
+  const timing = guestThreads(marks(), intervals, 33, true);
+  assert.equal(timing.maxSkewMs, 0);
+  assert.equal(timing.all.cpuMs, 50);
+  assert.deepEqual(timing.slow, {fields:2, resumed:1, wallMs:90, cpuMs:40,
+    offCpuMs:50, beforeResumeMs:25, outsideResumeMinMs:25});
+  assert.equal(timing.slowResumed.outsideResumeMinMs, 5);
+  assert.equal(timing.slowContinuous.offCpuMs, 20);
+});
+
+test('a resume span overlapping guest work cannot subtract another field’s off-CPU time', () => {
+  const data = marks();
+  data.at(-1).ts = 40000;
+  const timing = guestThreads(data, intervals, 33, true);
+  assert.equal(timing.slowResumed.outsideResumeMinMs, 0);
+  assert.equal(timing.slow.outsideResumeMinMs, 20);
+});
+
+test('standalone accepts continuous fields only and preserves native slow-field classification', () => {
+  const standalone = marks().slice(0, 4).map(m => ({...m, name:m.name.replace('break', 'field')}));
+  const t = guestThreads(standalone, [{wall:39}, {wall:51}, {wall:10}], 39.5, false);
+  assert.equal(t.maxSkewMs, 1);
+  assert.equal(t.slow.fields, 1);
+  assert.equal(t.slow.cpuMs, 30);
+  assert.equal(t.slowResumed.fields, 0);
+  assert.throws(() => guestThreads(marks(), intervals, 33, false), /standalone/);
+});
+
+test('rejects partial traces, ambiguous pairings, guest clock resets and thread changes', () => {
+  for (const change of [
+    d => d.splice(1, 1), d => d.push(d[0]), d => d.pop(), d => {d[0].name = 'dolphin.field.0';},
+    d => {d[0].name = 'dolphin.field.4';}, d => {d[1].pid++;}, d => {d[1].tid++;},
+    d => {delete d[2].tts;}, d => {d[1].tts = 20;}, d => {d[2].ts = 0;},
+    d => {d[4].tid = 2;}, d => {d[4].ts = 42000;}, d => {d[4].ts = 900;},
+    d => d.forEach(m => {m.tts = 0;})
+  ]) {
+    const data = marks();
+    change(data);
+    assert.throws(() => guestThreads(data, intervals, 33, true), /guest/i);
+  }
+});
+
+test('only retains timing marks, drains final batches, detaches and rejects data loss', async () => {
+  for (const dataLossOccurred of [false, true]) {
+    const session = new EventEmitter();
+    let detached = false;
+    session.detach = async () => { detached = true; };
+    session.send = async name => {
+      if (name === 'Tracing.end') {
+        const mark = {...marks()[0], args:{ignored:1}, cat:'blink.user_timing', ph:'I'};
+        session.emit('Tracing.dataCollected', {value:[mark, {...mark, name:'noise'}, {...mark, ph:'M'}]});
+        session.emit('Tracing.tracingComplete', {dataLossOccurred});
+      }
+    };
+    const finish = await beginGuestTrace({newBrowserCDPSession:async () => session});
+    if (dataLossOccurred) await assert.rejects(finish(), /lost events/);
+    else assert.deepEqual(await finish(), [marks()[0]]);
+    assert.ok(detached);
+  }
+});
