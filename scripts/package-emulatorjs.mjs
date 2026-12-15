@@ -5,26 +5,35 @@ import { inspectRetroArch } from './emulatorjs.mjs';
 import { createHash } from 'node:crypto';
 
 const guest = process.argv.includes('--guest-profile');
-const out = resolve('emulatorjs-build', guest ? 'guest' : '.');
-const files = ['dolphin_libretro.js', 'dolphin_libretro.wasm', 'core.json', 'build.json', 'license.txt'];
-copyFileSync('emulatorjs/core.json', resolve(out,'core.json'));
-copyFileSync('vendor/ejs-build/build.json', resolve(out,'build.json'));
-copyFileSync(resolve(process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin', 'LICENSE'), resolve(out,'license.txt'));
-const core = JSON.parse(readFileSync('emulatorjs/core.json'));
-const temp = mkdtempSync(resolve(out,'archive-'));
+const dispatch = process.argv.includes('--dispatch');
+if (dispatch && !guest) throw Error('--dispatch requires --guest-profile');
+const root = resolve('emulatorjs-build', guest ? 'guest' : '.');
 const archive = 'dolphin-thread-wasm.data';
-try {
-  const staged = resolve(temp, archive);
-  execFileSync('7z', ['a','-t7z','-mx=1',staged, ...files], {cwd:out,stdio:'inherit'});
-  await inspectRetroArch(staged, out);
-  renameSync(staged,resolve(out,archive));
-} finally {
-  rmSync(temp, {recursive:true, force:true});
+
+async function packageCore(out) {
+  const files = ['dolphin_libretro.js', 'dolphin_libretro.wasm', 'core.json', 'build.json', 'license.txt'];
+  copyFileSync('emulatorjs/core.json', resolve(out,'core.json'));
+  copyFileSync('vendor/ejs-build/build.json', resolve(out,'build.json'));
+  copyFileSync(resolve(process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin', 'LICENSE'), resolve(out,'license.txt'));
+  const core = JSON.parse(readFileSync('emulatorjs/core.json'));
+  const temp = mkdtempSync(resolve(out,'archive-'));
+  try {
+    const staged = resolve(temp, archive);
+    execFileSync('7z', ['a','-t7z','-mx=1',staged, ...files], {cwd:out,stdio:'inherit'});
+    await inspectRetroArch(staged, out);
+    renameSync(staged,resolve(out,archive));
+  } finally {
+    rmSync(temp, {recursive:true, force:true});
+  }
+  writeFileSync(resolve(out,'report.json'),JSON.stringify({...core,buildStart:Date.now()}));
 }
-writeFileSync(resolve(out,'report.json'),JSON.stringify({...core,buildStart:Date.now()}));
+
+const folders = dispatch ? ['', 'direct/', 'transitions/'] : [''];
+for (const folder of folders) await packageCore(resolve(root, folder));
 if (guest) {
   // The guest runner reads the linker's map locally. Never ship it to the browser.
-  const artifacts = [archive, 'dolphin_libretro.js.symbols', 'dolphin-core-upstream.js', 'dolphin-core-upstream.wasm'];
-  writeFileSync(resolve(out, 'digests.json'), JSON.stringify(Object.fromEntries(artifacts.map(name =>
-    [name, createHash('sha256').update(readFileSync(resolve(out, name))).digest('hex')]))));
+  const artifacts = ['dolphin-core-upstream.js', 'dolphin-core-upstream.wasm'];
+  for (const folder of folders) artifacts.push(folder + archive, folder + 'dolphin_libretro.js.symbols');
+  writeFileSync(resolve(root, 'digests.json'), JSON.stringify(Object.fromEntries(artifacts.map(name =>
+    [name, createHash('sha256').update(readFileSync(resolve(root, name))).digest('hex')]))));
 }

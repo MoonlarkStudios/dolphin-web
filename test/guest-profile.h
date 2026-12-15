@@ -7,6 +7,9 @@
 #include "guest-trace.h"
 #include "guest-emission.h"
 #include "guest-controls.h"
+#ifdef DOLPHIN_GUEST_TRANSITIONS
+#include "guest-dispatch.h"
+#endif
 
 extern "C" {
 u32 GetPpcWasmBlockRunCount();
@@ -27,6 +30,9 @@ struct Sample {
   u32 blocks, compiles;
   double compile, discWait;
   guest_emission::Counts emitted;
+#ifdef DOLPHIN_GUEST_TRANSITIONS
+  guest_dispatch::Counts transitions;
+#endif
 };
 struct Replay {
   bool active = false;
@@ -89,7 +95,11 @@ static Sample snapshot(double now) {
   return {now, double(Core::System::GetInstance().GetCoreTiming().GetTicks()),
           h.cpu_sleep_us, h.flush_gpu_wait_us, h.flush_gpu_waits,
           GetPpcWasmBlockRunCount(), jit[0], jit[1] + jit[2] * 4294967296.,
-          dvd[7] + dvd[8] * 4294967296., guest_emission::counts};
+          dvd[7] + dvd[8] * 4294967296., guest_emission::counts
+#ifdef DOLPHIN_GUEST_TRANSITIONS
+          , guest_dispatch::counts
+#endif
+  };
 }
 
 static void end_field() {
@@ -120,14 +130,28 @@ static void end_field() {
     EM_ASM({
       globalThis.dolphinSamples.at(-1).emitted = ({modules:$0, ops:$1, bytes:$2, body:$3, gprs:$4});
     }, double(e.modules), double(e.ops), double(e.bytes), double(e.body), double(e.gprs));
+#ifdef DOLPHIN_GUEST_TRANSITIONS
+    const auto& t = s.transitions;
+    EM_ASM({
+      globalThis.dolphinSamples.at(-1).transitions = ({entries:$0, linked:$1, fallback:$2, misses:$3, pairs:$4});
+    }, double(t.entries), double(t.linked), double(t.fallback), double(t.misses), double(t.pairs));
+#endif
 #endif
   }
+#if defined(DOLPHIN_GUEST_TRANSITIONS)
+  static_assert(!DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH);
+  constexpr int dispatch = 2;
+#elif defined(DOLPHIN_GUEST_PROFILE) && DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH
+  constexpr int dispatch = 1;
+#else
+  constexpr int dispatch = 0;
+#endif
   EM_ASM({
     const first = $4 >>> 3;
     const timeline = Array.from(HEAPF64.subarray(first, first + $5));
     console.log('[guest-profile]' + JSON.stringify({samples:globalThis.dolphinSamples, timeline,
-      warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, headroom:$6, mask:$7, fused:$8, control:$9}));
+      warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, headroom:$6, mask:$7, fused:$8, control:$9, dispatch:$10}));
   }, warmup, index, replay.polls, replay.hash, replay.timeline.data(), replay.timeline.size(),
-     h.on, GetCachedInterpreterDisableMask(), DolphinWeb_FusedMadd(), guest_controls::selected);
+     h.on, GetCachedInterpreterDisableMask(), DolphinWeb_FusedMadd(), guest_controls::selected, dispatch);
 }
 }  // namespace guest_profile

@@ -63,9 +63,21 @@ list(REMOVE_ITEM sources "${DOLPHIN_WASM_CORE_SOURCE}")
 # archive. Other targets keep the original object from that archive.
 set(interpreter "${guest}/CachedInterpreter.cpp")
 set_source_files_properties("${interpreter}" PROPERTIES GENERATED TRUE)
-add_retroarch(dolphin_guest_linked "${guest}" "${probe}" "${interpreter}" ${sources})
-target_compile_definitions(dolphin_guest_linked PRIVATE DOLPHIN_GUEST_PROFILE)
-target_include_directories(dolphin_guest_linked PRIVATE "${RETRO_ROOT}/test")
+function(add_guest_worker target directory)
+  add_retroarch(${target} "${directory}" "${probe}" "${interpreter}" ${sources})
+  target_compile_definitions(${target} PRIVATE DOLPHIN_GUEST_PROFILE)
+  target_include_directories(${target} PRIVATE "${RETRO_ROOT}/test")
+endfunction()
+add_guest_worker(dolphin_guest_linked "${guest}")
+
+# Optional comparisons. Keep the transition counters out of BOTH timed
+# executables. The fork supplies the direct callback arm and its inline hint.
+add_guest_worker(dolphin_guest_direct "${guest}/direct")
+target_compile_options(dolphin_guest_direct PRIVATE
+  -UDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH -DDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH=1)
+add_guest_worker(dolphin_guest_transitions "${guest}/transitions")
+target_compile_definitions(dolphin_guest_transitions PRIVATE DOLPHIN_GUEST_TRANSITIONS)
+
 add_web_executable(dolphin_guest_standalone "${probe}")
 set_target_properties(dolphin_guest_standalone PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${guest}" OUTPUT_NAME dolphin-core-upstream LINK_OPTIONS "${standalone_options}")

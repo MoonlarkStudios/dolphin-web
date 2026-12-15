@@ -13,6 +13,8 @@ function runFixture(t, name, flags = []) {
 test('adapter handles late control and both GameCube gates', t => runFixture(t, 'adapter'));
 test('JIT emission counts stay on the guest thread and retain large totals',
   t => runFixture(t, 'guest-emission', ['-pthread']));
+test('block transitions exclude misses and preserve guest thread ownership',
+  t => runFixture(t, 'guest-dispatch', ['-pthread']));
 test('browser clocks absorb jitter and adapt audio demand during late fields', t => runFixture(t, 'pacing'));
 
 test('OpenAL handles partial packets, suspension under pressure and recovery', t => {

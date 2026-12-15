@@ -10,9 +10,12 @@ from tempfile import TemporaryDirectory
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--guest-profile', action='store_true', help='Build isolated guest-timed test binaries')
+parser.add_argument('--dispatch', action='store_true', help='Include the guest dispatch experiments')
 parser.add_argument('--fetch', action='store_true', help='Fetch missing pinned EmulatorJS sources and exit')
 parser.add_argument('--check', action='store_true', help='Verify the pinned checkouts and integration patches')
 options = parser.parse_args()
+if options.dispatch and not options.guest_profile:
+    parser.error('--dispatch requires --guest-profile')
 
 root = Path(__file__).resolve().parents[1]
 ra = root / 'vendor/ejs-retroarch'
@@ -111,7 +114,10 @@ for name in ['library_rwebcam.js', 'library_platform_emscripten.js']:
 if options.guest_profile:
     stage_sources(root, source, out, 'guest')
     # Separate links keep peak LTO memory bounded on smaller build hosts.
-    for target in ['dolphin_guest_standalone', 'dolphin_guest_linked']:
+    targets = ['dolphin_guest_standalone', 'dolphin_guest_linked']
+    if options.dispatch:
+        targets.extend(['dolphin_guest_direct', 'dolphin_guest_transitions'])
+    for target in targets:
         run('ninja', '-j' + jobs, target, cwd=cmake)
 else:
     run('ninja', '-j' + jobs, 'dolphin_emulatorjs', cwd=cmake)

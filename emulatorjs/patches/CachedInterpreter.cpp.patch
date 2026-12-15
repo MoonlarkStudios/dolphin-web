@@ -3,23 +3,62 @@
 # Linked guest probe only. The ordinary block builder is the sole caller that records emit failures.
 --- a/CachedInterpreter.cpp
 +++ b/CachedInterpreter.cpp
-@@ -4,4 +4,7 @@
+@@ -4,4 +4,11 @@
  #include "Core/PowerPC/CachedInterpreter/CachedInterpreter.h"
  #include "Core/PowerPC/CachedInterpreter/WasmDeferredCompileQueue.h"
 +
 +#include "guest-emission.h"
 +#include "guest-trace.h"
++#ifdef DOLPHIN_GUEST_TRANSITIONS
++#include "guest-dispatch.h"
++static_assert(DOLPHIN_WEB_STATIC_EXIT_LINKS);
++#endif
 
  #include <algorithm>
-@@ -8730,4 +8733,6 @@
+@@ -8730,4 +8737,6 @@
    code.insert(code.end(), body.begin(), body.end());
    EmitSection(bytes, 10, code);
 +  if (record_emit_failure)
 +    guest_emission::record(ops.size(), bytes.size(), body.size(), s_gpr_rc.present);
 
    s_gpr_rc.active = false;  // §28cx C1: cache state is per-block; clear on exit
-@@ -11123,3 +11128,4 @@
+@@ -10904,4 +10913,7 @@
+ #ifdef __EMSCRIPTEN__
+   DOLPHIN_WEB_HOT_COUNT(++s_wasm_redispatch_entry_count);
++#ifdef DOLPHIN_GUEST_TRANSITIONS
++  ++guest_dispatch::counts.entries;
++#endif
+ #endif
+ #if DOLPHIN_WEB_STATIC_EXIT_LINKS
+@@ -10914,4 +10926,7 @@
+   {
+ #if DOLPHIN_WEB_STATIC_EXIT_LINKS
++#ifdef DOLPHIN_GUEST_TRANSITIONS
++    guest_dispatch::compiledExit = false;
++#endif
+     static_link_scope.BeginBlock(m_block_cache.StaticLinkEpoch(),
+                                 static_cast<u32>(ppc_state.feature_flags));
+@@ -11082,4 +11097,9 @@
+       const u8* const next =
+           static_link_result.entry ? static_link_result.entry : m_block_cache.Dispatch();
++#ifdef DOLPHIN_GUEST_TRANSITIONS
++      const bool pair = guest_dispatch::compiledExit && next &&
++                        *reinterpret_cast<const AnyCallback*>(next) == AnyCallbackCast(RunWasmBlock);
++      guest_dispatch::counts.transition(static_link_result.entry != nullptr, next != nullptr, pair);
++#endif
+ #if DOLPHIN_WEB_STATIC_EXIT_LINKS && DOLPHIN_WEB_STATIC_EXIT_LINK_STATS
+       s_static_link_stats.Record(static_link_result.decision);
+@@ -11123,4 +11143,5 @@
  void CachedInterpreter::Run()
  {
 +  guest_trace::entered();
    auto& core_timing = m_system.GetCoreTiming();
+
+@@ -12850,4 +12871,7 @@
+   if (operands.end_block)
+   {
++#ifdef DOLPHIN_GUEST_TRANSITIONS
++    guest_dispatch::compiledExit = true;
++#endif
+     ppc_state.pc = ppc_state.npc;
+     ppc_state.downcount -= operands.downcount;
