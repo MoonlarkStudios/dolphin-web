@@ -22,6 +22,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # The browser frontend is a sibling executable. Reuse Dolphin's target
     # properties while CMake still owns paths, quoting and link dependencies.
     include("${RETRO_ROOT}/emulatorjs/target.cmake")
+    include("${RETRO_ROOT}/browser/target.cmake")
   endfunction()
   cmake_language(DEFER CALL enable_retro)
 endif()

@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// One worker owns one module for its entire lifetime. JS only sees scalar
+// arguments and byte buffers, never pointers into a C struct or a guest.
+#include "../engine/engine.h"
+#include <emscripten/emscripten.h>
+
+namespace {
+dolphin_game game{};
+int16_t samples[2048 * 2];
+uint32_t count;
+}
+
+#define ENTRY extern "C" EMSCRIPTEN_KEEPALIVE
+ENTRY int browser_init(uint32_t features) {
+  if (auto status = dolphin_engine_enable_webgpu(features)) return status;
+  return dolphin_engine_init(DOLPHIN_ENGINE_ABI);
+}
+
+ENTRY int browser_boot(const char* path) { return dolphin_engine_boot(path, 1, &game); }
+ENTRY const char* browser_id() { return game.id; }
+ENTRY int browser_pal() { return game.pal; }
+ENTRY int browser_wait() { return dolphin_engine_wait_slot(nullptr); }
+ENTRY int browser_pad(uint32_t port, uint32_t sequence, uint32_t connected, uint32_t buttons,
+                      int x, int y, int cx, int cy, int l, int r, int a, int b) {
+  const dolphin_pad pad{connected, buttons, x, y, cx, cy, l, r, a, b};
+  return dolphin_engine_pad(port, &pad, sequence);
+}
+
+ENTRY int browser_step() {
+  const auto status = dolphin_engine_continue();
+  return status == DOLPHIN_IDLE ? dolphin_engine_start() : status;
+}
+
+ENTRY int browser_drain() { return dolphin_engine_drain(); }
+ENTRY int browser_stop() { return dolphin_engine_stop(); }
+ENTRY int16_t* browser_samples() { return samples; }
+ENTRY uint32_t browser_count() { return count; }
+ENTRY int browser_mix(uint32_t frames) {
+  if (frames > 2048) return DOLPHIN_REJECTED;
+  return dolphin_engine_mix(samples, frames, &count);
+}
+ENTRY int browser_save(uint8_t* bytes, uint32_t capacity) {
+  return dolphin_engine_save(bytes, capacity, &count);
+}
+ENTRY int browser_load(const uint8_t* bytes, uint32_t length) {
+  return dolphin_engine_load(bytes, length);
+}

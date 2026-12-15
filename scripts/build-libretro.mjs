@@ -2,8 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { resolve, dirname, delimiter } from 'node:path';
 import { source, config } from './check-dolphin.mjs';
+import { browserEngine } from './browser-engine.mjs';
 
 const root = process.cwd();
+const [mode] = process.argv.slice(2);
+const browser = mode === '--browser' || mode === '--browser-probe';
+if (mode && !browser) throw Error('Unexpected build mode');
 const dir = resolve('libretro-build');
 const tree = resolve(dir, 'cmake');
 const output = resolve(dir, 'link');
@@ -23,6 +27,13 @@ args[build + 1] = tree;
 args.push('-DDOLPHIN_WASM_OUTPUT_DIR=' + output,
   '-DRETRO_ROOT=' + root, '-DCMAKE_PROJECT_INCLUDE=' + resolve('libretro/target.cmake'));
 run(resolve(em, 'emcmake'), [cmake, ...args]);
+if (browser) {
+  const probe = mode === '--browser-probe';
+  if (probe) run('python3', ['-B', 'scripts/stage_sources.py', 'guest']);
+  run(cmake, ['--build', tree, '--target', probe ? 'dolphin_browser_probe' : 'dolphin_browser', '--parallel', jobs]);
+  browserEngine(probe, true);
+  process.exit(0);
+}
 run(cmake, ['--build', tree, '--target', 'dolphin_web_core', '--parallel', jobs]);
 
 // Emscripten writes an intermediate WASM before it finishes binding the JS.
