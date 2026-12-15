@@ -55,12 +55,15 @@ function classify(nodes, symbols, expectedScript) {
     // Timing, JIT, cache lookup and floating point helpers include callees.
     // Other buckets use the leaf, including anything inlined into it.
     let scope = parent?.scope;
+    let fpEntry = parent?.fpEntry;
     if (loop && !scope) {
       if (fn === 'CoreTiming::CoreTimingManager::Advance()') scope = 'timing';
       else if (fn?.startsWith('CachedInterpreter::Jit(')) scope = 'jit';
       else if (fn?.startsWith('JitBaseBlockCache::Dispatch(')) scope = 'lookup';
-      else if (fn && /^(DolphinWeb_CachedInterpreter(FpOp|Fma|Fctiwz)$|fma$|FPResult NI_madd_msub<)/.test(fn))
+      else if (fn && /^(DolphinWeb_CachedInterpreter(FpOp|Fma|Fctiwz)$|fma$|FPResult NI_madd_msub<)/.test(fn)) {
         scope = 'floatingPoint';
+        fpEntry = fpSymbol(fn);
+      }
     }
     let group = 'unknown';
     if (loop) {
@@ -75,9 +78,20 @@ function classify(nodes, symbols, expectedScript) {
       else if (fn && /CachedInterpreter::(Fast|Interpret)/.test(fn)) group = 'interpreter';
       else if (fn) group = 'other';
     }
-    paths.set(id, {loop, scope, group});
+    const generated = group === 'generated' && frame.scriptId + ':' + frame.functionName;
+    paths.set(id, {loop, scope, group, generated, fpEntry, fpLeaf:fpEntry && fpSymbol(fn)});
   }
   return paths;
+}
+
+// Only report known core symbols. Generated script IDs and function indices
+// are meaningful inside one capture and never leave the sampler.
+function fpSymbol(fn) {
+  if (fn === 'fma') return 'libmFma';
+  if (fn?.startsWith('FPResult NI_madd_msub<')) return 'maddMsub';
+  if (fn?.startsWith('DolphinWeb_CachedInterpreter'))
+    return fn.match(/^DolphinWeb_CachedInterpreter(FpOp|Fma|Fctiwz)$/)?.[1] ?? 'other';
+  return fn?.match(/^Interpreter::(\w+)\(/)?.[1] ?? 'other';
 }
 
 // CDP uses one monotonic clock for the profiler and field marks. Use
@@ -135,21 +149,27 @@ export function guestCpuSampler(profile, symbols, first, last, expectedScript) {
     // already measure CPU consumed before re-entry, including stop handling.
     while (cursor < samples.length && samples[cursor].time < start.ts) ++cursor;
     const counts = {};
+    const detail = [];
     const index = cursor;
     while (cursor < samples.length && samples[cursor].time < end.ts) {
-      const group = paths.get(samples[cursor++].id).group;
+      const path = paths.get(samples[cursor++].id);
+      const {group} = path;
       counts[group] = (counts[group] ?? 0) + 1;
+      if (path.generated || path.fpEntry) detail.push(path);
     }
     const count = cursor - index;
     const cpuMs = (end.tts - start.tts) / 1000;
     const estimatedMs = {};
     for (const group of groups)
       estimatedMs[group] = count ? cpuMs * (counts[group] ?? 0) / count : group === 'unknown' ? cpuMs : 0;
-    return {count, beforeEntryCpuMs:(start.tts - boundary.tts) / 1000, estimatedMs};
+    return {count, beforeEntryCpuMs:(start.tts - boundary.tts) / 1000, estimatedMs,
+      detail, sampleMs:count ? cpuMs / count : 0};
   };
 }
 
 export function summarizeCpu(rows) {
+  const functions = new Map(), entries = new Map(), leaves = new Map();
+  const add = (map, key, ms) => map.set(key, (map.get(key) ?? 0) + ms);
   const estimatedMs = Object.fromEntries(groups.map(name => [name, 0]));
   const total = {samples:0, unsampledFields:0, beforeEntryCpuMs:0, estimatedMs};
   for (const {cpuProfile:p} of rows) {
@@ -157,6 +177,18 @@ export function summarizeCpu(rows) {
     if (!p.count) ++total.unsampledFields;
     total.beforeEntryCpuMs += p.beforeEntryCpuMs;
     for (const group of groups) estimatedMs[group] += p.estimatedMs[group];
+    for (const {generated, fpEntry, fpLeaf} of p.detail) {
+      if (generated) add(functions, generated, p.sampleMs);
+      else {
+        add(entries, fpEntry, p.sampleMs);
+        add(leaves, fpLeaf, p.sampleMs);
+      }
+    }
   }
+  const ranked = [...functions.values()].sort((a,b) => b - a);
+  const top = n => ranked.slice(0,n).reduce((a,b) => a + b, 0);
+  total.generated = {functions:ranked.length, top1Ms:top(1), top10Ms:top(10), top100Ms:top(100)};
+  total.fpEntryMs = Object.fromEntries(entries);
+  total.fpLeafMs = Object.fromEntries(leaves);
   return total;
 }

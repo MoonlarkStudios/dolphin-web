@@ -12,6 +12,9 @@ const map = `1:CachedInterpreter::Run()
 8:CoreTiming::CoreTimingManager::Advance()
 9:Other()
 10:DolphinWeb_CachedInterpreterFpOp
+11:Interpreter::fmulsx(Interpreter&, UGeckoInstruction)
+12:fma
+13:DolphinWeb_CachedInterpreterFma
 `;
 const symbols = parseGuestSymbols(map);
 const first = {pid:2, tid:3, ts:1000, tts:100};
@@ -66,6 +69,32 @@ test('floating point helpers include work in nested functions', () => {
   const data = {...profile(), samples:[17,18], timeDeltas:[1000,200]};
   const take = guestCpuSampler(data, symbols, first, last);
   assert.equal(take(first, first, last).estimatedMs.floatingPoint, 1);
+});
+
+test('floating-point entries and leaves partition the same field-weighted CPU budget', () => {
+  const data = {...profile(), samples:[17,18,20,21], timeDeltas:[1000,100,900,100]};
+  data.nodes.find(n => n.id === 18).callFrame.functionName = 'wasm-function[11]';
+  data.nodes.find(n => n.id === 17).children.push(20);
+  data.nodes.push(node(20,[],12), node(21,[],13));
+  data.nodes.find(n => n.id === 2).children.push(21);
+  const next = {ts:2000, tts:900};
+  const take = guestCpuSampler(data, symbols, first, last);
+  const total = summarizeCpu([{cpuProfile:take(first, first, next)}, {cpuProfile:take(next, next, last)}]);
+  assert.deepEqual(total.fpEntryMs, {FpOp:.9, Fma:.1});
+  assert.deepEqual(total.fpLeafMs, {FpOp:.4, fmulsx:.4, libmFma:.1, Fma:.1});
+  assert.equal(total.estimatedMs.floatingPoint, 1);
+});
+
+test('generated function rankings distinguish modules without disclosing script IDs', () => {
+  const data = {...profile(), samples:[10,10,11,20], timeDeltas:[1000,100,100,100]};
+  data.nodes.find(n => n.id === 2).children.push(20);
+  data.nodes.push(node(20,[],10,'41'));
+  const take = guestCpuSampler(data, symbols, first, last);
+  const total = summarizeCpu([{cpuProfile:take(first, first, last)}]);
+  assert.deepEqual(total.generated, {functions:3, top1Ms:.5, top10Ms:1, top100Ms:1});
+  assert.doesNotMatch(JSON.stringify(total), /wasm-function/);
+  assert.deepEqual(total.fpEntryMs, {});
+  assert.equal(total.estimatedMs.generated, 1);
 });
 
 test('rejects stale symbols, ambiguous guest modules and incomplete samples', () => {
