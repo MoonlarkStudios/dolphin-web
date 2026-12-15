@@ -41,14 +41,15 @@ input.onchange = async () => {
       status.textContent = 'Startup failed. WebGPU unavailable. Close and try Software.';
     }
   };
-  const stop = message => {
+  const stop = (message, lostGPU = false) => {
     const emulator = window.EJS_emulator;
     // The stopped core has no game to save or restart on beforeunload.
     emulator.started = false;
-    emulator.Module.pauseMainLoop();
-    emulator.Module.stopDolphinGPU?.();
     document.querySelector('#game').inert = true;
     status.textContent = message;
+    if (lostGPU) return emulator.Module.retireDolphin();
+    emulator.Module.pauseMainLoop();
+    emulator.Module.stopDolphinGPU?.();
   };
   if (webgpu) {
     const start = async ({Module:runtime, canvas, gameManager}) => {
@@ -71,7 +72,7 @@ input.onchange = async () => {
         await startDolphinGPU(runtime, error => {
           if (loading) return fail(error);
           console.error(error);
-          stop('WebGPU stopped. Close and try Software.');
+          stop('WebGPU stopped. Close and try Software.', true);
         }, {display:direct ? canvas : null});
         window.addEventListener('pagehide', event => {
           if (!event.persisted) runtime.stopDolphinGPU();

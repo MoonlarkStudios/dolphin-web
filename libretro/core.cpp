@@ -83,6 +83,7 @@ em_proxying_queue* frontend_queue;
 bool webgpu, direct_video, field_pending;
 bool sent_placeholder;
 unsigned sample_remainder, input_sequence;
+unsigned (*audio_demand)(unsigned) = nullptr;
 std::uint32_t last_frame;
 std::array<std::uint32_t, max_width * max_height> pixels;
 unsigned width, height;
@@ -261,8 +262,9 @@ void mix_audio() {
   // Rational accumulation prevents long-term drift at 60000/1001 fields/s.
   const unsigned numerator = pal ? 50 : 60000;
   sample_remainder += sample_rate * (pal ? 1 : 1001);
-  const unsigned frames = sample_remainder / numerator;
+  const unsigned nominal = sample_remainder / numerator;
   sample_remainder %= numerator;
+  const unsigned frames = audio_demand ? audio_demand(nominal) : nominal;
   if (frames > static_cast<unsigned>(AudioBufferFrames())) {
     shutdown("Mixer buffer too small");
     return;
@@ -406,6 +408,12 @@ extern "C" void DolphinWeb_PumpFrontend() {
   if (frontend_queue) emscripten_proxy_execute_queue(frontend_queue);
 }
 
+// The linked worker can request extra samples to recover a low output queue.
+// Ordinary Libretro hosts always receive the exact rational field cadence.
+extern "C" void DolphinWeb_SetAudioDemand(unsigned (*demand)(unsigned)) {
+  audio_demand = demand;
+}
+
 ENTRY void retro_run() {
   if (!loaded || failed) return;
   if (!poll || !input || !video || (!batch && !sample)) {
@@ -482,7 +490,9 @@ extern "C" const char* DolphinWeb_Profile(int begin) {
 }
 
 ENTRY void retro_reset() {
-  if (loaded && !failed && finish_field() && !ResetCore()) shutdown("Reset failed");
+  if (!loaded || failed || !finish_field()) return;
+  if (!ResetCore()) return shutdown("Reset failed");
+  MAIN_THREAD_EM_ASM({ Module['_DolphinWeb_ClearAudio']?.(); });
 }
 
 // Fence direct diagnostic reads outside Libretro (ticks and controller state).
@@ -522,6 +532,7 @@ ENTRY void retro_unload_game() {
 }
 ENTRY void retro_deinit() {
   retro_unload_game();
+  audio_demand = nullptr;
   initialized = false;
   plugged = {true, false, false, false};
 }
@@ -560,6 +571,7 @@ ENTRY bool retro_unserialize(const void* data, size_t size) {
   const auto* payload = static_cast<const unsigned char*>(data) + sizeof(header);
   const bool wrote = std::fwrite(payload, 1, header.length, file) == header.length;
   if (std::fclose(file) != 0 || !wrote || !control(Load)) return false;
+  MAIN_THREAD_EM_ASM({ Module['_DolphinWeb_ClearAudio']?.(); });
   // The frontend clock continues across a rewind. Preserve the fractional
   // output sample and discard any duplicate image from the previous timeline.
   pixels.fill(0);

@@ -44,7 +44,8 @@ export async function inspectRetroArch(archive, build = 'emulatorjs-build') {
   const methods = gameManagerBindings(readFileSync('vendor/emulatorjs/data/src/GameManager.js', 'utf8'));
   if (methods.length !== 29) throw Error('Unexpected EmulatorJS 4.2.3 GameManager API');
   const hooks = ['DolphinWeb_EnableWebGPU', 'DolphinWeb_SyncField', 'DolphinWeb_ResetPressed',
-    'DolphinWeb_Profile', 'DolphinWeb_Loop', 'DolphinWeb_SetFusedMadd', 'DolphinWeb_FusedMadd'];
+    'DolphinWeb_Profile', 'DolphinWeb_Loop', 'DolphinWeb_SetFusedMadd', 'DolphinWeb_FusedMadd',
+    'DolphinWeb_ClearAudio', 'DolphinWeb_AudioStats'];
   const {libretroMissing, emulatorJsMissing} = inspectBindings(
     await WebAssembly.compile(entry('dolphin_libretro.wasm')), entry('dolphin_libretro.js').toString(), [...methods, ...hooks]);
   if (libretroMissing.length || emulatorJsMissing.length) {

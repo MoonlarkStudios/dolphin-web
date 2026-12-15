@@ -83,6 +83,26 @@ stage_driver('input/drivers/emulatorjs_input.c', [
 # A suspended AudioContext cannot drain buffers while the browser thread is
 # blocked in al_write. Use OpenAL's existing short-write path on backpressure.
 stage_driver('audio/drivers/openal.c', [
+    ('} al_t;', '} al_t;\nstatic al_t *dolphin_output;'),
+    ('   alSourceStop(al->source);', '''   if (dolphin_output == al) dolphin_output = NULL;
+   alSourceStop(al->source);'''),
+    ('   return al;\n\nerror:', '   dolphin_output = al;\n   return al;\n\nerror:'),
+    ('static bool al_get_buffer(', '#include "openal.h"\n\nstatic bool al_get_buffer('),
+    ('   while (len)\n   {', '''   ALfloat offset = 0;
+   if (!dolphin_accept_audio(len)) return 0;
+   /* Do not replay processed buffers when restarting a starved source. */
+   alGetSourcef(al->source, AL_SEC_OFFSET, &offset);
+   al_unqueue_buffers(al);
+   while (len)
+   {'''),
+    ('   return written;', '   audio_stats.rejected += len / 4;\n   return written;'),
+    ('''      if (val != AL_PLAYING)
+         alSourcePlay(al->source);''', '''      if (val != AL_PLAYING)
+      {
+         if (audio_stats.playing) ++audio_stats.restarts;
+         audio_stats.playing = true;
+         alSourcePlay(al->source);
+      }'''),
     ('''if (al->nonblock)
             return false;
 

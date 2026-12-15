@@ -9,7 +9,28 @@ if (typeof document !== 'undefined') {
     const { callMain, resumeMainLoop, pauseMainLoop } = runtime;
     let ready = false;
     let play = false;
+    let retired = false;
     const worker = globalThis.EJS_dolphinWebGPU?.worker === true;
+    const resetClock = () => {
+      if (worker && ready) runtime._DolphinWeb_Loop(2);
+    };
+    if (worker) document.addEventListener('visibilitychange', resetClock);
+    // A dead replay worker cannot service the guest. Never wait for a
+    // field or a proxy on this terminal path. Only a fresh page can boot.
+    runtime.retireDolphin = () => {
+      if (retired) return;
+      retired = true;
+      ready = play = false;
+      document.removeEventListener('visibilitychange', resetClock);
+      pauseMainLoop();
+      runtime.PThread.terminateAllThreads();
+      runtime.stopDolphinGPU?.();
+      const al = runtime.AL?.currentCtx;
+      if (al) {
+        clearInterval(al.interval);
+        al.audioCtx.close().catch(console.error);
+      }
+    };
     // GameManager binds cwrap before boot. Serialize its synchronous calls
     // with RetroArch, including state serialization and pause/resume. The
     // browser is the only source of new ticks, so the remainder of the JS
@@ -27,29 +48,34 @@ if (typeof document !== 'undefined') {
       // A completed RetroArch tick may have left two fields in flight.
       // Skip the uninitialized and already unloaded paths.
       if (worker && ready && capacity() && !sync()) throw Error('Dolphin failed to pause');
+      if (ready) runtime._DolphinWeb_ClearAudio();
+      resetClock();
     }
+    const guarded = fn => (...args) => {
+      if (retired) return;
+      fence();
+      return fn(...args);
+    };
+    const bind = runtime.cwrap;
+    runtime.cwrap = (name, ...args) => {
+      const fn = bind(name, ...args);
+      if (name === 'toggleMainLoop') return playing => {
+        if (retired) return;
+        if (playing) fence();
+        else drain();
+        return fn(playing);
+      };
+      // A held stick can generate several atomic updates per tick.
+      if (!worker || name === 'simulate_input') return (...args) => retired ? undefined : fn(...args);
+      return guarded(fn);
+    };
     if (worker) {
-      const guarded = fn => (...args) => {
-        fence();
-        return fn(...args);
-      };
-      const bind = runtime.cwrap;
-      // The input driver publishes controller values atomically. A held
-      // stick can generate several updates per tick and must never wait.
-      runtime.cwrap = (name, ...args) => {
-        const fn = bind(name, ...args);
-        if (name === 'toggleMainLoop') return playing => {
-          if (playing) fence();
-          else drain();
-          return fn(playing);
-        };
-        return name === 'simulate_input' ? fn : guarded(fn);
-      };
       for (const key of ['_DolphinWeb_SyncField', '_DolphinWeb_Profile', '_DolphinWeb_ResetPressed',
                          '_retro_set_input_poll', '_retro_serialize_size', '_GetLastLoadedCheckpointGeneration'])
         runtime[key] = guarded(runtime[key]);
     }
     runtime.callMain = args => {
+      if (retired) throw Error('Dolphin instance retired');
       runtime.dolphinReady = (async () => {
         let boot;
         try {
@@ -58,6 +84,7 @@ if (typeof document !== 'undefined') {
           pauseMainLoop();
         }
         const result = await boot;
+        if (retired) throw Error('Dolphin instance retired');
         // The pinned frontend returns zero even when rarch_main fails.
         // Dolphin exposes state capacity only for a successfully loaded game.
         if (result || !runtime._retro_serialize_size()) throw Error('Dolphin could not load the disc');
@@ -69,10 +96,12 @@ if (typeof document !== 'undefined') {
       return runtime.dolphinReady;
     };
     runtime.resumeMainLoop = () => {
+      if (retired) return;
       play = true;
       if (ready) resumeMainLoop();
     };
     runtime.pauseMainLoop = () => {
+      if (retired) return;
       play = false;
       pauseMainLoop();
       drain();

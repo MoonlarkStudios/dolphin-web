@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 
-test('adapter accepts late control completion and maps both GameCube gates', () => {
+test('adapter handles field rates, audio demand, late control and both GameCube gates', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dolphin-adapter-'));
   try {
     const exe = join(dir, 'adapter');

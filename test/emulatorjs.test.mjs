@@ -10,10 +10,11 @@ function fixture(capacity = 64 * 1024 * 1024, worker = false, drain = true) {
   const events = [];
   const boot = Promise.withResolvers();
   const scope = {
-    document: {},
+    document: {addEventListener() {}, removeEventListener() {}},
     EJS_dolphinWebGPU: {worker},
     EJS_Runtime: async () => ({
-      _DolphinWeb_Loop(start) { events.push(start ? 'start' : 'fence'); return 1; },
+      _DolphinWeb_Loop(command) { events.push(['fence', 'start', 'clock'][command]); return 1; },
+      _DolphinWeb_ClearAudio() { events.push('clear'); },
       _DolphinWeb_SyncField() { events.push('sync'); return Number(drain); },
       cwrap: name => value => { events.push([name, value]); return value; },
       callMain(args) { events.push(args[0]); return boot.promise; },
@@ -38,7 +39,7 @@ test('the threaded package holds EmulatorJS resume until JSPI boot finishes', as
   assert.equal(await ready, 0);
   core.pauseMainLoop();
   core.resumeMainLoop();
-  assert.deepEqual(events, ['/disc.rvz', 'pause', 'resume', 'pause', 'resume']);
+  assert.deepEqual(events, ['/disc.rvz', 'pause', 'resume', 'pause', 'clear', 'resume']);
 });
 
 test('a pending pause wins over an early resume, and a rejected boot never resumes', async () => {
@@ -96,8 +97,8 @@ test('worker starts after boot and fences GameManager, diagnostics and browser p
   core.cwrap('toggleMainLoop')(1);
   core.pauseMainLoop();
   assert.deepEqual(events, ['/disc.iso', 'pause', 'start', 'resume', ['simulate_input', 1], 'fence', ['load_state', 'game.state'],
-    'fence', 'sync', 'fence', 'sync', ['toggleMainLoop', 0],
-    'fence', ['toggleMainLoop', 1], 'pause', 'fence', 'sync']);
+    'fence', 'sync', 'fence', 'sync', 'clear', 'clock', ['toggleMainLoop', 0],
+    'fence', ['toggleMainLoop', 1], 'pause', 'fence', 'sync', 'clear', 'clock']);
 });
 
 test('worker refuses pause when the pending guest fields cannot drain', async () => {
@@ -108,6 +109,23 @@ test('worker refuses pause when the pending guest fields cannot drain', async ()
   await ready;
   assert.throws(() => core.cwrap('toggleMainLoop')(0), /failed to pause/);
   assert.deepEqual(events.slice(-2), ['fence', 'sync']);
+});
+
+test('terminal GPU loss never fences or restarts the failed worker', async () => {
+  const {events, boot, runtime} = fixture(undefined, true);
+  const core = await runtime;
+  const ready = core.callMain(['/disc.iso']);
+  boot.resolve(0);
+  await ready;
+  const toggle = core.cwrap('toggleMainLoop');
+  core.PThread = {terminateAllThreads() { events.push('retire'); }};
+  core._DolphinWeb_Loop = () => { throw Error('Unexpected fence'); };
+  core.retireDolphin();
+  core.retireDolphin();
+  core.resumeMainLoop();
+  toggle(1);
+  assert.throws(() => core.callMain([]), /retired/);
+  assert.deepEqual(events.slice(-3), ['start', 'pause', 'retire']);
 });
 
 test('worker failures prevent resume and unsafe access to a running core', async () => {

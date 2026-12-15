@@ -70,6 +70,12 @@ async function runBrowser() {
   const page = await ctx.newPage();
   await page.addInitScript(observeDiscWrite);
   if (direct) await page.addInitScript(() => {
+    window.Worker = class extends Worker {
+      constructor(url, options) {
+        super(url, options);
+        if (String(url).endsWith('/dolphin-webgpu/replay.js')) window.replay = this;
+      }
+    };
     // Verify the actual RetroArch WebGL driver as well as worker messages.
     window.videoUploads = 0;
     const gl = WebGL2RenderingContext.prototype;
@@ -266,12 +272,17 @@ async function runBrowser() {
     check((await e.storage.states.get(otherKey))?.[0] === 42, 'Saving overwrote another game');
     e.changeSettingOption('save-state-location', 'download');
     const audio = c.AL.currentCtx.audioCtx;
+    const driver = () => JSON.parse(c.UTF8ToString(c._DolphinWeb_AudioStats()));
     if (workerLoop) {
+      const was = driver();
       await audio.suspend();
       const at = frame();
       await until(() => frame() > at + 20, 'continued playback with suspended audio');
+      check(driver().suspended > was.suspended && driver().resets > was.resets, 'Suspended audio stayed queued');
     }
+    const priorPause = driver().resets;
     m.toggleMainLoop(0);
+    check(driver().resets > priorPause, 'Pause did not drain output');
     const pausedTicks = workerLoop && [c._GetCoreTicksHigh(), c._GetCoreTicksLow()];
     const pausedFrame = frame();
     await wait(150);
@@ -298,23 +309,31 @@ async function runBrowser() {
     }
     const state = m.getState();
     check(state.byteLength >= 64*1024*1024, 'Missing save payload');
+    const pausedResets = driver().resets;
+    check(!c._retro_unserialize(0, 0) && driver().resets === pausedResets, 'Rejected load changed audio');
+    const sounds = window.outputStats.nonSilent;
     m.toggleMainLoop(1);
     await until(() => ticks() > before + 350000000, 'resume');
+    await until(() => window.outputStats.nonSilent > sounds, 'new audio after resume');
     const later = ticks();
     const generation = c._GetLastLoadedCheckpointGeneration();
     const epoch = gpu?.epoch;
+    const priorLoad = driver().resets;
     m.loadState(state);
     await until(() => c._GetLastLoadedCheckpointGeneration() !== generation, 'restore');
     const restored = (c._GetLastLoadedCoreTicksHigh()>>>0)*2**32 + (c._GetLastLoadedCoreTicksLow()>>>0);
     check(restored === before && ticks() < later, 'State did not rewind the guest');
+    check(driver().resets > priorLoad, 'Rewind did not discard old audio');
     if (gpu) {
       check(gpu.epoch === epoch + 1, 'WebGPU did not invalidate the old timeline');
       const {draws, frames} = gpu;
       await until(() => gpu.active && gpu.frames > frames && gpu.draws > draws, 'new WebGPU images after restore');
     }
     check(c._DolphinWeb_ResetPressed() === 0, 'Reset was already pressed');
+    const priorReset = driver().resets;
     m.restart();
     await until(() => c._DolphinWeb_ResetPressed() === 1, 'reset press');
+    check(driver().resets > priorReset, 'Reset did not discard old audio');
     await until(() => c._DolphinWeb_ResetPressed() === 0, 'reset release');
     return {...measured, stateBytes:state.byteLength};
   });
@@ -343,6 +362,27 @@ async function runBrowser() {
   }, null, {timeout:20000});
   await page.locator('output').filter({hasText:'Dolphin stopped'}).waitFor();
   await closeDisc();
+  if (renderer === 'webgpu-worker') {
+    await openDisc();
+    await page.waitForFunction(() => window.EJS_emulator.Module.dolphinGPU.frames > 5);
+    // A lost renderer can never finish a pending field. Make any attempt to
+    // fence the runtime observable even if the error handler catches it.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => {
+      const c = window.EJS_emulator.Module;
+      window.fenced = false;
+      c._DolphinWeb_Loop = () => { window.fenced = true; throw Error('Unexpected fence'); };
+      window.replay.dispatchEvent(new MessageEvent('message', {data:{type:'wgpu-device-lost', reason:'fixture'}}));
+      resolve();
+    })));
+    await page.locator('output').filter({hasText:'WebGPU stopped'}).waitFor({timeout:5000});
+    assert.ok(await page.evaluate(() => {
+      const e = window.EJS_emulator;
+      return !window.fenced && !e.started && !e.Module.dolphinGPU.active &&
+        document.querySelector('#game').inert && !e.Module.PThread.runningWorkers.length &&
+        e.Module.AL.currentCtx.audioCtx.state === 'closed';
+    }));
+    await closeDisc();
+  }
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, ['Dolphin Libretro: Missing frontend callbacks']);
 }
