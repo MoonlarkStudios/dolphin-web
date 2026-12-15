@@ -1,0 +1,23 @@
+import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fixture } from './build-fixture.mjs';
+
+function runFixture(t, name) {
+  const exe = join(fixture(t), name);
+  execFileSync('c++', ['-std=c++17', '-Wall', '-Wextra', '-Werror', 'test/' + name + '.cpp', '-o', exe]);
+  execFileSync(exe);
+}
+
+test('adapter handles late control and both GameCube gates', t => runFixture(t, 'adapter'));
+test('browser clocks absorb jitter and adapt audio demand during late fields', t => runFixture(t, 'pacing'));
+
+test('OpenAL handles partial packets, suspension under pressure and recovery', t => {
+  const dir = fixture(t);
+  mkdirSync(join(dir, 'emscripten'));
+  writeFileSync(join(dir, 'emscripten/emscripten.h'), '// Emulated by openal.c\n');
+  const exe = join(dir, 'openal');
+  execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', '-I', dir, 'test/openal.c', '-o', exe]);
+  execFileSync(exe);
+});

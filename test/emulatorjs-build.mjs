@@ -1,28 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
-
-function runFixture(t, name) {
-  const exe = join(fixture(t), name);
-  execFileSync('c++', ['-std=c++17', '-Wall', '-Wextra', '-Werror', 'test/' + name + '.cpp', '-o', exe]);
-  execFileSync(exe);
-}
-
-test('adapter handles late control and both GameCube gates', t => runFixture(t, 'adapter'));
-test('browser clocks absorb jitter and adapt audio demand during late fields', t => runFixture(t, 'pacing'));
-
-test('OpenAL handles partial packets, suspension under pressure and recovery', t => {
-  const dir = fixture(t);
-  mkdirSync(join(dir, 'emscripten'));
-  writeFileSync(join(dir, 'emscripten/emscripten.h'), '// Emulated by openal.c\n');
-  const exe = join(dir, 'openal');
-  execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', '-I', dir, 'test/openal.c', '-o', exe]);
-  execFileSync(exe);
-});
+import { fixture } from './build-fixture.mjs';
 
 test('a 72 Hz core can quit on a worker while the browser ticks or pauses', t => {
   const dir = fixture(t);
@@ -58,12 +40,6 @@ test('only an uncached, whole, local Dolphin response is handed to MEMFS by refe
     assert.deepEqual(await writes(options), [false]);
   }
 });
-
-function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'dolphin-build-'));
-  t.after(() => rmSync(dir, {recursive:true, force:true}));
-  return dir;
-}
 
 test('an interrupted vendor fetch can be retried without disturbing an existing checkout', t => {
   const cwd = fixture(t);

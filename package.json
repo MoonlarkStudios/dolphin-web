@@ -22,7 +22,7 @@
     "build:emulatorjs": "npm run compile && npm run build:libretro && python3 -B scripts/build-emulatorjs.py && node scripts/stage-emulatorjs.mjs && node scripts/package-emulatorjs.mjs",
     "demo:emulatorjs": "node scripts/serve-emulatorjs.mjs",
     "inspect:retroarch": "node scripts/emulatorjs.mjs --retroarch",
-    "test:emulatorjs-build": "npm run inspect:retroarch && node --test test/emulatorjs-build.mjs",
+    "test:emulatorjs-build": "npm run inspect:retroarch && node --test test/native.mjs test/emulatorjs-build.mjs",
     "test:emulatorjs": "npm run test:emulatorjs-build && node test/emulatorjs-browser.mjs",
     "test:compatibility": "npm run inspect:retroarch && node test/compatibility.mjs",
     "bench:gamecube": "npm run inspect:emulatorjs && npm run inspect:retroarch && node test/benchmark.mjs",
