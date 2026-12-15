@@ -96,6 +96,22 @@ programs need no disc. Each must compile in full and agree with Dolphin's
 interpreter on the resulting state and memory. The swap build must also
 produce a smaller WASM module for the mixed load/store program.
 
+To repeat the broader Phase 4C sweep, run the pinned differential driver
+with `fused=0`. Repeat with `fused=1` only when the targeted test reports
+`fused=true` on that Node runtime. Check the compared, exception and
+uncompiled counts independently. The sweep allows programs to fall back
+to the interpreter.
+
+```sh
+fused=0
+for folder in emulatorjs-build/guest emulatorjs-build/guest/swap emulatorjs-build/guest/fp
+do
+  node "$DOLPHIN_SOURCE/tests/jit-oracle-fuzz.mjs" --core "$folder" \
+    --seed 2060 --per-instruction 12 --programs 300 --fma 512 \
+    --regalloc both --fused "$fused" --fprf || exit 1
+done
+```
+
 The last guest build determines which optional binaries are available.
 To build all experiments, pass `--guest-profile --fast --codegen --dispatch`
 to both `python3 -B scripts/build-emulatorjs.py` and

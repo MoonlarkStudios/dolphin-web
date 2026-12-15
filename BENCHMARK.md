@@ -2,6 +2,90 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4C generated WASM and floating-point fallbacks
+
+### What the profiles show
+
+Each scene used one additional [sampled](#sampling-cpu-time-inside-dolphin) uncapped standalone run on the [Phase 4A machine](#phase-4a-desktop-comparison). Both runs presented 1,440 fresh pictures and had samples in every field. The top columns measure shares of the generated-code estimate, excluding time in called helpers.
+
+| Scene | Active samples | Guest CPU s | Generated s | Observed functions | Top 1 | Top 10 | Top 100 | FP helpers s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 26,705 | 27.63 | 14.40 | 4,471 | 5.0% | 12.8% | 27.2% | 0.08 |
+| B | 22,247 | 23.27 | 7.19 | 2,501 | 3.1% | 10.4% | 28.1% | 3.11 |
+
+In B, 3.07 seconds of estimated floating-point time entered through `DolphinWeb_CachedInterpreterFpOp`. The most expensive sampled leaves included that handler itself (1.13 s), the math library's `fma` (0.72 s) and Dolphin's `NI_madd_msub` (0.38 s). This distinguishes fallback overhead from the arithmetic it invokes. Inlining limits how precisely the costs can be separated.
+
+### Experiments and correctness
+
+Two [standalone builds](test/desktop/README.md) each change one path in the [staged interpreter](emulatorjs/patches/CachedInterpreter.cpp.patch). Neither enables Phase 4B's shortcut.
+
+- **Swap** reuses Dolphin's rotate-and-mask byte swap for 32-bit values in ordinary blocks. It emits 11 WASM instructions in place of 21. Region code keeps the existing encoding. The mixed integer and floating-point load/store probe compiled to a 2,379-byte module, down from 2,589 bytes.
+- **FP** bypasses indirect dispatch for three single-precision operations in the fallback handler. It calls Dolphin's existing `fmaddsx`, `fmulsx` and `fsubsx` functions between the original exception checks. It retains Dolphin's rounding, fused arithmetic and status updates.
+
+[Targeted tests](test/guest-oracle.mjs) compared 126 fully compiled programs per build against the interpreter, including signed zero, subnormals, invalid operations and unavailable-FPU exceptions. The pinned oracle compares 248 state words and a 4 KiB memory window. Each candidate's state also matched the baseline interpreter. The broader seeded sweep compared 4,828 cases per build per fused setting, including 22 exception cases. No differences, traps or engine rejections occurred. Another 1,788 cases per sweep did not compile and are excluded. These are synthetic checks. Input and timing parity during gameplay alone cannot prove identical guest outputs.
+
+### Throughput with the speed cap off
+
+The [paired runner](test/desktop/README.md) traced thread CPU time with V8 sampling off and idle synchronization on. Each player ran 300 warmup fields and six periods of 240 fields (24.024 measured guest seconds). All 16 trials produced 240 fresh pictures in every period and matched the sampled replay for controller input, emulated time and fused arithmetic.
+
+Each cell gives forward / reverse order. Forward runs native, baseline, swap and FP in that order. The four comparisons ran A forward, B reverse, B forward and A reverse. CPU measures emulation-thread milliseconds per emulated second. A slow field takes more than two field intervals.
+
+| Scene | Player | Real time % | CPU ms / guest s | Field p99 ms | Slow fields |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A | Native JIT64 | 1295.76 / 1291.82 | 74.2 / 74.3 | 2.20 / 2.29 | 0 / 0 |
+| A | Standalone | 83.80 / 85.75 | 1168.1 / 1142.9 | 25.02 / 24.84 | 0 / 1 |
+| A | Swap | 85.48 / 86.19 | 1146.2 / 1135.7 | 24.46 / 24.42 | 0 / 0 |
+| A | FP | 85.47 / 85.40 | 1146.4 / 1147.4 | 23.99 / 24.30 | 0 / 0 |
+| B | Native JIT64 | 1269.71 / 1242.85 | 75.1 / 76.4 | 3.61 / 3.70 | 0 / 0 |
+| B | Standalone | 103.76 / 103.49 | 955.5 / 958.5 | 24.33 / 23.57 | 3 / 4 |
+| B | Swap | 101.96 / 102.81 | 971.2 / 963.8 | 24.06 / 24.24 | 4 / 5 |
+| B | FP | 103.97 / 103.33 | 954.0 / 959.5 | 24.25 / 23.96 | 4 / 5 |
+
+Across equal amounts of emulated time, **swap** improved throughput by 1.26% in A and reduced it by 1.20% in B. CPU time fell by 1.25% in A and rose by 1.10% in B. Both orders agreed on direction for each scene. The smaller module alone does not predict execution speed.
+
+**FP** changed throughput by +0.79% in A and +0.02% in B. Both comparisons changed sign when reversed. A spent only 0.3% of sampled CPU time in the entire FP group. The apparent improvement exceeds what removing all that work would explain. In B the cost of the general handler includes substantial arithmetic that both builds still perform. These two pairs give little evidence for specializing dispatch further.
+
+### Playback at normal speed
+
+These trace-only comparisons used the normal speed limits with idle synchronization off. B ran in reverse order with the unchanged EmulatorJS worker first, then A ran forward with the worker last. Each row passed the same controller, clock and arithmetic checks as the uncapped trials, along with the [paced picture checks](test/desktop/metrics.mjs). Fresh pictures count nonduplicate emulated XFB presentations. The browser compositor can display a different number.
+
+| Scene | Player | Real time % | Fresh pictures | Fresh / wall s | Field p99 ms | Slow fields |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| A | Native JIT64 | 100.00 | 1440 | 59.9 | 16.70 | 0 |
+| A | Standalone | 93.42 | 1364 | 53.0 | 23.60 | 0 |
+| A | Swap | 92.18 | 1365 | 52.4 | 23.20 | 0 |
+| A | FP | 93.86 | 1358 | 53.1 | 23.92 | 5 |
+| A | EmulatorJS worker | 93.04 | 1362 | 52.7 | 23.59 | 2 |
+| B | Native JIT64 | 100.00 | 1440 | 59.9 | 16.71 | 0 |
+| B | Standalone | 99.96 | 1440 | 59.9 | 21.86 | 1 |
+| B | Swap | 99.83 | 1440 | 59.8 | 22.43 | 1 |
+| B | FP | 99.87 | 1440 | 59.9 | 21.78 | 1 |
+| B | EmulatorJS worker | 97.39 | 1440 | 58.4 | 24.98 | 2 |
+
+**Keep both changes experimental.** In A the swap build delivered fewer fresh pictures per second than baseline. The FP build had five slow fields where baseline had none. In B all three standalone builds were within 0.2% of real time. One paced observation per player and scene cannot establish a small improvement. Native uncapped throughput remained about 15× that of standalone in A and 12× in B.
+
+### Why the shortcut had little effect
+
+Two additional local diagnostic replays used the pinned standalone interpreter, the uncapped settings above and no CPU sampling. The temporary build enabled `DOLPHIN_WEB_FALLBACK_MAP_DIAGNOSTICS` in `JitCache.cpp` and kept the 16-bit index. It counted entries to `DolphinWeb_CachedInterpreterFpOp` and, after the FPU availability check, grouped table 59 suboperations 29, 25 and 20 by the record bit and `MSR.FE0 || MSR.FE1`. No generated instruction changed. The counters add overhead, so these runs supply counts only.
+
+Each row subtracts the warmup snapshot from the last snapshot. In every period the two miss counts summed to the total slow lookups, and the three opcode counts summed to the total across the record and exception groups. Both replays passed the same input, clock and fused arithmetic checks and produced 1,440 fresh pictures.
+
+| Scene | Cache lookups | Hits | Empty | Collisions | Collision rate | Slow lookups finding a block |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 129,144,511 | 128,726,706 | 8,980 | 408,825 | 0.317% | 407,714 |
+| B | 113,970,798 | 113,843,328 | 13,285 | 114,185 | 0.100% | 112,831 |
+
+The fallback map indexes the low 16 bits of the word address. Blocks 256 KiB apart can compete for a slot. The collision counter also includes mismatches in CPU feature flags. The baseline profiles attributed 5.6% and 4.6% of CPU time to the entire lookup path, including hits. These counts alone cannot price a collision. A more expensive index would affect every lookup.
+
+| Scene | FP handler entries | Passed FPU check | fmadds | fmuls | fsubs | Of the three, FE0 or FE1 set |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 1,982,274 | 1,981,595 | 0 | 0 | 0 | 0 |
+| B | 210,424,429 | 210,423,671 | 32,516,281 | 51,304,683 | 21,365,084 | 105,186,048 |
+
+In A the shortcut would have handled zero calls. In B it would have handled 49.99% of entries. Every one of those calls had the record bit clear and at least one machine-state floating-point exception bit set. This fails the guard in `EmitFpFastPathMsrCondition`. Direct dispatch still crosses the WASM import boundary and runs the interpreter's arithmetic.
+
+A second diagnostic in B repeated those checks and examined the floating-point status and control register (FPSCR). All 105,195,520 matching calls had both MSR exception bits set, **no individual exception enabled** (`FPSCR_ANY_E` clear) and no enabled exception summary (`FPSCR_FEX` clear). The two counts differ slightly across runs even with matched input, clocks and 1,440 fresh pictures. A useful next test is whether Dolphin's existing exact arithmetic can handle this case safely. It must preserve status bits and take the interpreter path for enabled exceptions and exceptional operands.
+
 ## Phase 4B engine and block exits
 
 The [engine extraction](ARCHITECTURE.md#phase-4b-engine-contract) affects Libretro and EmulatorJS. The CPU experiment changes only a separate standalone guest build. No production compiler, arithmetic, synchronization or pacing defaults changed.
@@ -909,7 +993,7 @@ BENCH_CONTROL=unlimited npm run bench:gamecube -- webgpu
 BENCH_CONTROL=unlimited BENCH_CPU=1 npm run bench:gamecube -- webgpu
 ```
 
-Build with `npm run build:guest-fast` before adding `BENCH_VARIANT=fast` to either standalone command. For a matched native comparison, use the [desktop runner](test/desktop/README.md).
+Build with `npm run build:guest-fast` before adding `BENCH_VARIANT=fast` to either standalone command. For `BENCH_VARIANT=swap` or `BENCH_VARIANT=fp`, use `npm run build:guest-codegen`. For a matched native comparison, use the [desktop runner](test/desktop/README.md).
 
 The [worker selector](test/guest-worker.mjs) uses Chromium’s DevTools Protocol to sample the local player’s Emscripten pthreads for 400 ms before restore. It checks the browser context and the standalone script URL or linked player's blob origin. Exactly one worker must show `CachedInterpreter::Run` with child `ExecuteOneBlock` in the same WebAssembly module. Only that worker is sampled during replay, at a requested interval of 1 ms. The [reader](test/guest-cpu.mjs) checks that the same script owns the loop during replay because generated modules can reuse core function indices. The linker map stays on the test host and the report contains no raw stacks.
 
@@ -918,6 +1002,8 @@ Each nonempty [thread summary](#tracing-slow-guest-fields) gains a `cpuProfile`.
 - `beforeEntryCpuMs` measures guest thread CPU from a stop boundary to interpreter entry. Continuous fields contribute zero here.
 - `estimatedMs` divides each field’s remaining measured guest CPU time in proportion to its active samples. Add these estimates and `beforeEntryCpuMs` to recover the summary’s `cpuMs`.
 - `samples` counts retained samples. Fields with none increment `unsampledFields` and assign their remaining CPU to `unknown`. Unresolved stacks also contribute to `unknown`.
+- `generated` ranks sampled functions by estimated CPU time within the summary. A function is identified by its V8 script and WASM function index. Multiple guest addresses can share one compiled module. Only counts and cumulative times are reported.
+- `fpEntryMs` and `fpLeafMs` each partition `estimatedMs.floatingPoint`. The former groups by the first recognized helper on a stack. The latter reports where the sample landed. Adding the two would count the same CPU time twice.
 
 The first enclosing cache lookup, JIT, timing or selected floating-point helper includes its callees. Otherwise the leaf determines the group. `generated` covers separate WebAssembly modules under the guest loop. `dispatch` and `runner` cover the dispatcher and block runner themselves, including inlined work. `interpreter` and `memory` count selected helper functions. Other recognized core leaves go to `other`. Inlined operations cannot be isolated. Sampling can change execution and wall-clock samples can overrepresent blocked work. Use these shares to choose experiments. They cannot predict speedups.
 

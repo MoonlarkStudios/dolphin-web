@@ -4,6 +4,8 @@ An experimental TypeScript library for running local GameCube discs in the brows
 
 The [browser host design](ARCHITECTURE.md) describes how to share Dolphin's execution and state handling between a direct browser player and Libretro.
 
+**Phase 4C** — [Generated WASM profiles and benchmarks](BENCHMARK.md#phase-4c-generated-wasm-and-floating-point-fallbacks) compare two optional changes to byte swapping and floating-point dispatch. [Differential tests](test/guest-oracle.mjs) check compiled blocks against Dolphin's PowerPC interpreter. Both experiments stay off in production.
+
 **Phase 4B** — Both Libretro builds use the [same engine](engine/engine.h) for lifecycle, guest execution and raw states. The [local comparison runner](test/desktop/README.md) can profile the standalone guest CPU and test a block-exit optimization without changing production builds.
 
 **Phase 4A** — The Libretro builds now use a [frontend-independent field controller](engine/field-control.h) to coordinate guest execution and CPU stops. The [desktop comparison](BENCHMARK.md#phase-4a-desktop-comparison) pairs native JIT64 and browser replays using the same checkpoint, controller sequence and emulated time window.
