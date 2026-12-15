@@ -2,6 +2,58 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 3S CPU time inside Dolphin
+
+**Investigate block dispatch first.** On two CPUs the dispatcher, block runner and cache lookup together accounted for an estimated 33.7% of guest CPU time in scene A and 35.4% in B. The largest single component of that group was `ExecuteOneBlock` itself. Next, count transitions between compiled blocks and test whether fewer trips through the dispatcher improve trace-only replays. These functions also perform required work such as updating guest state and checking timing.
+
+The scenes differ most in generated WebAssembly and floating-point helpers. Generated code used about 53% of guest CPU time in A and 32% in B. Selected floating-point helpers including fused arithmetic used 0.3% in A and 13.1% in B. Preserve arithmetic semantics when testing that path. The player, scheduler and JIT defaults are unchanged.
+
+With all 24 logical CPUs available, the dispatch group accounted for 35.8% in A and 37.3% in B. Across all four configurations this represents about 25–27 ns of guest CPU time per compiled block entry.
+
+The two sampled runs of A on two CPUs included 112 slow fields. Dispatch, runner and lookup accounted for 33.1% of CPU time in those fields, close to their share overall. This suggests a recurring cost. The samples cannot isolate the cause of individual stalls. B had only 19 slow fields and 17.8% of their CPU time remained unattributed.
+
+<details>
+<summary>Guest CPU estimates and profiling overhead across 12 matched replays</summary>
+
+Each [worker replay](#sampling-cpu-time-inside-dolphin) used a fresh hardware-accelerated Chromium 145 process on the Phase 3I host with the default JIT, audio running and direct WebGPU presentation. Each measured 1,440 guest fields after 300 warmup fields. On two physical cores, A ran trace-only then sampled and B ran sampled then trace-only. The repeat reversed both orders. With all 24 logical CPUs available, A ran sampled first and B ran trace-only first. Paired values are in run order within each mode.
+
+| Scene | CPUs | Mode | Guest speed % | Slow fields | Guest CPU s | Compiled block entries (millions) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| A | 2 | Trace | 97.47 / 97.19 | 66 / 69 | 21.59 / 21.87 | 285.6 / 281.1 |
+| A | 2 | Sampled | 95.65 / 96.58 | 59 / 53 | 22.11 / 21.70 | 286.6 / 284.2 |
+| A | 24 | Trace | 94.70 | 2 | 25.21 | 337.4 |
+| A | 24 | Sampled | 92.87 | 0 | 25.75 | 340.4 |
+| B | 2 | Trace | 93.99 / 94.39 | 5 / 5 | 23.00 / 22.87 | 322.4 / 321.8 |
+| B | 2 | Sampled | 93.62 / 90.66 | 8 / 11 | 22.98 / 23.74 | 326.3 / 335.6 |
+| B | 24 | Trace | 99.96 | 4 | 22.35 | 317.7 |
+| B | 24 | Sampled | 99.57 | 2 | 23.60 | 334.3 |
+
+Guest speed is emulated time divided by wall time. Slow fields took more than twice the nominal field duration (about 33.37 ms). A run can stay below that threshold for every field and still fall short of real time. Within each scene the controller poll count, input hash, arithmetic mode and all six guest clock spans matched within the replay tolerances. Block counts can still vary. All trials used worker execution and zero GPU readbacks.
+
+In a separate two-core pilot, sampling the whole browser dropped A from 97.61% to 79.44% and B from 95.09% to 67.74% of real time. Those four runs are excluded from the tables. The targeted sampler still perturbs playback. The largest two-core gap was about 3.7 percentage points in B. Use the trace-only rows to judge speed.
+
+| Scene | CPUs | Fields | Count | Samples | CPU s | Generated % | Dispatch group % | FP helpers % | Interpreter + memory % | JIT + timing % | Unknown % |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 2 | all | 2880 | 35,070 | 43.81 | 52.9 | 33.7 | 0.3 | 6.0 | 1.0 | 4.2 |
+| A | 2 | slow | 112 | 2,512 | 2.93 | 51.6 | 33.1 | 0.3 | 5.9 | 1.2 | 5.5 |
+| A | 24 | all | 1440 | 24,516 | 25.75 | 52.7 | 35.8 | 0.3 | 7.3 | 0.9 | 1.8 |
+| B | 2 | all | 2880 | 38,640 | 46.72 | 31.8 | 35.4 | 13.1 | 11.8 | 1.4 | 3.1 |
+| B | 2 | slow | 19 | 533 | 0.57 | 23.4 | 30.9 | 10.0 | 8.2 | 6.5 | 17.8 |
+| B | 24 | all | 1440 | 22,434 | 23.60 | 30.9 | 37.3 | 13.4 | 13.4 | 0.8 | 1.8 |
+
+Percentages are shares of measured guest thread CPU, pooled by summing CPU time across the indicated fields. The slow rows are subsets. The remaining share comprises other recognized core code and measured CPU before interpreter entry. The six sampled runs retained 120,660 active samples. Of 8,640 sampled fields, 151 had no active sample and kept their active CPU time in the unknown group. The largest difference between the trace and native elapsed time at a field boundary was 1.07 ms.
+
+| Scene | CPUs | Dispatcher % | Runner % | Cache lookup % | Combined CPU s per replay | Combined ns per compiled block entry |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 2 | 15.7 | 12.6 | 5.4 | 7.39 | 25.9 |
+| A | 24 | 16.5 | 13.6 | 5.7 | 9.21 | 27.0 |
+| B | 2 | 19.3 | 11.7 | 4.4 | 8.27 | 25.0 |
+| B | 24 | 21.4 | 11.8 | 4.1 | 8.80 | 26.3 |
+
+The last column normalizes the combined estimate by the measured number of compiled block entries. It includes dispatch work for interpreted code too. It cannot measure the latency of an individual call. The samples cover the guest CPU worker only, excluding other threads such as the browser compiler and GPU workers.
+
+</details>
+
 ## Phase 3R restart latency and generated WebAssembly
 
 **Keep the current scheduler and JIT policy.** In the 12 traced worker trials, 276 slow fields followed a stop. The interval from RetroArch's resume request until interpreter entry accounted for 49.7 ms of their 11.31 s total (0.44%). About 3.06 s elapsed before the request and 8.20 s after entry, including 7.11 s of guest thread CPU time. Another 42 slow fields had no stop. The next useful measurements are CPU time by subsystem after entry and the timing of field requests.
@@ -617,7 +669,7 @@ JS
 Rebuild the [guest profiles](#profiling-by-emulated-field) before tracing. Start with an ordinary replay of the same checkpoint to check the effect of tracing. On Linux, choose two logical CPUs on different physical cores and repeat without `taskset` for the unrestricted comparison.
 
 ```sh
-unset BENCH_TRACE BENCH_CONTROL BENCH_SEGMENTS BENCH_SECONDS
+unset BENCH_CPU BENCH_TRACE BENCH_CONTROL BENCH_SEGMENTS BENCH_SECONDS
 export BENCH_PROFILE=guest BENCH_HOLD_A=1
 taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker
 BENCH_TRACE=1 taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker webgpu
@@ -642,6 +694,27 @@ The whole recording also includes `slowResumed` for slow intervals starting at a
 | `guest.thread.maxSkewMs` | Largest absolute difference between native elapsed time and trace elapsed time at a field boundary, relative to the first boundary. |
 
 The trace cannot distinguish a thread waiting to be scheduled from one waiting on a lock. Time before a resume includes the effects of normal pacing. It cannot be treated as time a different scheduling policy would recover.
+
+### Sampling CPU time inside Dolphin
+
+Use the [guest build](#profiling-by-emulated-field) and the same local disc and checkpoint for both commands. Rebuild older guest packages once to include the digest of the linked core’s symbol map. Keep the trace-only run as a control and repeat in reverse order.
+
+```sh
+unset BENCH_CPU BENCH_CONTROL BENCH_SEGMENTS BENCH_SECONDS
+export BENCH_PROFILE=guest BENCH_HOLD_A=1 BENCH_TRACE=1
+taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker
+BENCH_CPU=1 taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker
+```
+
+The [worker selector](test/guest-worker.mjs) uses Chromium’s DevTools Protocol to sample the local player’s Emscripten pthreads for 400 ms before restore. It requires one worker with `CachedInterpreter::Run` on the stack. Only that worker is sampled during replay, at a requested interval of 1 ms. The [reader](test/guest-cpu.mjs) verifies the core by finding `Run` and its child `ExecuteOneBlock` in the same WebAssembly module. Generated modules can reuse core function indices. The linker map stays on the test host and the report contains no raw stacks.
+
+Each nonempty [thread summary](#tracing-slow-guest-fields) gains a `cpuProfile`. The reader aligns V8 sample times with field marks on Chromium’s monotonic wall clock. It excludes warmup, forced `mark` samples and samples before interpreter re-entry. A sample on a field boundary belongs to the following field.
+
+- `beforeEntryCpuMs` measures guest thread CPU from a stop boundary to interpreter entry. Continuous fields contribute zero here.
+- `estimatedMs` divides each field’s remaining measured guest CPU time in proportion to its active samples. Add these estimates and `beforeEntryCpuMs` to recover the summary’s `cpuMs`.
+- `samples` counts retained samples. Fields with none increment `unsampledFields` and assign their remaining CPU to `unknown`. Unresolved stacks also contribute to `unknown`.
+
+The first enclosing cache lookup, JIT, timing or selected floating-point helper includes its callees. Otherwise the leaf determines the group. `generated` covers separate WebAssembly modules under the guest loop. `dispatch` and `runner` cover the dispatcher and block runner themselves, including inlined work. `interpreter` and `memory` count selected helper functions. Other recognized core leaves go to `other`. Inlined operations cannot be isolated. Sampling can change execution and wall-clock samples can overrepresent blocked work. Use these shares to choose experiments. They cannot predict speedups.
 
 ## Reading the results
 
