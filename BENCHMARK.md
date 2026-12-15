@@ -2,6 +2,29 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 3N sustained playback
+
+The [browser platform](emulatorjs/README.md#retroarch-worker) now adjusts the audio reserve when the scheduled queue runs low. It checks driver space before mixing, smooths field requests near the display rate and uses the fork’s game pacer for faster displays.
+
+Scene A had no measurable time without scheduled audio in either final trial. Its median scheduling lead rose by 9–10 ms. Scene B varied substantially under load. Neither scene shows a consistent improvement in guest speed or the 99th percentile interval between new frame tags.
+
+| Scene | Worker | Guest speed | Audio gaps in 120 s | Median lead | Rejected frames | New tags/s | P99 interval | Image changes/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 3M | 97.00% | 60.01 ms | 23.00 ms | 0 | 53.77 | 33.50 ms | 53.70 |
+| A | 3N first | 96.41% | 0.00 ms | 33.16 ms | 0 | 53.54 | 34.49 ms | 53.47 |
+| A | 3N repeat | 97.68% | 0.00 ms | 32.22 ms | 0 | 54.39 | 33.48 ms | 51.00 |
+| B | 3M | 98.11% | 43.32 ms | 23.15 ms | 0 | 58.46 | 33.36 ms | 16.54 |
+| B | 3N first | 85.28% | 1,003.83 ms | 29.90 ms | 0 | 50.85 | 35.19 ms | 17.52 |
+| B | 3N repeat | 97.93% | 4.21 ms | 32.22 ms | 0 | 58.34 | 33.36 ms | 19.58 |
+
+These [stability runs](#measuring-audio-and-presentation) used Chromium 145 on the Phase 3I machine, direct WebGPU, the dedicated worker, 60 Hz browser callbacks and 44.1 kHz output. Each fresh browser loaded the same NTSC checkpoint for its scene, warmed up for five seconds and repeated the four-second steering sequence with A held. The baseline ran A then B. The final build ran B, A, A, B. All runs used the worker for every profiled call. There were no GPU readbacks, skipped draws, missing pipelines or missing bind groups.
+
+The first final B trial recorded 967.62 ms of gaps in its first 30 seconds. Its longest individual gap was 24.60 ms. Whole-machine CPU use peaked at 92% during that window. CPU use averaged roughly 48% there and 10% in the same window of the repeat. The final runs sampled host CPU once per second, with approximate alignment to playback. Host load and scene changes can both affect the results. These observations cannot attribute a stall to a specific cause.
+
+In the second minute of B, the repeat submitted about 60 new tags per second while the sampled image changed only once every two seconds. The full trial includes that low-motion stretch. A sustained gameplay comparison would need a longer active scene. A averaged at least 48 sampled changes per second in every final window.
+
+Two intermediate trials per scene used the reserve without the capacity check or larger recovery pulls. A recorded 1,734.02 and 2,092.12 ms uncovered with 863 and 1,116 rejected stereo frames. B recorded 8.20 and 3,019.90 ms with zero and 395 rejected frames. The final runs limited 208–352 pulls each before mixing and recorded zero rejected frames. Both final A runs logged one source restart even with zero measurable gaps. The driver and schedule tests measure different events. Listening quality, device latency and physical high-refresh playback remain unverified.
+
 ## Phase 3M platform comparison
 
 The [browser platform](emulatorjs/README.md#ownership-and-extension-points) dispatches input early, then sends video and audio in order on one browser call. That reduces synchronous browser trips from three to two per completed worker field. The probes kept per-swap diagnostics enabled on both builds. Ordinary direct playback no longer needs those messages.
@@ -178,16 +201,21 @@ Confirm the scene and appropriate controls before interpreting the results. Scri
 
 ### Measuring audio and presentation
 
-Use the regular EmulatorJS build with either direct mode. For example, after setting the disc and checkpoint paths above, run the worker for one minute.
+Use the regular EmulatorJS build with either direct mode. After setting the disc and checkpoint paths above, run the worker for two minutes.
 
 ```sh
-BENCH_PROFILE=stability BENCH_SECONDS=60 BENCH_HOLD_A=1 npm run bench:gamecube -- emulatorjs-worker
+BENCH_PROFILE=stability BENCH_SECONDS=120 BENCH_HOLD_A=1 npm run bench:gamecube -- emulatorjs-worker
 ```
 
 This measures elapsed playback. Steering updates avoid synchronous guest checks. The browser regression suite checks controller mapping separately. Use the [field replay](#profiling-by-emulated-field) to compare fixed amounts of guest work.
 
+Trials of at least a minute also report [delivery windows](test/stability.mjs). The benchmark divides each trace into equal parts, one per full 30 seconds requested. A two-minute run produces four windows. Analysis runs after playback without pausing the guest at each boundary. Each clock uses its own measured span. A gap crossing a boundary contributes its duration on each side. A swap at the boundary belongs to the later window. The whole-run percentiles include unsplit gaps.
+
+Compare `windows[].changedHz` with `windows[].newHz` to see how the rate of sampled image changes compares with new frame submissions. A title can submit new frames while displaying a mostly static menu. The guest tick counter requires a synchronization point, so guest speed is reported for the whole trial only.
+
 - [Audio coverage](test/audio-schedule.mjs) merges scheduled Web Audio buffer intervals, including cancellations and overlaps. `uncoveredMs` counts time with no buffer scheduled on the OpenAL context clock. Lead measures how far ahead a buffer was scheduled. Actual speaker latency, audible glitches and the fidelity of repeated sound require separate checks.
 - `audio.driver` counts stereo frames submitted, rejected and discarded during suspension at the output rate. Added and trimmed frames use the mixer's 48 kHz rate. A restart counts a stopped source that had already started playing. The test rejects a changed or suspended context, resets and an entirely silent sample.
+- `audio.driver.limited` counts pulls reduced to fit the available slots. `refills` counts pulls that exceeded the normal one-third correction during recovery. A pull can satisfy both conditions. Older players omit both counters.
 - [Presentation timing](test/presentation.mjs) uses the replay worker's swap timestamps and frame tags. `newHz` counts new tags per wall second. A repeated tag, a dropped swap and an unchanged sampled image represent different events. The browser independently samples canvas changes. Both gap distributions include the time before the first change and after the last. Neither probe measures physical monitor refresh.
 
 ### Profiling direct WebGPU
