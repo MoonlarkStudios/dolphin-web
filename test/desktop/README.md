@@ -89,18 +89,26 @@ npm run --silent bench:desktop -- unlimited reverse trace swap fp
 npm run --silent bench:desktop -- paced forward trace swap fp
 ```
 
-The separate `guard` build changes the conditions for emitting exact
-single-precision arithmetic. It uses the baseline interpreter and byte
-swap. The guest still falls back for exceptional operands, unavailable FP
-hardware and pending faults on the new path. To repeat this comparison, use
-the same two saves for the following commands, alternating the order.
+The `--guard` build packages two standalone variants for `fmadds`, `fmuls`
+and `fsubs`. Both keep the baseline byte swap and interpreter. They extend
+the original machine-state check to allow exact arithmetic when the FPU
+is on, traps are masked and no data-storage or program fault is pending.
+The existing checks for exceptional values still apply.
+
+- `guard` (mode 6) evaluates the extra conditions on every eligible operation.
+- `fallback` (mode 7) checks them only when the original test fails.
+
+Rebuild older Phase 4C `--guard` packages once. Their manifests contain only
+the eager control. The runner requires both variants to be present with
+distinct WASM digests even when selecting just one. Repeat the comparisons
+on each checkpoint, alternating the order.
 
 ```sh
 npm run build:guest-guard
 npm run check:upgrade
-npm run --silent bench:desktop -- unlimited forward trace guard
-npm run --silent bench:desktop -- unlimited reverse trace guard
-npm run --silent bench:desktop -- paced reverse trace guard
+npm run --silent bench:desktop -- unlimited forward trace guard fallback
+npm run --silent bench:desktop -- unlimited reverse trace guard fallback
+npm run --silent bench:desktop -- paced reverse trace guard fallback
 ```
 
 Each build command writes a fresh manifest. To package all experiments
@@ -113,28 +121,30 @@ node scripts/package-emulatorjs.mjs --guest-profile --fast --codegen --guard --d
 
 The upgrade check runs the [differential tests](../guest-oracle.mjs) on
 the baseline and every packaged standalone experiment. To repeat just
-those tests, run `node test/guest-oracle.mjs swap fp`. These synthetic
+the guard comparison, run `node test/guest-oracle.mjs guard fallback`. These synthetic
 programs need no disc. Each must compile in full and agree with Dolphin's
 interpreter on the resulting state and memory. The swap build must also
 produce a smaller WASM module for the mixed load/store program.
 
 The same tests count actual calls to the generated block's `env.fp` import
 on selected inputs. This catches an inactive optimization even if the
-result is correct. When `guard` is packaged, the suite also runs a seeded
-sweep of the three operations with both MSR exception modes, individual
-trap enables and pending faults. It runs with fusion off and repeats with
-fusion on when the Node runtime supports it. These checks finish before
-timed browser trials.
+result is correct. The two guards should make the same import calls, so
+the tests also check the emitted instructions around the three branches.
+Each guard runs a seeded sweep of the three operations with varying MSR
+exception bits, individual trap enables and pending faults. It runs with
+fusion off and repeats with fusion on when the Node runtime supports it.
+These checks finish before timed browser trials.
 
-To repeat the broader Phase 4C sweep, run the pinned differential driver
-with `fused=0`. Repeat with `fused=1` only when the targeted test reports
+To repeat the broader Phase 4D sweep, run the pinned differential driver
+with `fused=0`. Add the `swap` and `fp` folders for the Phase 4C codegen
+comparison. Repeat with `fused=1` only when the targeted test reports
 `fused=true` on that Node runtime. Check the compared, exception and
 uncompiled counts independently. The sweep allows programs to fall back
 to the interpreter.
 
 ```sh
 fused=0
-for folder in emulatorjs-build/guest emulatorjs-build/guest/swap emulatorjs-build/guest/fp emulatorjs-build/guest/guard
+for folder in emulatorjs-build/guest emulatorjs-build/guest/guard emulatorjs-build/guest/fallback
 do
   node "$DOLPHIN_SOURCE/tests/jit-oracle-fuzz.mjs" --core "$folder" \
     --seed 2060 --per-instruction 12 --programs 300 --fma 512 \

@@ -1031,7 +1031,15 @@ BENCH_CONTROL=unlimited npm run bench:gamecube -- webgpu
 BENCH_CONTROL=unlimited BENCH_CPU=1 npm run bench:gamecube -- webgpu
 ```
 
-Build with `npm run build:guest-fast` before adding `BENCH_VARIANT=fast` to either standalone command. For `BENCH_VARIANT=swap` or `BENCH_VARIANT=fp`, use `npm run build:guest-codegen`. For `BENCH_VARIANT=guard`, use `npm run build:guest-guard`. The [desktop runner](test/desktop/README.md) covers combined builds and matched native comparisons.
+For standalone experiments, build the corresponding package before setting `BENCH_VARIANT` on either command. The [desktop runner](test/desktop/README.md) covers combined builds and matched native comparisons.
+
+| `BENCH_VARIANT` | Build command | Change from baseline |
+| --- | --- | --- |
+| `fast` | `npm run build:guest-fast` | Direct block exit |
+| `swap` | `npm run build:guest-codegen` | Rotate-based byte swap |
+| `fp` | `npm run build:guest-codegen` | Direct calls to three FP handlers |
+| `guard` | `npm run build:guest-guard` | Evaluate extra FP conditions eagerly |
+| `fallback` | `npm run build:guest-guard` | Evaluate the same conditions only after the original check fails |
 
 The [worker selector](test/guest-worker.mjs) uses Chromium’s DevTools Protocol to sample the local player’s Emscripten pthreads for 400 ms before restore. It checks the browser context and the standalone script URL or linked player's blob origin. Exactly one worker must show `CachedInterpreter::Run` with child `ExecuteOneBlock` in the same WebAssembly module. Only that worker is sampled during replay, at a requested interval of 1 ms. The [reader](test/guest-cpu.mjs) checks that the same script owns the loop during replay because generated modules can reuse core function indices. The linker map stays on the test host and the report contains no raw stacks.
 
