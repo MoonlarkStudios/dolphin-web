@@ -2,6 +2,41 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 3Q performance experiments
+
+### Guest execution under contention
+
+In scene A's two baseline runs, 138 of 441 fields after a stop were slow (31.3%), compared with 15 of 2,439 continuous fields (0.62%). This reproduces the Phase 3P association. A stop can coincide with changes in the guest workload, so these counts alone cannot establish its cost.
+
+The two scheduling changes kept RetroArch's two-field queue and required a separate frontend call for every field. Neither change consistently improved both checkpoints.
+
+- Starting a stopped guest before dispatching output increased scene A's p99 field time in both trials. Scene B averaged 93.54% speed against a 96.32% baseline.
+- Waking RetroArch when the queue freed a slot reduced slow fields in A in both trials, but speed fell slightly. In B both trials had more slow fields and a higher p99.
+- The x64 JIT strategy reduced A's slow fields from 153 to 127 across two runs and lowered its p99 both times. Guest CPU time moved in opposite directions between trials. B lost 2.49 percentage points of speed in one run and 0.04 in the other. This warrants more x64 testing before changing the policy.
+- A 4 ms GPU replay budget triggered five yields in A and four in B. B also had two overruns. With one run per scene and no consistent speed improvement, this remains an exploratory measurement.
+
+<details>
+<summary>All 18 guest replays</summary>
+
+Each trial used the same guest-profile binary, before the audio change, with the [field replay and tracing method](#profiling-by-emulated-field). Chromium 145 and its children were restricted to two logical CPUs on separate physical cores. Whole-host CPU use peaked at 13% in one-second samples. These runs test contention within the assigned CPUs. They did not reproduce Phase 3P's heavy background load.
+
+The first block ran default, early resume, queue wake and x64 in A, then the reverse in B. The second block reversed each order, with the GPU trial before A and after B. Paired values follow trial order within each control. Every run used a fresh process and 300 warmup fields. All 1,440 measured fields per run matched on controller hash, poll count, arithmetic mode and six guest clock spans within tolerance. Slow means over 33.37 ms. The final column counts slow fields immediately following a stop.
+
+| Scene | Control | Speed % | Guest CPU s | p99 ms | Slow fields | Slow after stop |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| A | Default | 97.70 / 97.46 | 21.17 / 21.59 | 44.62 / 46.18 | 75 / 78 | 70 / 68 |
+| A | early-resume | 97.60 / 98.46 | 21.52 / 20.45 | 46.43 / 47.78 | 73 / 85 | 61 / 80 |
+| A | wake-slot | 97.12 / 97.05 | 21.46 / 21.19 | 42.61 / 45.53 | 60 / 74 | 50 / 64 |
+| A | regshape-x64 | 97.31 / 98.13 | 21.73 / 21.39 | 41.90 / 44.05 | 67 / 60 | 60 / 56 |
+| A | replay-4 | 97.81 | 21.31 | 45.01 | 82 | 72 |
+| B | Default | 95.86 / 96.78 | 22.67 / 22.57 | 27.98 / 28.56 | 7 / 5 | 3 / 2 |
+| B | early-resume | 93.52 / 93.56 | 23.08 / 23.03 | 27.87 / 29.20 | 4 / 5 | 2 / 4 |
+| B | wake-slot | 91.63 / 96.43 | 23.71 / 22.58 | 30.01 / 29.27 | 9 / 8 | 7 / 5 |
+| B | regshape-x64 | 93.37 / 96.74 | 23.03 / 22.34 | 28.24 / 28.15 | 5 / 6 | 4 / 4 |
+| B | replay-4 | 94.21 | 22.68 | 27.60 | 6 | 3 |
+
+</details>
+
 ## Phase 3P guest execution stalls
 
 The worker showed two patterns. In scene A under lighter host load, slow fields clustered immediately after the adapter stopped the guest. During high host load, both scenes also had many slow fields with no stop. The production scheduler is unchanged.
