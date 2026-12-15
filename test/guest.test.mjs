@@ -24,7 +24,9 @@ function replay() {
     blocks:(0xffffff00 + i * 100000000) >>> 0, compiles:10 + i * 5, compile:i * 500,
     gpuWait:1234 + i * 1000000, gpuWaits:50 + i * 2, discWait:i * 250
   }));
-  return {samples, warmup:300, fields:1440, polls:1740, hash:123, fieldP95Ms:25,
+  const timeline = Array.from({length:1441}, (_, i) =>
+    [100 + i * 5000 / 240, i * 1000 / 240, 1234 + i * 1000000 / 240]).flat();
+  return {samples, warmup:300, fields:1440, polls:1740, hash:123, timeline,
     headroom:1, mask:0x8270000, fused:1};
 }
 
@@ -66,4 +68,31 @@ test('guest measurement rejects missing input, stalled execution and incomplete 
   const data = replay();
   data.samples[1].ticks = data.samples[0].ticks;
   assert.throws(() => guestMetrics(data), /Missing CPU progress/);
+});
+
+test('long guest fields retain their own throttle and GPU waits across period boundaries', () => {
+  const data = replay();
+  // Delay 15 fields in one period, compensating in the following fields.
+  for (let i = 241; i < 271; i += 2) data.timeline[3 * i] += 16;
+  const {guest} = guestMetrics(data);
+  assert.equal(guest.slowFields, 15);
+  assert.equal(guest.slowThresholdMs, 1000 / 30);
+  assert.deepEqual(guest.periods.map(p => p.slowFields), [0, 15, 0, 0, 0, 0]);
+  assert.equal(guest.slowWallMs.toFixed(1), '552.5');
+  assert.equal(guest.slowSleepMs.toFixed(4), '0.0625');
+  assert.equal(guest.slowGpuWaitMs.toFixed(1), '62.5');
+  assert.equal(guest.fieldP95Ms.toFixed(2), '20.83');
+  assert.equal(guest.fieldP99Ms.toFixed(2), '36.83');
+  assert.equal(guest.fieldMaxMs.toFixed(2), '36.83');
+});
+
+test('guest timelines reject stale builds, nonnumeric values, resets and mismatched boundaries', () => {
+  for (const timeline of [undefined, [], [1, 2, 3]]) {
+    assert.throws(() => guestMetrics({...replay(), timeline}), /Invalid guest timeline/);
+  }
+  for (const [index, value] of [[6, 1], [7, 1], [8, 1], [720, 9999], [5, null]]) {
+    const data = replay();
+    data.timeline[index] = value;
+    assert.throws(() => guestMetrics(data), /timeline/);
+  }
 });

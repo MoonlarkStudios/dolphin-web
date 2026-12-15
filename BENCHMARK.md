@@ -288,7 +288,11 @@ The [CPU-thread probe](test/guest-profile.h) starts on a successful state load. 
 
 The probe measures wall time and guest ticks at the same field boundaries. The driver compares the number and rolling hash of controller 1 polls (field index, button mask and steering), including warmup, and checks each period's tick span within 81,000 ticks. Run both targets in one command for these checks. Across invocations compare the same fields in the JSON. Matching inputs and clock spans cannot guarantee identical game behavior in a dual-threaded emulator.
 
-Use `guest` for measured counters. It includes compiled block entries, compilation time, throttle sleep, waits in FlushGpu and disc completion waits. These cover specific parts of execution. Zero FlushGpu wait leaves other GPU stalls possible. The 95th percentile is the interval between guest fields on the host clock. Browser, RetroArch and presentation diagnostics include warmup and message delivery, so their totals cover a longer window. This mode does not sample the canvas or establish displayed FPS.
+Use `guest` for measured counters. It includes compiled block entries, compilation time, throttle sleep, waits in FlushGpu and disc completion waits. Browser, RetroArch and presentation diagnostics include warmup and message delivery, so their totals cover a longer window. This mode does not sample the canvas or establish displayed FPS.
+
+The test build records the wall clock and two CPU-thread counters at every field boundary. It sends them after capture and the driver verifies all seven snapshots before summarizing. Rebuild both profiling binaries when the trace format changes.
+
+Each period and the whole replay report the 95th percentile, 99th percentile and longest wall interval between fields. A slow field exceeds twice the mean emulated field duration, about 33.37 ms for NTSC. `slowWallMs` sums the entire duration of these fields. `slowSleepMs` and `slowGpuWaitMs` count only throttle sleep and FlushGpu waits within those fields. The remaining time can include guest execution, scheduling delays and other waits. Zero FlushGpu wait leaves other GPU stalls possible.
 
 The controls share the same instrumented worker binary. `legacy` restores a zero interpreter mask and scalar multiply-add. `zero-mask` retains the machine's probed multiply-add path. `scalar` retains the standalone interpreter policy. Every run reads back both settings from the core. On machines without verified fused rounding the scalar control already matches the default.
 

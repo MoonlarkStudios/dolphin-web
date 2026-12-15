@@ -34,13 +34,49 @@ export function loadGuestAssets(linked, read) {
 }
 
 export const guestControls = new Map([['zero-mask', 1], ['scalar', 2], ['legacy', 3]]);
+const periodFields = 240;
 
-export function guestMetrics({samples, fields, warmup, polls, hash, fieldP95Ms, headroom, mask, fused}, control = 0) {
+// Read the CPU thread's wall clock (ms), throttle sleep and FlushGpu (µs)
+// after capture. Validate the trace against the independent period snapshots.
+function fieldIntervals(timeline, samples, fields) {
+  if (!Array.isArray(timeline) || timeline.length !== 3 * (fields + 1) ||
+      !timeline.every(n => Number.isFinite(n) && n >= 0))
+    throw Error('Invalid guest timeline. Rebuild the guest profile.');
+  const intervals = [];
+  for (let i = 0; i <= fields; ++i) {
+    const j = i * 3;
+    if (i % periodFields === 0) {
+      const s = samples[i / periodFields];
+      if (s.wall !== timeline[j] || s.sleep !== timeline[j + 1] || s.gpuWait !== timeline[j + 2])
+        throw Error('Guest timeline disagrees with period counters');
+    }
+    if (!i) continue;
+    const prior = j - 3;
+    const wall = timeline[j] - timeline[prior];
+    const sleep = (timeline[j + 1] - timeline[prior + 1]) / 1000;
+    const gpuWait = (timeline[j + 2] - timeline[prior + 2]) / 1000;
+    if (wall < 0 || sleep < 0 || gpuWait < 0) throw Error('Guest timeline counter reset');
+    intervals.push({wall, sleep, gpuWait});
+  }
+  return intervals;
+}
+
+function fieldStats(intervals, threshold) {
+  const gaps = intervals.map(f => f.wall).sort((a, b) => a - b);
+  const percentile = p => gaps[Math.ceil(p * gaps.length) - 1];
+  const slow = intervals.filter(f => f.wall > threshold);
+  const sum = key => slow.reduce((total, f) => total + f[key], 0);
+  return {
+    fieldP95Ms:percentile(.95), fieldP99Ms:percentile(.99), fieldMaxMs:gaps.at(-1),
+    slowFields:slow.length, slowWallMs:sum('wall'), slowSleepMs:sum('sleep'), slowGpuWaitMs:sum('gpuWait')
+  };
+}
+
+export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused}, control = 0) {
   if (mask !== (control & 1 ? 0 : 0x8270000) || ![0, 1].includes(fused) || ((control & 2) && fused))
     throw Error('Guest JIT configuration mismatch');
-  if (fields !== 1440 || warmup !== 300 || samples?.length !== 7 || headroom !== 1 ||
-      !Number.isSafeInteger(polls) || polls < 1 || !Number.isInteger(hash) || (hash >>> 0) !== hash ||
-      !Number.isFinite(fieldP95Ms) || fieldP95Ms <= 0)
+  if (fields !== 6 * periodFields || warmup !== 300 || samples?.length !== 7 || headroom !== 1 ||
+      !Number.isSafeInteger(polls) || polls < 1 || !Number.isInteger(hash) || (hash >>> 0) !== hash)
     throw Error('Incomplete guest profile');
   const periods = samples.slice(1).map((s, i) => {
     const prior = samples[i];
@@ -65,8 +101,15 @@ export function guestMetrics({samples, fields, warmup, polls, hash, fieldP95Ms, 
     [key, periods.reduce((sum, row) => sum + row[key], 0)]));
   const seconds = totals.wallMs / 1000;
   const guestSeconds = totals.ticks / 486000000;
+  const intervals = fieldIntervals(timeline, samples, fields);
+  const slowThresholdMs = 2 * guestSeconds * 1000 / fields;
+  for (const [i, row] of periods.entries()) {
+    const start = i * periodFields;
+    Object.assign(row, fieldStats(intervals.slice(start, start + periodFields), slowThresholdMs));
+  }
   return {seconds, speedPercent:guestSeconds * 100 / seconds,
-    guest:{fields, warmup, polls, hash, mask, fused, fieldP95Ms, guestSeconds, ...totals, periods}};
+    guest:{fields, warmup, polls, hash, mask, fused, guestSeconds, ...totals,
+      slowThresholdMs, ...fieldStats(intervals, slowThresholdMs), periods}};
 }
 
 export function compareGuest(first, next) {

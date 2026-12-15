@@ -29,8 +29,9 @@ struct Replay {
   unsigned field = 0, polls = 0;
   u32 hash = 2166136261u;
   std::array<Sample, periods + 1> samples{};
-  std::array<double, periods * period> gaps{};
-  double previous = 0;
+  // Wall time and two counters owned by the CPU thread, including the
+  // warmup boundary. Keep adjacent samples together until after capture.
+  std::array<double, 3 * (periods * period + 1)> timeline{};
 };
 static Replay replay;
 static void end_field();
@@ -86,13 +87,14 @@ static void end_field() {
   if (!replay.active || ++replay.field < warmup) return;
   const double now = emscripten_get_now();
   const unsigned index = replay.field - warmup;
-  if (index) replay.gaps[index - 1] = now - replay.previous;
-  replay.previous = now;
+  const auto& h = DolphinWeb::Headroom::g_stats;
+  replay.timeline[3 * index] = now;
+  replay.timeline[3 * index + 1] = h.cpu_sleep_us;
+  replay.timeline[3 * index + 2] = h.flush_gpu_wait_us;
   if (index % period) return;
   replay.samples[index / period] = snapshot(now);
   if (index != periods * period) return;
   replay.active = false;
-  std::sort(replay.gaps.begin(), replay.gaps.end());
   // No IPC or logging inside the window. No addresses, IDs or game data.
   EM_ASM({ globalThis.dolphinSamples = []; });
   for (auto& s : replay.samples) {
@@ -102,10 +104,11 @@ static void end_field() {
     }, s.wall, s.ticks, s.sleep, s.gpuWait, s.gpuWaits, s.blocks, s.compiles, s.compile, s.discWait);
   }
   EM_ASM({
-    console.log('[guest-profile]' + JSON.stringify({samples:globalThis.dolphinSamples,
-      warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, fieldP95Ms:$4, headroom:$5,
-      mask:$6, fused:$7}));
-  }, warmup, index, replay.polls, replay.hash, replay.gaps[index * 95 / 100 - 1],
-     DolphinWeb::Headroom::g_stats.on, GetCachedInterpreterDisableMask(), DolphinWeb_FusedMadd());
+    const first = $4 >>> 3;
+    const timeline = Array.from(HEAPF64.subarray(first, first + $5));
+    console.log('[guest-profile]' + JSON.stringify({samples:globalThis.dolphinSamples, timeline,
+      warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, headroom:$6, mask:$7, fused:$8}));
+  }, warmup, index, replay.polls, replay.hash, replay.timeline.data(), replay.timeline.size(),
+     h.on, GetCachedInterpreterDisableMask(), DolphinWeb_FusedMadd());
 }
 }  // namespace guest_profile
