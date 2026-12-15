@@ -1,16 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Same clock inputs and production policy on both targets. No wall clock,
 // Dolphin, RetroArch or audio device. Only the test reports each decision.
+#include "../platform/field-clock.h"
 #include "../emulatorjs/platform/pacing.h"
 
 #ifdef __wasm__
 __attribute__((import_module("env"), import_name("observe")))
 extern void observe(int due, unsigned requested, unsigned accepted);
+__attribute__((import_module("env"), import_name("observe_deadlines")))
+extern void observe_deadlines(double now, double regular, double recovery);
 #else
 #include <stdio.h>
 static void observe(int due, unsigned requested, unsigned accepted)
 {
    printf("%d %u %u\n", due, requested, accepted);
+}
+
+static void observe_deadlines(double now, double regular, double recovery)
+{
+   // Preserve every bit of the double when Node reads the native reference.
+   printf("%.17g %.17g %.17g\n", now, regular, recovery);
 }
 #endif
 
@@ -50,6 +59,25 @@ void replay(void)
                observe(due, requested, accepted);
             }
          }
+
+   // Feed both timer policies the same turns, independent of any display.
+   for (unsigned f = 0; f < sizeof(rates) / sizeof(*rates); ++f)
+   {
+      browser_deadline_clock regular = {0}, recovery = {0};
+      const double period = 1000.0 / rates[f];
+      double now = 0;
+      for (int i = 0; i < 600; ++i)
+      {
+         now += period + (i % 2 ? 0.75 : -0.75);
+         if (i == 100) now += 73;
+         if (i == 200) now += 60000;
+         if (i == 300) now = 0;
+         if (i == 400) regular.active = recovery.active = false;
+         observe_deadlines(now,
+               browser_next_deadline(&regular, now, period, false),
+               browser_next_deadline(&recovery, now, period, true));
+      }
+   }
 }
 
 #ifndef __wasm__

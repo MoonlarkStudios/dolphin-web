@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "../platform/field-clock.h"
 #include "../emulatorjs/platform/pacing.h"
 #include <cassert>
 #include <cmath>
@@ -34,6 +35,46 @@ static void check_field_clock() {
       fields += due;
       assert(std::abs(fields - (i + 1) * fps / 60) < 1);
     }
+  }
+}
+
+static void check_deadline_clock() {
+  // Reproduce the original worker's deadlines, including a long stall.
+  browser_deadline_clock baseline{};
+  const double ntsc = 1001.0 / 60;
+  auto next = [&](double now) { return browser_next_deadline(&baseline, now, ntsc, false); };
+  assert(next(0) == ntsc);
+  assert(next(17) == 2 * ntsc);
+  assert(next(500) == 500);
+  assert(next(504) > 516);
+  baseline.active = false;
+  assert(next(510) == 510 + ntsc);
+
+  for (bool recovery : {false, true}) {
+    // Ordinary jitter on a timer must not accumulate into drift.
+    for (double period : {20.0, 1001.0 / 60, 1000.0 / 72}) {
+      browser_deadline_clock clock{};
+      for (int i = 0; i < 7200; ++i) {
+        const double start = i * period + (i % 2) * 2;
+        const double next = browser_next_deadline(&clock, start, period, recovery);
+        assert(std::abs(next - (i + 1) * period) < 1e-6);
+      }
+      clock.active = false;
+      assert(browser_next_deadline(&clock, 90, period, recovery) == 90 + period);
+    }
+
+    browser_deadline_clock clock{};
+    auto advance = [&](double now) { return browser_next_deadline(&clock, now, 20, recovery); };
+    assert(advance(0) == 20);
+    assert(advance(45) == (recovery ? 40 : 45)); // five milliseconds late
+    assert(advance(49) == (recovery ? 60 : 65));
+    assert(advance(149) == (recovery ? 129 : 149)); // maximum short stall
+    assert(advance(150) == (recovery ? 149 : 169));
+    assert(advance(151) == (recovery ? 169 : 189)); // bounded catch-up
+    assert(advance(252) == (recovery ? 272 : 252)); // gap over 100 ms
+    assert(advance(0) == (recovery ? 20 : 272)); // clock rewind
+    clock.active = false;
+    assert(advance(3) == 23);
   }
 }
 
@@ -107,6 +148,7 @@ static void check_delivery(int rate, int fps) {
 
 int main() {
   check_field_clock();
+  check_deadline_clock();
   check_audio_demand();
   for (int rate : {44100, 48000})
     for (int fps : {50, 60})

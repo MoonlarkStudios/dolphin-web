@@ -11,7 +11,7 @@
 #include "browser.h"
 #include <stdatomic.h>
 #include <stdbool.h>
-#include "pacing.h"
+#include "../../platform/field-clock.h"
 
 extern void emscripten_mainloop(void);
 extern bool EJS_PAUSED;
