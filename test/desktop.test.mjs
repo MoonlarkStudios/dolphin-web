@@ -110,6 +110,12 @@ test('paired replays require matching inputs, clock spans, arithmetic, speed and
   const standalone = {...paced, target:'webgpu', guest:{...paced.guest, dispatch:0}};
   const linked = {...paced, target:'emulatorjs-worker', guest:{...paced.guest, speed:0, dispatch:0}};
   comparePlayers([paced, standalone, linked], false);
+  const direct = {...linked, target:'direct'};
+  comparePlayers([paced, standalone, linked, direct], false, {direct:true});
+  assert.throws(() => comparePlayers([paced, standalone, linked], false, {direct:true}), /target/);
+  assert.throws(() => players(true, [], true), /pacing/);
+  assert.throws(() => comparePlayers([paced, standalone, linked, {...direct, guest:standalone.guest}],
+    false, {direct:true}), /playback/);
   assert.throws(() => comparePlayers([paced, standalone], false), /target/);
   assert.throws(() => comparePlayers([native, browser, linked], true), /target/);
   const partial = structuredClone(linked);

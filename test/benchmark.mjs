@@ -3,6 +3,8 @@
 import { chromium } from 'playwright';
 import { statSync } from 'node:fs';
 import { serve } from '../scripts/serve.mjs';
+import { browserEngine } from '../scripts/browser-engine.mjs';
+import { summarizePresentation } from './presentation.mjs';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { measureCanvas } from './measure-canvas.mjs';
 import { observeAudioSchedule } from './audio-schedule.mjs';
@@ -24,6 +26,8 @@ if (!disc || !state) throw Error('Set GAMECUBE_DISC and GAMECUBE_STATE to a matc
 const targets = process.argv.length > 2 ? process.argv.slice(2) : ['emulatorjs', 'webgpu'];
 const profile = process.env.BENCH_PROFILE;
 const guest = profile === 'guest';
+if (targets.includes('direct') && !guest)
+  throw Error('Use BENCH_PROFILE=guest with the direct browser host');
 const traceGuest = process.env.BENCH_TRACE === '1';
 const sampleCpu = process.env.BENCH_CPU === '1';
 if (process.env.BENCH_CPU !== undefined &&
@@ -52,7 +56,7 @@ if (guest) {
 if (control !== undefined && (!profile || targets.some(t => !controls.get(control)?.includes(t))))
   throw Error('Invalid BENCH_CONTROL for this profile and target. See BENCHMARK.md.');
 if (profile !== undefined && (!['on', 'no-capture', 'guest', 'stability'].includes(profile) ||
-    targets.some(target => !['webgpu', 'emulatorjs-webgpu', 'emulatorjs-worker'].includes(target))))
+    targets.some(target => !['webgpu', 'emulatorjs-webgpu', 'emulatorjs-worker', 'direct'].includes(target))))
   throw Error('BENCH_PROFILE requires on, no-capture, guest or stability and direct WebGPU targets only');
 const renderers = new Map([
   ['emulatorjs', 'software'],
@@ -60,8 +64,8 @@ const renderers = new Map([
   ['emulatorjs-worker', 'webgpu-worker'],
   ['emulatorjs-readback', 'webgpu-readback']
 ]);
-if (targets.some(target => !renderers.has(target) && !['webgpu', 'software'].includes(target))) {
-  throw Error('Expected emulatorjs, emulatorjs-worker, emulatorjs-webgpu, emulatorjs-readback, webgpu or software');
+if (targets.some(target => !renderers.has(target) && !['webgpu', 'software', 'direct'].includes(target))) {
+  throw Error('Expected emulatorjs, emulatorjs-worker, emulatorjs-webgpu, emulatorjs-readback, webgpu, direct or software');
 }
 if (statSync(state).size <= 28 || statSync(state).size > 64 * 1024 * 1024 - 28)
   throw Error('Invalid checkpoint size');
@@ -82,6 +86,7 @@ async function startStandalone({renderer, holdA}) {
       game.setPad(0, {buttons});
     },
     audioRunning:() => game.metrics().audioRunning,
+    audioUnderruns:() => game.metrics().audioUnderruns,
     close:() => game.close()
   };
 }
@@ -140,11 +145,24 @@ async function startRetroArch({holdA, stability}) {
   };
 }
 
+// Only the loopback Playwright context can substitute the instrumented
+// engine. Never serve it through the direct demo.
+function directAssets() {
+  const {js, wasm} = browserEngine(true);
+  const headers = {'Cross-Origin-Embedder-Policy':'require-corp', 'Cache-Control':'no-store'};
+  const body = traceGuest ? Buffer.concat([Buffer.from('globalThis.dolphinGuestTrace=true;\n'), js]) : js;
+  return {assets:new Map([
+    ['/player/engine.js', {body, headers, contentType:'text/javascript'}],
+    ['/player/engine.wasm', {body:wasm, headers, contentType:'application/wasm'}]
+  ])};
+}
+
 async function trial(target, url, browser) {
   const linked = renderers.has(target);
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   const errors = [];
-  const {assets, symbols} = guest ? guestAssets({linked, trace:traceGuest, sampleCpu, variant}) : {};
+  const {assets, symbols} = target === 'direct' ? directAssets() :
+    guest ? guestAssets({linked, trace:traceGuest, sampleCpu, variant}) : {};
   if (control === 'replay-4') installReplayBudget(assets);
   const result = Promise.withResolvers();
   let optionalCacheAbsent = false;
@@ -202,7 +220,7 @@ async function trial(target, url, browser) {
     await page.evaluate(startRetroArch, {holdA, stability});
   } else {
     await page.locator('#disc').setInputFiles(disc);
-    await page.evaluate(startStandalone, {renderer:target, holdA});
+    await page.evaluate(startStandalone, {renderer:target === 'direct' ? 'webgpu' : target, holdA});
   }
   const bootMs = Math.round(performance.now() - launch);
   if (errors.length) throw Error(errors[0]);
@@ -226,7 +244,7 @@ async function trial(target, url, browser) {
   return {
     target, browser:browser.version(), bootMs, holdA, ...(control && {control}),
     ...(variantName && {variant:variantName}),
-    ...(!linked && {optionalCacheAbsent}),
+    ...(!linked && target !== 'direct' && {optionalCacheAbsent}),
     ...(linked && {discShared:write.shared, discWriteMs:Math.round(write.ms*100)/100,
       startupBackingMiB:Math.round(backingStorageSize/1048576)}),
     ...metrics
@@ -235,7 +253,8 @@ async function trial(target, url, browser) {
 
 async function measureSegment(target, page, browser, cdp, result, symbols) {
   const linked = renderers.has(target);
-  const gpuMode = linked && renderers.get(target) !== 'software';
+  const browserHost = target === 'direct';
+  const gpuMode = browserHost || (linked && renderers.get(target) !== 'software');
   const finishCpu = symbols && await beginGuestCpu(browser, cdp, symbols, {linked});
   const finishTrace = traceGuest && await beginGuestTrace(browser);
   await page.evaluate(async () => {
@@ -245,13 +264,16 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
     await window.scene.restore(bytes);
   });
   if (!guest) await page.waitForTimeout(5000);
-  const gpuStats = () => page.evaluate(() => window.EJS_emulator.Module.presentation.stats);
+  if (browserHost) await page.waitForFunction(() =>
+    document.querySelector('#view iframe').contentWindow.directStats?.epoch > 0);
+  const gpuStats = () => page.evaluate(() => window.EJS_emulator?.Module.presentation.stats ??
+    document.querySelector('#view iframe').contentWindow.directStats);
   const before = gpuMode && await gpuStats();
   const replay = control === 'replay-4' && await beginReplayBudget(page);
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
   const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control),
-    {linked, finishTrace, finishCpu, variant, pacing:control})
+    {linked:linked || browserHost, finishTrace, finishCpu, variant, pacing:control})
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
   if (stability) Object.assign(metrics, summarizeStability(metrics.audio, metrics.presentation, seconds));
@@ -261,15 +283,23 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
       throw Error('RetroArch ran on the wrong thread');
   }
   if (gpuMode) {
+    if (browserHost) {
+      const {from, to} = metrics.profile;
+      await page.waitForFunction(end => document.querySelector('#view iframe').contentWindow.swaps.at(-1)?.at > end, to);
+      const frames = await page.evaluate(() => document.querySelector('#view iframe').contentWindow.swaps);
+      metrics.profile.presentation = summarizePresentation({from, to, frames});
+      delete metrics.profile.from;
+      delete metrics.profile.to;
+    }
     const after = await gpuStats();
     if (!before?.active || !after?.active || !before.epoch || before.epoch !== after.epoch)
       throw Error('WebGPU replay unavailable');
-    const direct = target === 'emulatorjs-webgpu' || target === 'emulatorjs-worker';
+    const direct = browserHost || target === 'emulatorjs-webgpu' || target === 'emulatorjs-worker';
     if (before.direct !== direct || after.direct !== direct) throw Error('Wrong presentation path');
     const gpu = {direct};
     if (replay) gpu.replay = await replay();
     if (segments > 1) gpu.epoch = before.epoch;
-    if (stability) {
+    if (stability || browserHost) {
       for (const key of ['dropped', 'byTimer', 'byLate', 'byNoBeginFrame']) {
         gpu[key] = after[key] - before[key];
         if (!Number.isSafeInteger(gpu[key]) || gpu[key] < 0) throw Error('Invalid presentation counter ' + key);
@@ -287,7 +317,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
 }
 
 async function run(target) {
-  const server = await (renderers.has(target) ? serveEmulatorJS() : serve());
+  const server = await (renderers.has(target) ? serveEmulatorJS() : serve(0, {direct:target === 'direct'}));
   let browser, timer;
   try {
     browser = await chromium.launch(chromiumOptions());

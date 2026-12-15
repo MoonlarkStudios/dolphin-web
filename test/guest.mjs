@@ -156,7 +156,7 @@ function emissionDelta(first, last, maxGprs) {
 export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused,
   control:active, dispatch, speed, syncOnIdle}, control = 0,
   {marks, linked = false, cpu, variant, pacing} = {}) {
-  // RetroArch owns pacing in the linked build, even at zero Dolphin throttle.
+  // In both engine-linked builds the frontend owns pacing at zero Dolphin throttle.
   const unlimited = pacing === 'unlimited';
   const sync = unlimited || pacing === 'sync-idle';
   if ((linked && sync) || speed !== (linked || unlimited ? 0 : 1))

@@ -56,6 +56,34 @@ clock for the same VI window, for example
 `npm run --silent bench:desktop -- unlimited forward trace`. Compare these
 trials separately. The native probe uses the thread CPU clock in both modes.
 
+### Include the direct browser host
+
+Build the [direct player](../../browser/README.md) and its separate instrumented
+engine. Use `--direct` for paced comparisons. This adds a fourth player after
+the EmulatorJS worker in forward order and before it in reverse order.
+
+```sh
+npm run build:direct
+npm run build:browser-probe
+npm run --silent bench:desktop -- paced forward trace --direct
+npm run --silent bench:desktop -- paced reverse trace --direct
+```
+
+The runner checks the probe digest before substitution in a fresh Playwright
+context. Only this context sees the instrumented engine. The direct host and
+the EmulatorJS worker budget fields externally with Dolphin's throttle off.
+Both report the guest CPU clock, break and resume marks, and code generation
+counters. The direct target supports ordinary and trace runs. It has no CPU
+sampling or uncapped mode.
+
+Use the six guest intervals for speed and CPU comparisons. The browser profile
+also observes swaps and AudioWorklet underrun events after restore, including
+warmup. The first five wall seconds can span fewer fields on slow machines.
+Each underrun counts a short worklet callback, so a single gap can account for
+many events. The timer does not measure audio fidelity or input latency.
+
+### Sample CPU time or compare compiler variants
+
 Use `cpu` in place of `trace` for sampled browser CPU profiles. The profiler
 identifies the active emulation pthread before restore and verifies its
 WASM script again during replay. Sampling affects timings. Use the ordinary

@@ -47,12 +47,14 @@ export function desktopMetrics(stdout, unlimited) {
   };
 }
 
-export function players(unlimited, variants = []) {
+export function players(unlimited, variants = [], direct = false) {
+  if (direct && unlimited) throw Error('The direct browser host owns field pacing');
   if (new Set(variants).size !== variants.length || variants.some(name => !standaloneVariants.has(name)))
     throw Error('Expected distinct standalone variants from ' + [...standaloneVariants.keys()].join(', '));
   // RetroArch budgets VI fields even when Dolphin reports a zero speed cap.
   const targets = ['desktop', 'webgpu', ...variants.map(name => 'webgpu-' + name)];
   if (!unlimited) targets.push('emulatorjs-worker');
+  if (direct) targets.push('direct');
   return targets;
 }
 
@@ -65,8 +67,8 @@ export function candidateName(target) {
 // straddle a sample boundary. Throughput needs matched work. During paced
 // playback missed pictures are a result in their own right, so report them
 // but reject a sustained shortfall of more than 10% in any four-second span.
-export function comparePlayers(results, unlimited, {variants = [], sampleCpu = false} = {}) {
-  const targets = players(unlimited, variants);
+export function comparePlayers(results, unlimited, {variants = [], sampleCpu = false, direct = false} = {}) {
+  const targets = players(unlimited, variants, direct);
   const reference = results.find(row => row.target === 'desktop');
   if (results.length !== targets.length || !targets.every(t => results.some(row => row.target === t)))
     throw Error('Missing or duplicate benchmark target');
@@ -83,7 +85,8 @@ export function comparePlayers(results, unlimited, {variants = [], sampleCpu = f
             Math.abs(p.newPresents - period) <= tolerance &&
             Math.abs(p.newPresents - reference.guest.periods[i].newPresents) <= tolerance))
       throw Error('Mismatched fresh pictures for the 60 Hz replay in ' + target);
-    if (guest.syncOnIdle !== unlimited || guest.speed !== (unlimited || target === 'emulatorjs-worker' ? 0 : 1))
+    const hostPaced = target === 'emulatorjs-worker' || target === 'direct';
+    if (guest.syncOnIdle !== unlimited || guest.speed !== (unlimited || hostPaced ? 0 : 1))
       throw Error('Mismatched playback settings');
     compareGuest(reference.guest, guest);
   }

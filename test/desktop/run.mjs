@@ -7,12 +7,15 @@ import {candidateName, comparePlayers, desktopMetrics, players} from './metrics.
 
 const [mode, order = 'forward', ...variants] = process.argv.slice(2);
 if (!['paced', 'unlimited'].includes(mode) || !['forward', 'reverse'].includes(order))
-  throw Error('Expected paced|unlimited [forward|reverse] [trace|cpu] [variants...]');
+  throw Error('Expected paced|unlimited [forward|reverse] [trace|cpu] [--direct] [variants...]');
 const probe = ['trace', 'cpu'].includes(variants[0]) ? variants.shift() : undefined;
 const trace = probe !== undefined;
 const sampleCpu = probe === 'cpu';
 const unlimited = mode === 'unlimited';
-const targets = players(unlimited, variants);
+const direct = variants[0] === '--direct';
+if (direct) variants.shift();
+if (direct && sampleCpu) throw Error('The direct probe supports trace only');
+const targets = players(unlimited, variants, direct);
 const dir = 'emulatorjs-build/desktop';
 const exe = join(dir, 'runtime/dolphin-emu-nogui');
 const env = {...process.env};
@@ -31,11 +34,14 @@ const sources = ['GAMECUBE_DISC', 'GAMECUBE_STATE'].map(key => {
 
 // Each browser verifies its own assets. Also reject switching to a different
 // guest build between players, even if both builds have valid manifests.
-const manifest = 'emulatorjs-build/guest/digests.json';
-const build = readFileSync(manifest);
-sources.push(() => {
-  if (!build.equals(readFileSync(manifest))) throw Error('Guest build changed during comparison');
-});
+const manifests = ['emulatorjs-build/guest/digests.json'];
+if (direct) manifests.push('libretro-build/browser-probe/engine.json');
+for (const manifest of manifests) {
+  const build = readFileSync(manifest);
+  sources.push(() => {
+    if (!build.equals(readFileSync(manifest))) throw Error('Guest build changed during comparison');
+  });
+}
 
 function launch(executable, args, overrides, timeout) {
   const child = spawnSync(executable, args, {env:{...env, ...overrides}, stdio:['ignore', 'pipe', 'inherit'],
@@ -117,5 +123,5 @@ for (const target of targets) {
 }
 for (const check of sources) check();
 verify();
-comparePlayers(results, unlimited, {variants, sampleCpu});
+comparePlayers(results, unlimited, {variants, sampleCpu, direct});
 console.log(JSON.stringify({mode, order, trace, sampleCpu, results}));

@@ -37,6 +37,15 @@ export function observeStandalone(control) {
     constructor(...args) {
       super(...args);
       this.addEventListener('message', ({data}) => {
+        if (data?.type === 'ready' && data.direct) {
+          window.directStats = {direct:true, active:true, frames:0, readbacks:0, epoch:0};
+          window.swaps = [];
+        }
+        if (window.directStats && data?.type === 'frame') ++window.directStats.readbacks;
+        if (window.directStats && data?.type === 'presented') {
+          window.swaps.push({kind:data.kind, at:data.at});
+          Object.assign(window.directStats, data, {frames:window.directStats.frames + 1});
+        }
         if (!Number.isFinite(data?.presentationLifetimeFrameCount) ||
             !Number.isFinite(data.ppcWasmBlockRunCount)) return;
         window.workerSample = {
@@ -53,12 +62,28 @@ export function observeStandalone(control) {
 export function installProfile(mode) {
   const core = window.EJS_emulator?.Module;
   const player = document.querySelector('#view iframe')?.contentWindow;
+  if (player?.directStats) {
+    window.scene.startProfile = () => {
+      const start = window.scene.audioUnderruns();
+      const now = () => performance.timeOrigin + performance.now();
+      const from = now();
+      let early;
+      setTimeout(() => { early = window.scene.audioUnderruns() - start; }, 5000);
+      return {stop:() => ({audioUnderruns:window.scene.audioUnderruns() - start,
+        firstFiveSeconds:early, from, to:now()})};
+    };
+    return;
+  }
   // Guest-timed and sustained trials do not drain the CPU at input changes.
   // Never sample its plain block counter there. Guest mode has its own
   // on-thread block measurements and stability measures the output instead.
   const readBlocks = !core || (mode !== 'guest' && mode !== 'stability');
   const sample = () => core ? {blocks:readBlocks ? core._GetPpcWasmBlockRunCount() : 0} : player.workerSample;
   window.scene.startProfile = () => {
+    const underruns = window.scene.audioUnderruns?.();
+    let early;
+    if (underruns !== undefined && mode === 'guest')
+      setTimeout(() => { early = window.scene.audioUnderruns() - underruns; }, 5000);
     const first = sample();
     if (!first || (core ? !core._DolphinWeb_Profile(1) : typeof player.jitOffThread !== 'boolean'))
       throw Error('Profile unavailable');
@@ -97,6 +122,8 @@ export function installProfile(mode) {
         gaps.sort((a, b) => a - b);
         return {
           ...(readBlocks && {blocks}), inputMs, animationCallbacks:gaps.length + 1,
+          ...(underruns !== undefined && {audioUnderruns:window.scene.audioUnderruns() - underruns,
+            firstFiveSeconds:early}),
           animationGapP95Ms:gaps[Math.ceil(gaps.length * 0.95) - 1],
           animationGapsOver25Ms:gaps.filter(ms => ms > 25).length,
           ...(core ? {run} : {presentations, jitOffThread:player.jitOffThread})
