@@ -134,11 +134,13 @@ function emissionDelta(first, last, maxGprs) {
 
 export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused,
   control:active, dispatch, speed, syncOnIdle}, control = 0,
-  {marks, linked = false, cpu, variant, unlimited = false} = {}) {
+  {marks, linked = false, cpu, variant, pacing} = {}) {
   // RetroArch owns pacing in the linked build, even at zero Dolphin throttle.
-  if ((linked && unlimited) || speed !== (linked || unlimited ? 0 : 1))
+  const unlimited = pacing === 'unlimited';
+  const sync = unlimited || pacing === 'sync-idle';
+  if ((linked && sync) || speed !== (linked || unlimited ? 0 : 1))
     throw Error('Unexpected Dolphin speed limit. Rebuild the guest profile.');
-  if (syncOnIdle !== unlimited) throw Error('Unexpected guest GPU synchronization');
+  if (syncOnIdle !== sync) throw Error('Unexpected guest GPU synchronization');
   const expectedMask = control & 1 ? 0 : (0x8270000 | (control & 4 ? 1 << 28 : 0));
   if (mask !== expectedMask || ![0, 1].includes(fused) || ((control & 2) && fused))
     throw Error('Guest JIT configuration mismatch');
@@ -206,7 +208,7 @@ export function compareGuest(first, next) {
   if (first.fused !== next.fused) throw Error('Different fused arithmetic capability');
 }
 
-export async function measureGuest(page, result, control, {linked, finishTrace, finishCpu, variant, unlimited}) {
+export async function measureGuest(page, result, control, {linked, finishTrace, finishCpu, variant, pacing}) {
   await page.evaluate(() => {
     if (!window.scene.audioRunning()) throw Error('Audio is suspended');
     window.probe = window.scene.startProfile();
@@ -218,7 +220,7 @@ export async function measureGuest(page, result, control, {linked, finishTrace, 
   });
   const marks = finishTrace && await finishTrace();
   const cpu = finishCpu && await finishCpu();
-  const metrics = guestMetrics(JSON.parse(raw), control, {marks, linked, cpu, variant, unlimited});
+  const metrics = guestMetrics(JSON.parse(raw), control, {marks, linked, cpu, variant, pacing});
   // The browser probe surrounds the native window. Its counters include
   // warmup and IPC latency, so never use them to calculate guest rates.
   return {...metrics, profile:{captureVideo:false, includesWarmup:true, ...profile}};

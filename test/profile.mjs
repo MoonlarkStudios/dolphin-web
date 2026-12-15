@@ -14,14 +14,13 @@ export function observeStandalone(control) {
   if (window === window.top || location.pathname !== '/player/frame.html') return;
   const inline = control === 'inline-jit';
   const unlimited = control === 'unlimited';
-  if (inline || unlimited) {
+  const sync = unlimited || control === 'sync-idle';
+  if (inline || sync) {
     const url = new URL(location.href);
     if (inline) url.searchParams.set('jitoffthread', '0');
-    if (unlimited) {
-      url.searchParams.set('speed', 'unlimited');
-      // Let the GPU finish outstanding work before the CPU skips idle time.
-      url.searchParams.set('synconidle', '1');
-    }
+    if (unlimited) url.searchParams.set('speed', 'unlimited');
+    // Let the GPU finish outstanding work before the CPU skips idle time.
+    if (sync) url.searchParams.set('synconidle', '1');
     history.replaceState(history.state, '', url);
   }
   window.Worker = class extends Worker {
@@ -29,7 +28,7 @@ export function observeStandalone(control) {
       if (message?.type === 'load') {
         const {jitOffThread, noJitCache} = message.payload;
         if (jitOffThread !== !inline || noJitCache) throw Error('Unexpected worker JIT settings');
-        if (unlimited && (message.payload.emulationSpeed !== 0 || !message.payload.syncOnSkipIdle))
+        if (sync && (message.payload.emulationSpeed !== (unlimited ? 0 : 1) || !message.payload.syncOnSkipIdle))
           throw Error('Unexpected worker speed limit or GPU synchronization');
         window.jitOffThread = jitOffThread;
       }

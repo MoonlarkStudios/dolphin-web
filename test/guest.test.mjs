@@ -77,7 +77,7 @@ function replay(speed = 1) {
 }
 
 test('unlimited standalone replay rejects a speed cap, missing probe or throttle sleep', () => {
-  const unlimited = {unlimited:true};
+  const unlimited = {pacing:'unlimited'};
   assert.throws(() => guestMetrics(replay(), 0, unlimited), /speed limit/);
   assert.throws(() => guestMetrics({...replay(), speed:undefined}), /speed limit/);
   assert.throws(() => guestMetrics(replay(0), 0, {...unlimited, linked:true}), /speed limit/);
@@ -88,6 +88,9 @@ test('unlimited standalone replay rejects a speed cap, missing probe or throttle
   for (const s of data.samples) s.sleep = 0;
   for (let i = 1; i < data.timeline.length; i += 3) data.timeline[i] = 0;
   assert.equal(guestMetrics(data, 0, unlimited).guest.speed, 0);
+  const paced = {...replay(), syncOnIdle:true};
+  assert.equal(guestMetrics(paced, 0, {pacing:'sync-idle'}).guest.speed, 1);
+  assert.throws(() => guestMetrics(paced, 0, unlimited), /speed limit/);
 });
 
 test('a stalled video period invalidates an otherwise healthy guest replay', () => {

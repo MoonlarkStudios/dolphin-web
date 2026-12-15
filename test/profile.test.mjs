@@ -82,6 +82,16 @@ test('unlimited playback keeps the requested renderer and checks worker speed', 
   load(0);
 });
 
+test('the sync-only control keeps the speed cap', () => {
+  const frame = standaloneFrame('sync-idle');
+  assert.equal(frame.location.search, '?video=wgpu&synconidle=1');
+  const worker = new frame.Worker();
+  const load = emulationSpeed => worker.postMessage({type:'load',
+    payload:{jitOffThread:true, emulationSpeed, syncOnSkipIdle:true}});
+  assert.throws(() => load(0), /speed limit/);
+  load(1);
+});
+
 test('standalone probe checks the requested compiler mode and counts through a JIT wrap', () => {
   const frame = standaloneFrame('inline-jit');
   assert.equal(frame.location.search, '?video=wgpu&jitoffthread=0');

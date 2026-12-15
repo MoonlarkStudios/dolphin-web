@@ -44,6 +44,7 @@ const controls = new Map([['inline-jit', ['webgpu']]]);
 for (const key of gpuBudgets.keys()) controls.set(key, directTargets);
 if (guest) {
   controls.set('unlimited', ['webgpu']);
+  controls.set('sync-idle', ['webgpu']);
   for (const key of [...guestControls.keys(), ...dispatchVariants.keys(), 'replay-4'])
     controls.set(key, ['emulatorjs-worker']);
 }
@@ -248,7 +249,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
   const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control),
-    {linked, finishTrace, finishCpu, variant, unlimited:control === 'unlimited'})
+    {linked, finishTrace, finishCpu, variant, pacing:control})
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
   if (stability) Object.assign(metrics, summarizeStability(metrics.audio, metrics.presentation, seconds));
