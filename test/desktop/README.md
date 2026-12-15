@@ -1,0 +1,93 @@
+# Comparing native Dolphin with the browser players
+
+This local Linux x86-64 benchmark compares two NTSC GameCube scenes that
+normally produce one new picture per video field. Supply your own disc and
+a trusted raw state from the pinned browser player. Keep the state, disc
+and raw reports private. Use an isolated machine with no competing builds
+or GPU workloads when recording timings.
+
+## Build
+
+Start with the [EmulatorJS source build](../../emulatorjs/README.md#qualify-an-upstream-change)
+including the guest profile and standalone player. For native Dolphin use
+Clang or GCC, CMake, Ninja, Python 3, Git, tar and the Linux NoGUI development
+dependencies, including X11, XInput, XRandR, libudev and ALSA. Run from the
+project root, with `DOLPHIN_SOURCE` pointing at the same port checkout.
+
+```sh
+CC=clang CXX=clang++ JOBS=6 npm run build:desktop
+python3 -B test/desktop/build.py --verify
+```
+
+The [builder](build.py) reads the [nested Dolphin revision](../../scripts/runtime.json)
+and exports Git objects recursively at the exact submodule commits. This
+keeps the port's modified working files out of the native engine. It applies
+the [probe](probe.patch) in a disposable source tree and builds a Release
+NoGUI player. The executable, system data and hashes stay under the ignored
+`emulatorjs-build/desktop/`. A failed rebuild invalidates the previous
+receipt. The native build requires no disc or save.
+
+## Run
+
+Use an X11 display with hardware Vulkan and a browser with hardware WebGPU.
+The native window opens at 640 × 480. Each native process gets a temporary
+user directory, dual-core JIT64, HLE audio with zero desktop volume, 1×
+internal resolution and VSync off. Browser processes use the existing
+[guest replay](../../BENCHMARK.md#profiling-by-emulated-field).
+
+```sh
+export GAMECUBE_DISC=/absolute/path/to/disc.rvz
+export GAMECUBE_STATE=/absolute/path/to/checkpoint.sav
+export DOLPHIN_LINUX_GPU=1
+npm run --silent bench:desktop -- unlimited forward
+npm run --silent bench:desktop -- paced reverse
+npm run --silent bench:desktop -- unlimited reverse
+npm run --silent bench:desktop -- paced forward
+```
+
+Swap the first player on the next scene. `forward` starts with desktop,
+then standalone WebGPU and, in paced mode, the EmulatorJS worker. `reverse`
+inverts that order. The runner clears inherited `BENCH_*` controls, checks
+the same files before and after each trial and emits one JSON record to
+stdout only after the comparison passes. It writes progress to stderr.
+
+Append `trace` after the order to collect Chromium's emulation-thread CPU
+clock for the same VI window, for example
+`npm run --silent bench:desktop -- unlimited forward trace`. Compare these
+trials separately. The native probe uses the thread CPU clock in both modes.
+
+| Mode | What runs | Question |
+| --- | --- | --- |
+| `unlimited` | Native and standalone with Dolphin's throttle off and `SyncOnSkipIdle` on | How quickly can each complete the same work with GPU progress synchronized? |
+| `paced` | All three with `SyncOnSkipIdle` off, desktop and standalone at 1×, RetroArch admitting worker fields | How close to real time is each player and how many fresh pictures does Dolphin produce? |
+
+The two modes differ in both pacing and GPU synchronization. Use the following
+standalone control to change only synchronization from the paced baseline.
+
+```sh
+BENCH_PROFILE=guest BENCH_HOLD_A=1 BENCH_CONTROL=sync-idle npm run --silent bench:gamecube -- webgpu
+```
+
+## What the checks establish
+
+- The desktop reader handles two signed 32-bit offsets in the browser's FIFO
+  state. It bounds them, requires complete consumption of the state and
+  leaves the ordinary native and undo formats alone. This narrow adapter
+  applies only to the test build and the requested browser replay.
+- Both probes start after successful restore and [share the input generator](../guest-replay.h).
+  They warm up for 300 fields, then measure six 240-field periods. The runner
+  compares controller polls, input hash, fused arithmetic capability and each
+  period's emulated ticks with the [browser tolerance](../guest.mjs). The input
+  hash covers delivered commands. It cannot identify a game or prove identical
+  guest memory, pixels, sound or controller latency.
+- `newPresents` counts nonduplicate Dolphin XFB presentations. A guest can
+  finish every field and controller poll while rendering only duplicates.
+  [Comparison checks](metrics.mjs) allow one picture of boundary variation
+  in each uncapped period. Paced playback reports repeated pictures and rejects
+  a shortfall above 10% in any period. These checks are specific to 60 Hz
+  scenes. Use [the stability measurements](../../BENCHMARK.md#measuring-audio-and-presentation)
+  to measure browser delivery and scheduled audio.
+- Speed is emulated time divided by elapsed wall time. Each field interval
+  runs from one emulated video interrupt to the next. A slow field exceeds
+  twice the mean emulated duration. Native `cpuMs` measures only the emulation
+  thread. Never divide it by browser wall time to infer a compiler speedup.

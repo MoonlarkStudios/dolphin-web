@@ -2,6 +2,55 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4A desktop comparison
+
+**Desktop Dolphin completed the matched uncapped replay 15.0–15.2 times faster in scene A and 12.2–12.3 times faster in B.** During normal playback the EmulatorJS worker reached 93–94% of real time in A and 99% in B. In A the standalone browser and the worker both repeated pictures. Changing the frontend alone is unlikely to close the throughput gap.
+
+The [paired runner](test/desktop/README.md) used the two existing checkpoints, Chromium 145 with hardware WebGPU, and a Release build of native Dolphin NoGUI at the [same underlying revision](scripts/runtime.json), with JIT64, X11 and hardware Vulkan. All 24 logical CPUs were available. Each trial used a fresh process. Both probes ran 300 warmup fields then 1,440 measured fields, about 24.024 emulated seconds. Each cell lists the forward and reverse orders, respectively. Forward starts with desktop and finishes with the browser players. The first order alternated between scenes.
+
+### Uncapped throughput
+
+Both builds used dual-core mode with idle synchronization enabled and the Dolphin throttle disabled. Each produced 240 fresh XFB presentations in each of six periods. No throttle sleep was recorded in the browser. RetroArch controls guest admission independently of the Dolphin speed setting, so the linked player is excluded from this comparison.
+
+| Scene | Desktop elapsed s | Standalone WASM elapsed s | Desktop / WASM throughput | Desktop guest CPU s |
+| --- | ---: | ---: | ---: | ---: |
+| A | 1.86 / 1.89 | 28.32 / 28.25 | 15.21× / 14.98× | 1.79 / 1.81 |
+| B | 1.89 / 1.91 | 23.06 / 23.40 | 12.18× / 12.28× | 1.80 / 1.81 |
+
+The ratio uses unrounded elapsed times for equal guest progress. It covers the whole player, including different CPU backends, graphics APIs, audio paths, presentation and the browser port's patches. The desktop CPU column measures only its emulation thread. These results cannot isolate the cost of the compiler, the browser or WebGPU.
+
+### Paced playback
+
+All players used the current browser setting with idle synchronization off. Desktop and standalone used Dolphin's normal 1× cap. The worker used the normal RetroArch scheduler. Each field interval ends at an emulated video interrupt. A slow field took over 33.37 ms. A fresh picture is a nonduplicate XFB presentation inside Dolphin. The [separate stability test](#measuring-audio-and-presentation) measures what reaches the browser and how much sound is queued.
+
+| Scene | Player | Real time % | Fresh pictures | Field p99 ms | Slow fields |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A | Desktop | 100.00 / 100.00 | 1440 / 1440 | 16.71 / 16.70 | 0 / 0 |
+| A | Standalone WASM | 91.09 / 94.15 | 1364 / 1355 | 23.70 / 23.97 | 3 / 0 |
+| A | EmulatorJS worker | 93.33 / 94.23 | 1363 / 1364 | 25.29 / 23.29 | 2 / 1 |
+| B | Desktop | 100.00 / 100.00 | 1440 / 1438 | 16.70 / 16.71 | 0 / 0 |
+| B | Standalone WASM | 100.13 / 100.05 | 1440 / 1440 | 22.72 / 22.93 | 1 / 1 |
+| B | EmulatorJS worker | 99.08 / 99.16 | 1440 / 1440 | 23.61 / 23.70 | 2 / 3 |
+
+The 20 measured runs matched controller polls, replay hash, fused arithmetic capability and all six guest clock spans within the existing tolerance. This checks replay inputs and guest time. Graphics progress needs its own check. During initial uncapped desktop trials with idle synchronization disabled, the clock and input tests passed despite **zero fresh pictures** in the measured window. Those trials were discarded. The runner now checks every period for nonduplicate graphics work.
+
+### What happens if only GPU synchronization changes?
+
+One additional paced standalone run per scene enabled `BENCH_CONTROL=sync-idle` and kept the 1× speed limit. A produced 1,440 fresh pictures at 84.30% speed. That works out to 50.5 fresh pictures per wall second, below the 51.7 and 53.1 with the existing policy. B delivered 1,440 at 99.94%. Keep the existing production settings. The synchronization control is useful for measuring comparable work across backends.
+
+### Emulation-thread CPU time
+
+One additional uncapped pair per scene traced [Chromium thread timestamps](test/guest-trace.mjs) over the same interval as the native thread clock. A ran desktop first and B ran standalone first. All four produced 1,440 fresh pictures. The largest discrepancy between browser trace intervals and the guest wall clock was 1.05 ms or less. Keep these instrumented comparisons separate from the untraced table.
+
+| Scene | Desktop CPU s | WASM CPU s | WASM elapsed s | WASM off CPU s | WASM time in GPU flush s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A | 1.785 | 27.768 | 28.335 | 0.567 | 0.447 |
+| B | 1.833 | 23.101 | 23.297 | 0.196 | 0.098 |
+
+During this workload the browser guest thread spent 98.0% and 99.2% of elapsed time on CPU. GPU flush duration overlaps the other columns. These readings include any spinning and host work on that thread. They do not identify which functions consumed the time.
+
+**Next experiment.** Profile block dispatch and generated code with the same uncapped settings. [Phase 3S](#phase-3s-cpu-time-inside-dolphin) found substantial dispatch cost under different scheduling conditions. Preserve the arithmetic and input checks, compare CPU time per guest second, then retest paced playback for fresh pictures and slow fields before promoting a change.
+
 ## Phase 3T compiled block dispatch
 
 **Keep direct block dispatch experimental.** In the traced two-core replays it reduced measured guest CPU time by 5.8% in scene A and 5.0% in B. Mean guest speed rose by 0.90 and 3.24 percentage points respectively. A also had 20% more slow fields. Both traced two-core comparisons of A showed this tradeoff, including the repeat in reverse order. With all 24 logical CPUs available, direct dispatch reduced guest CPU time by 5.2% in A and 5.6% in B in a single pair per scene.

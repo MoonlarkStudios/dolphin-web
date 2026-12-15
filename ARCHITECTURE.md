@@ -1,6 +1,6 @@
 # A browser host for Dolphin
 
-**Proposal.** Build a first-party worker implementation of the private
+**Direction.** Build a first-party worker implementation of the private
 [`Engine` interface](src/session.ts). Keep [`openGameCube`](src/index.ts) and
 `GameCubeSession` stable. Callers should be able to switch implementations
 without changing their disc, controls, storage or error handling.
@@ -16,6 +16,25 @@ PowerPC compiler, threading support and WebGPU command stream available.
 Keep port-specific imports and asset paths in one integration layer.
 Replace the [broad JavaScript staging rule](scripts/host-sources.mjs) for
 the new host with an explicit dependency list and test it against a clean build.
+
+## Implemented in Phase 4A
+
+[`FieldControl`](engine/field-control.h) owns admission and CPU stop
+acknowledgements in the Libretro builds. It has no Dolphin, Emscripten,
+Libretro or browser dependencies. The frontend still chooses when to ask
+for work. The [Dolphin adapter](libretro/core.cpp) supplies the concrete
+CPU break, wait and resume operations and pumps host jobs while waiting.
+
+An empty queue can still have a running CPU. If the next request arrives
+before the guest spends its last credit, execution continues. Otherwise
+the host waits for the break request **and** an idle CPU before restarting.
+Draining blocks reentrant submissions even when a wait services other jobs.
+A timeout retires the queue until a fresh boot. The [native tests](test/field-control.cpp)
+force each ordering and hold a break in flight while the host tries to resume.
+
+The current adapter still publishes the latest controller values. Binding a
+pad snapshot to an accepted field is a future change. The [desktop comparison](BENCHMARK.md#phase-4a-desktop-comparison)
+injects input on the emulated CPU thread and cannot establish input latency.
 
 ## Target dependencies
 
@@ -44,11 +63,10 @@ engine implementation. A session loads only one of those builds.
 | Browser devices | Own the audio output and WebGPU device. Keep command replay on the GPU worker and exchange bulk data through shared memory. | Check zero GPU readbacks in direct mode, audio continuity, device loss and stale output after restore. |
 | Pinned Dolphin port | Execute guest code, emulate hardware, produce GPU commands and translate shaders. | Verify source provenance and replay fixed guest inputs before changing the engine pin. |
 
-## Engine contract
+## Proposed engine contract
 
-Start by moving field control out of [`libretro/core.cpp`](libretro/core.cpp).
-The first test should cover `end_field`, `finish_field` and a concurrent
-request to continue. Keep the upstream CPU and video event APIs behind
+Move the remaining Dolphin callbacks and lifetime management out of
+[`libretro/core.cpp`](libretro/core.cpp). Keep CPU and video event APIs behind
 the C++ adapter. Expose a small versioned C interface with fixed-width
 values and explicit status codes. Keep browser, Libretro and Dolphin types
 out of that header.

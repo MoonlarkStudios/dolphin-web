@@ -2,7 +2,9 @@
 
 An experimental TypeScript library for running local GameCube discs in the browser. It wraps a pinned [wasm-dolphin revision](https://github.com/Remenby31/wasm-dolphin/tree/aff2fd53b0a5d28c6615c83607978d6e80bcd54f). It has no catalog, user account, backend or ROMD dependency.
 
-The [browser host proposal](ARCHITECTURE.md) describes how to share Dolphin's execution and state handling between a direct browser player and Libretro. The current players remain the references for [gameplay comparisons](BENCHMARK.md).
+The [browser host design](ARCHITECTURE.md) describes how to share Dolphin's execution and state handling between a direct browser player and Libretro.
+
+**Phase 4A** — The Libretro builds now use a [frontend-independent field controller](engine/field-control.h) to coordinate guest execution and CPU stops. The [desktop comparison](BENCHMARK.md#phase-4a-desktop-comparison) pairs native JIT64 and browser replays using the same checkpoint, controller sequence and emulated time window.
 
 **Phase 3N** — The [browser platform](emulatorjs/README.md#retroarch-worker) adapts its audio reserve to late callbacks and smooths field requests near the display rate. The [stability benchmark](BENCHMARK.md#measuring-audio-and-presentation) breaks down audio coverage, frame intervals and visible changes over time.
 
@@ -46,7 +48,7 @@ To use the [reproducible source build](https://github.com/Remenby31/wasm-dolphin
 DOLPHIN_BUILD=vendor/wasm-dolphin/build/repro/linux-x64/core npm run build
 ```
 
-Set `DOLPHIN_SOURCE` to use a different checkout of the same revision. The stage script reads tracked host modules directly from that commit and verifies both artifact hashes against [the pin](scripts/runtime.mjs). The runtime, fork checkout, discs, memory cards and save states stay out of Git.
+Set `DOLPHIN_SOURCE` to use a different checkout of the same revision. The stage script reads tracked host modules directly from that commit and verifies both artifact hashes against [the pin](scripts/runtime.json). The runtime, fork checkout, discs, memory cards and save states stay out of Git.
 
 ## Embed
 
