@@ -4,6 +4,8 @@ An experimental TypeScript library for running local GameCube discs in the brows
 
 The [browser host design](ARCHITECTURE.md) describes how to share Dolphin's execution and state handling between a direct browser player and Libretro.
 
+**Phase 4D** — The [fallback experiment](BENCHMARK.md#phase-4d-floating-point-checks-on-fallback) defers additional floating-point checks until Dolphin's normal fast path declines an operation. The [comparison runner](test/desktop/README.md) tests it alongside the eager guard and the unmodified standalone player. Both guards remain opt-in.
+
 **Phase 4C** — [Generated WASM profiles and benchmarks](BENCHMARK.md#phase-4c-generated-wasm-and-floating-point-fallbacks) compare byte swapping, direct floating-point dispatch and [guarded arithmetic](BENCHMARK.md#guarded-single-precision-arithmetic). [Differential tests](test/guest-oracle.mjs) check compiled blocks against Dolphin's PowerPC interpreter. All three experiments stay off in production.
 
 **Phase 4B** — Both Libretro builds use the [same engine](engine/engine.h) for lifecycle, guest execution and raw states. The [local comparison runner](test/desktop/README.md) can profile the standalone guest CPU and test a block-exit optimization without changing production builds.

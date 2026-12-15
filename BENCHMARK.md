@@ -4,6 +4,8 @@ Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to pr
 
 ## Phase 4D floating-point checks on fallback
 
+**Keep both guards experimental.** Deferring the checks preserved a 2.83% uncapped gain over baseline in B. It trailed the eager guard there, and A showed no consistent gain. Normal-speed playback showed no clear advantage for the deferred version on either save.
+
 ### What changed
 
 The [Phase 4C eager guard](#guarded-single-precision-arithmetic) tests the floating-point status register and pending faults even when Dolphin's machine-state test already permits exact arithmetic. The [fallback build](emulatorjs/patches/CachedInterpreter.cpp.patch) uses a WASM `if` that returns one integer. A successful machine-state check returns true immediately. Only the `else` arm evaluates the extra conditions. Both arms feed the original arithmetic branch, preserving the existing handling of exceptional operands and results.
@@ -43,6 +45,27 @@ The table below compares the fallback build with each control over both runs. Th
 | B | Eager | −1.08% | +1.03% |
 
 In A, fallback throughput relative to baseline changed from +0.31% forward to −0.61% in reverse. Its advantage over the eager guard also changed sign. Two runs do not establish that deferring the checks recovered the earlier loss. In B, fallback beat baseline in both orders but finished behind the eager guard by 2.04% forward and 0.11% in reverse. Native throughput was 15.2× the fallback build in A and 12.0× in B.
+
+### Paced replays with the EmulatorJS worker
+
+B ran forward with the worker last, then A ran in reverse with the worker first. The [paced replay checks](test/desktop/metrics.mjs) passed for all ten runs with idle synchronization off. Each player ran once per scene. Only the standalone builds labeled Eager and Fallback used the experimental guards. Fresh pictures count nonduplicate emulated XFB presentations. The browser can display a different number.
+
+| Scene | Player | Real time % | Fresh pictures | Fresh / wall s | Field p99 ms | Slow fields |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| A | Native JIT64 | 100.00 | 1440 | 59.9 | 16.71 | 0 |
+| A | Standalone | 91.84 | 1370 | 52.4 | 23.13 | 3 |
+| A | Eager | 93.30 | 1362 | 52.9 | 23.97 | 3 |
+| A | Fallback | 92.46 | 1360 | 52.3 | 24.24 | 2 |
+| A | EmulatorJS worker | 92.96 | 1370 | 53.0 | 23.01 | 0 |
+| B | Native JIT64 | 100.00 | 1440 | 59.9 | 16.71 | 0 |
+| B | Standalone | 99.81 | 1440 | 59.8 | 22.99 | 1 |
+| B | Eager | 100.11 | 1440 | 60.0 | 21.06 | 1 |
+| B | Fallback | 100.08 | 1440 | 60.0 | 22.68 | 1 |
+| B | EmulatorJS worker | 99.83 | 1440 | 59.8 | 24.42 | 1 |
+
+In A the fallback build delivered ten fewer pictures than baseline and had a higher p99 field time. In B all three standalone builds reached the cap. Fallback used 3.75% less guest CPU time than baseline and 0.42% less than eager, with one slow field for each. A single paced trial cannot establish a difference that small.
+
+The emitted branch skips the extra checks on the original fast path, but the measurements do not isolate what the browser's compiler does with it. Before adding further checks to each operation, measure how often neighboring operations could reuse a result without crossing a change in machine state, exception settings or pending faults.
 
 ## Phase 4C generated WASM and floating-point fallbacks
 
