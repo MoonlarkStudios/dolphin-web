@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { modules, read } from '../scripts/host-sources.mjs';
 import { inspectRetroArch } from '../scripts/emulatorjs.mjs';
-import { guestAssets } from './guest.mjs';
+import { dispatchVariants, guestAssets } from './guest.mjs';
 
 const out = 'emulatorjs-build/';
 const gpu = out + 'dolphin-webgpu/';
@@ -50,8 +50,28 @@ test('each instrumented binary has a verified package and stays out of the regul
   guestAssets({linked:true, trace:true, sampleCpu:true});
   const guest = out + 'guest/';
   await inspectRetroArch(guest + 'dolphin-thread-wasm.data', guest);
-  for (const [dir, name] of [[out, 'dolphin_libretro.wasm'], ['dist/cores/dolphin/', 'dolphin-core-upstream.wasm']])
-    assert.ok(!readFileSync(guest + name).equals(readFileSync(dir + name)), 'Unexpected identical binary ' + name);
+  const production = readFileSync(out + 'dolphin_libretro.wasm');
+  const baseline = readFileSync(guest + 'dolphin_libretro.wasm');
+  assert.ok(!baseline.equals(production), 'Linked guest matches production');
+  const standalone = readFileSync(guest + 'dolphin-core-upstream.wasm');
+  assert.ok(!standalone.equals(readFileSync('dist/cores/dolphin/dolphin-core-upstream.wasm')),
+    'Standalone guest matches production');
+  // A normal profile build has no optional archives in its manifest. Old
+  // files left by a prior dispatch build must never opt the runner in.
+  const manifest = JSON.parse(readFileSync(guest + 'digests.json'));
+  if (Object.keys(manifest).some(name => name.includes('/'))) {
+    const binaries = [production, baseline];
+    for (const [control, variant] of dispatchVariants) {
+      guestAssets({linked:true, trace:true, sampleCpu:true, variant});
+      const dir = guest + variant.folder;
+      await inspectRetroArch(dir + 'dolphin-thread-wasm.data', dir);
+      const binary = readFileSync(dir + 'dolphin_libretro.wasm');
+      assert.ok(binaries.every(previous => !binary.equals(previous)), control);
+      binaries.push(binary);
+      const script = readFileSync(dir + 'dolphin_libretro.js', 'utf8');
+      assert.equal(/\.transitions\s*=/.test(script), control === 'count-transitions', control);
+    }
+  }
 });
 
 test('only guest builds carry field timing marks and only the linked probe can mark resumes', () => {
@@ -62,7 +82,10 @@ test('only guest builds carry field timing marks and only the linked probe can m
   }
   const linked = readFileSync(guest + 'dolphin_libretro.js', 'utf8');
   const standalone = readFileSync(guest + 'dolphin-core-upstream.js', 'utf8');
-  for (const source of [linked, standalone]) assert.match(source, /dolphin\.field\./);
+  for (const source of [linked, standalone]) {
+    assert.match(source, /dolphin\.field\./);
+    assert.doesNotMatch(source, /\.transitions\s*=/);
+  }
   for (const marker of [/dolphin\.resume\./, /dolphin\.enter\./]) {
     assert.match(linked, marker);
     assert.doesNotMatch(standalone, marker);
