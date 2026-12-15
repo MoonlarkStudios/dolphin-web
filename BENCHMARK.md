@@ -2,6 +2,147 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4F direct dispatch and block exits
+
+**Keep both shortcuts experimental.** Together they raised the direct
+player from 92.70–93.30% to 97.59–98.12% of real time in scene A and
+held 100% in B. Direct block dispatch alone captured most of the CPU
+saving. Adding the exit shortcut improved average speed in A but also
+increased slow fields in both orders. Native Dolphin retained substantially
+more CPU headroom.
+
+### Comparing the four players
+
+The [comparison runner](test/desktop/README.md#compare-direct-dispatch-and-block-exits)
+used the [same machine and checkpoints](#phase-4a-desktop-comparison) as
+[Phase 4E](#phase-4e-direct-browser-host). Forward order was desktop JIT64,
+standalone WebGPU, EmulatorJS worker, direct baseline, direct block dispatch,
+direct unprofiled exit and both shortcuts together. Reverse inverted the
+whole sequence. Only the direct probes varied compiler options. Each player
+ran alone in a fresh process with 300 warmup fields followed by six periods
+of 240 fields. Browser thread tracing was on and V8 sampling was off.
+
+The first reverse attempt in A failed the native fresh-picture check. The
+runner discarded that batch before reporting any results. Its original
+error lacked period counts, so the size and cause of the discrepancy are
+unknown. The [updated checks](test/desktop/metrics.mjs) report the offending
+period and check each capture immediately. The thresholds stayed fixed at
+one picture of variation for native and 24 for paced browsers. A valid
+browser period must satisfy the limit against both 240 and the native count.
+
+All 28 trials in the four accepted batches passed the input, clock,
+arithmetic, mode and picture checks. A ran forward, B reverse, B forward
+and A reverse. Each pair gives **forward / reverse**. Speed measures
+emulated seconds per wall second as a percentage. CPU is emulation-thread
+milliseconds per emulated second. The native and browser CPU clocks exclude
+their separate graphics threads. Fresh pictures count nonduplicate XFB
+presentations. A slow field takes more than twice the mean guest field
+period, about 33.4 ms.
+
+| Scene | Player | Speed % | Fresh pictures | Fresh / wall s | CPU ms / guest s | Field p99 ms | Slow fields |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | Native JIT64 | 100.00 / 100.00 | 1440 / 1440 | 59.9 / 59.9 | 113.8 / 112.1 | 16.71 / 16.70 | 0 / 0 |
+| A | Standalone | 91.35 / 91.58 | 1357 / 1358 | 51.6 / 51.8 | 1088.9 / 1086.3 | 24.58 / 24.81 | 2 / 1 |
+| A | EmulatorJS worker | 94.23 / 92.87 | 1366 / 1364 | 53.6 / 52.7 | 1055.7 / 1071.3 | 23.00 / 26.30 | 2 / 6 |
+| A | Direct | 92.70 / 93.30 | 1365 / 1363 | 52.7 / 52.9 | 1073.9 / 1066.9 | 24.04 / 24.25 | 3 / 1 |
+| A | Direct block | 97.25 / 95.85 | 1363 / 1363 | 55.2 / 54.4 | 1018.1 / 1036.7 | 23.24 / 23.90 | 3 / 2 |
+| A | Direct exit | 94.32 / 93.68 | 1356 / 1364 | 53.2 / 53.2 | 1054.5 / 1061.9 | 27.00 / 24.95 | 7 / 3 |
+| A | Direct both | 98.12 / 97.59 | 1364 / 1363 | 55.7 / 55.4 | 1006.4 / 1013.3 | 28.69 / 22.47 | 5 / 5 |
+| B | Native JIT64 | 100.00 / 100.00 | 1440 / 1440 | 59.9 / 59.9 | 115.2 / 112.3 | 16.71 / 16.70 | 0 / 0 |
+| B | Standalone | 100.03 / 99.80 | 1440 / 1440 | 60.0 / 59.8 | 965.0 / 976.5 | 22.25 / 23.15 | 1 / 1 |
+| B | EmulatorJS worker | 99.74 / 99.94 | 1440 / 1440 | 59.8 / 59.9 | 964.9 / 963.6 | 24.09 / 23.07 | 2 / 1 |
+| B | Direct | 99.66 / 92.62 | 1440 / 1440 | 59.7 / 55.5 | 974.0 / 1074.5 | 22.82 / 24.12 | 2 / 3 |
+| B | Direct block | 100.00 / 100.00 | 1440 / 1440 | 59.9 / 59.9 | 922.8 / 933.4 | 23.04 / 22.59 | 2 / 2 |
+| B | Direct exit | 99.97 / 96.29 | 1440 / 1440 | 59.9 / 57.7 | 955.5 / 1031.5 | 22.75 / 24.10 | 3 / 2 |
+| B | Direct both | 100.00 / 100.00 | 1440 / 1440 | 59.9 / 59.9 | 908.9 / 913.8 | 22.40 / 23.03 | 2 / 2 |
+
+In A, the combined build reduced guest CPU time by 6.3% / 5.0% from
+the direct baseline. It produced about the same number of fresh pictures
+in less wall time. It still occupied 98.8% / 98.9% of a CPU thread and
+repeated about one in 19 pictures. Native produced 1,440 fresh pictures
+with roughly one ninth as much emulation-thread CPU time.
+
+In B, block dispatch alone and both options together reached the cap in
+both orders. The combined build used 908.9 / 913.8 ms of CPU per guest
+second, versus 922.8 / 933.4 for dispatch alone. The baseline varied from
+974.0 to 1,074.5 despite similar compiled block counts. Keep the slower
+observation in the table. It inflates the apparent saving from 6.7% to
+15.0%. Two runs cannot isolate the source of that variation.
+
+### Field timing and output
+
+The combined build had five slow fields per run in A, up from three
+and one on the direct baseline. Nine of the ten started at a stop.
+The time from a resume request to interpreter entry totaled only
+0.38 ms across those nine fields. The time before the request totaled
+75.7 ms, including intentional pacing, and the guest used 273.9 ms of
+CPU after entry. The next experiment should separate field admission
+from expensive guest work on those intervals. Optimizing wakeup latency
+alone has little room to help.
+
+The [stop measurements](#tracing-slow-guest-fields) below sum both
+intervals over **all** stopped fields in each run. The faster probes in
+B reached the pacing limit more often.
+
+| Scene | Player | Stops | Before resume ms | Restart ms | Slow fields after stop |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A | EmulatorJS worker | 0 / 1 | 0.0 / 1.1 | 0.0 / 0.2 | 0 / 0 |
+| A | Direct | 1 / 2 | 0.1 / 6.3 | 0.1 / 0.1 | 0 / 1 |
+| A | Direct block | 75 / 18 | 120.0 / 30.7 | 2.2 / 0.6 | 1 / 1 |
+| A | Direct exit | 11 / 2 | 23.6 / 4.0 | 0.4 / 0.2 | 1 / 0 |
+| A | Direct both | 112 / 84 | 199.0 / 160.8 | 3.3 / 2.6 | 4 / 5 |
+| B | EmulatorJS worker | 524 / 551 | 814.7 / 805.0 | 14.0 / 14.8 | 2 / 1 |
+| B | Direct | 465 / 18 | 612.4 / 19.8 | 12.0 / 0.8 | 2 / 0 |
+| B | Direct block | 966 / 897 | 1746.1 / 1508.3 | 23.7 / 23.0 | 2 / 2 |
+| B | Direct exit | 690 / 37 | 973.5 / 61.9 | 17.2 / 1.6 | 2 / 1 |
+| B | Direct both | 1073 / 1058 | 2095.7 / 1970.8 | 26.9 / 27.1 | 2 / 2 |
+
+Direct canvas and worklet probes include warmup. Swap p99 measures
+the gap between fresh canvas submissions. It does not measure monitor
+scanout. A worklet underrun counts one short callback. Several can belong
+to the same audible gap.
+
+| Scene | Player | Fresh swaps / wall s | Swap p99 ms | Gaps over 50 ms | Underruns | Underruns after 5 s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| A | Direct | 49.0 / 49.4 | 50.05 / 50.03 | 27 / 24 | 15 / 15 | 0 / 0 |
+| A | Direct block | 50.8 / 50.3 | 50.06 / 50.03 | 28 / 23 | 15 / 11 | 0 / 0 |
+| A | Direct exit | 49.2 / 49.4 | 50.04 / 50.04 | 34 / 25 | 15 / 15 | 0 / 0 |
+| A | Direct both | 51.0 / 50.8 | 50.03 / 50.04 | 22 / 23 | 15 / 15 | 0 / 0 |
+| B | Direct | 55.5 / 53.4 | 33.38 / 33.73 | 5 / 6 | 0 / 0 | 0 / 0 |
+| B | Direct block | 56.8 / 56.5 | 33.38 / 33.51 | 5 / 6 | 0 / 0 | 0 / 0 |
+| B | Direct exit | 56.5 / 54.5 | 33.81 / 33.66 | 7 / 8 | 0 / 0 | 0 / 0 |
+| B | Direct both | 56.8 / 57.2 | 33.39 / 33.40 | 5 / 5 | 0 / 0 | 0 / 0 |
+
+In A, the combined build still reached about 50 ms between fresh swaps
+at p99, and short audio callbacks persisted in the first five seconds
+after restore. In B the combined build had no underruns. The direct and
+EmulatorJS worker probes reported no framebuffer readbacks, missing
+pipelines, missing bind groups or skipped draws.
+
+### Differential coverage
+
+The [wasm32 fixture](test/dispatch/scan.cpp) ran 132 cases against the
+baseline for each of the three variants. All 396 comparisons matched.
+The fixture checks which callbacks took the indirect path. It also asserts
+the PC, cycle budget, monitor updates, link fallbacks and profiled exits.
+Compiled prefixes feed normal tails, data-storage faults and program
+exceptions. Halt, stale links, CPU stops, single stepping, sampling and
+cache misses exercise early returns. The blocks and CPU services are test
+doubles around the staged Dolphin scanner.
+
+The [PowerPC oracle](test/guest-oracle.mjs) separately loaded the four
+linked browser probes. All 216 programs per build and fusion setting
+matched the interpreter with fusion disabled and enabled. The oracle
+checks 248 state words and a 4 KiB memory window. It bypasses the scanner,
+so these tests complement each other. Gameplay checks compare inputs,
+clocks, arithmetic capability and fresh picture progress. They cannot
+establish identical pixels, sound or guest memory.
+
+These are short paced runs on one machine without imposed CPU contention.
+They do not measure uncapped throughput, input latency or sustained audio
+quality. The ordinary player builds, pinned engines and public API are
+unchanged.
+
 ## Phase 4E direct browser host
 
 **Keep the direct player opt-in.** The shared engine runs the same guest
@@ -112,9 +253,9 @@ A can still have audible gaps near restore. Its p99 time between fresh canvas
 submissions also reached 50 ms even though guest field p99 stayed below
 24 ms. Both issues matter when evaluating playability.
 
-The [compiler research](ARCHITECTURE.md#compiler-and-execution-research)
-prioritizes dispatch and block exits with a real execution-loop regression
-test. These trials cover two short NTSC scenes on one hardware configuration.
+The [Phase 4F follow-up](#phase-4f-direct-dispatch-and-block-exits)
+tests dispatch and block exits together with a regression test for the
+callback loop. These trials cover two short NTSC scenes on one hardware configuration.
 Before changing the default, repeat under contention, measure longer audio
 and presentation windows, verify interactive input latency and check more
 titles. Software rendering remains on the existing host.

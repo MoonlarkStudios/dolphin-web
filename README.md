@@ -4,6 +4,8 @@ An experimental TypeScript library for running local GameCube discs in the brows
 
 The [browser host design](ARCHITECTURE.md) describes how Dolphin's execution and state handling are shared between a direct browser player and Libretro.
 
+**Phase 4F** — The [direct browser probes](test/desktop/README.md#compare-direct-dispatch-and-block-exits) test direct block dispatch and faster block exits separately and together. The [combined build](BENCHMARK.md#phase-4f-direct-dispatch-and-block-exits) reached 97.59–98.12% of real time in scene A and 100% in B. Slow fields increased in A, so both changes remain experimental.
+
 **Phase 4E** — The [opt-in WebGPU host](browser/README.md) runs the shared engine on a dedicated worker. The window starts a second worker for GPU replay. Use `npm run build:direct` with a prepared source checkout and `npm run demo:direct` to try it. [Matched replays](BENCHMARK.md#phase-4e-direct-browser-host) found similar speeds to the EmulatorJS worker. The standard player remains the default.
 
 **Phase 4D** — The [fallback experiment](BENCHMARK.md#phase-4d-floating-point-checks-on-fallback) defers additional floating-point checks until Dolphin's normal fast path declines an operation. The [comparison runner](test/desktop/README.md) tests it alongside the eager guard and the unmodified standalone player. Both guards remain opt-in.

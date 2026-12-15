@@ -117,18 +117,39 @@ link into the same module through the C interface, as the port already does
 for [shader translation](https://github.com/Remenby31/wasm-dolphin/blob/aff2fd53b0a5d28c6615c83607978d6e80bcd54f/tools/naga-spirv-wgsl/Cargo.toml).
 Require a concrete safety or performance benefit before replacing working C.
 
+### Phase 4F block dispatch
+
+The [direct probes](browser/target.cmake) vary two compile-time decisions
+in Dolphin's cached interpreter. The block option calls `RunWasmBlock`
+directly when the callback matches. The compiled guest function still runs
+through its WASM table handle. The exit option calls `EndBlock<false>`
+directly, then leaves the callback loop. Profiled exits keep the ordinary
+callback path. The combined build enables both options in the same loop.
+
+A completed compiled block owns its PC update, cycle charge, performance
+counters and static exit publication. A compiled prefix returns the distance
+to its next callback. Its interpreted tail can either reach the normal exit
+or take an exception first. On a halt, `RunWasmBlock` returns without
+performing those actions. All configurations keep the same outer checks on CPU
+state, timing budget, profiling, regions and static link validity.
+
+The [differential fixture](test/dispatch/run.py) compiles the staged scanner
+and callbacks for wasm32. Only this fixture counts indirect calls. A separate
+[oracle](test/guest-oracle.mjs) runs generated instructions in the linked
+engines and checks guest state against the interpreter. The [comparison
+runner](test/desktop/README.md#compare-direct-dispatch-and-block-exits)
+checks each mode reported by the interpreter. No browser API, runtime
+toggle, additional JS callback or RetroArch change is required.
+
 ### Compiler and execution research
 
 Keep compiler policy fixed while comparing hosts. Separate changes to
 the engine revision from changes to scheduling or generated code.
 
-1. **Dispatch first.** Compare the ordinary callback loop, direct
-   `RunWasmBlock`, the [shortened block exit](emulatorjs/patches/CachedInterpreter.cpp.patch)
-   and both changes together. The [previous two-core experiment](BENCHMARK.md#phase-3t-compiled-block-dispatch)
-   saved guest CPU time but increased slow fields in A. Record stop frequency
-   and restart latency under contention. The generated-code oracle bypasses
-   the real callback scan. Exercise that loop on compiled prefixes with
-   interpreted tails, early exits, invalidation and halt before changing it.
+1. **Check tail latency.** The [previous two-core experiment](BENCHMARK.md#phase-3t-compiled-block-dispatch)
+   saved guest CPU time but increased slow fields in A. Compare stop
+   frequency, restart latency and fresh picture delivery under contention
+   before enabling any dispatch shortcut by default.
 2. **Measure region eligibility.** Neither engine-linked host installs
    ahead-of-time regions. In [scene B](BENCHMARK.md#guarded-single-precision-arithmetic)
    both floating-point exception bits were set in all sampled calls to the
