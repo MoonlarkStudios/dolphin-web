@@ -154,6 +154,10 @@ async function runBrowser() {
       return (c._GetCoreTicksHigh()>>>0)*2**32 + (c._GetCoreTicksLow()>>>0);
     };
     const gpu = c.dolphinGPU;
+    if (gpu) {
+      const {probeRelaxedMadd} = await import('/data/cores/dolphin-webgpu/relaxed-madd-probe.js');
+      check(c._DolphinWeb_FusedMadd() === Number(probeRelaxedMadd() === 'fused'), 'Unexpected FMA mode');
+    }
     const workerLoop = document.querySelector('#renderer').value === 'webgpu-worker';
     if (workerLoop || !gpu?.direct)
       check(!c._DolphinWeb_Loop(1), 'Unexpected or duplicate worker start');
@@ -231,6 +235,19 @@ async function runBrowser() {
     await press(0x1000, down => m.simulateInput(0, 3, down));
     await until(() => frame() > 1620, 'game menu');
     await press(0x0100, down => m.simulateInput(0, 8, down));
+    if (workerLoop) {
+      const stick = async (keys, x, y) => {
+        for (const id of [16, 17, 18, 19]) m.simulateInput(0, id, keys.includes(id) ? 32767 : 0);
+        await until(() => {
+          sync();
+          return c.UTF8ToString(c._GetVideoStats()).includes(' stick:' + x + ',' + y + ' ');
+        }, 'SI stick ' + x + ',' + y);
+      };
+      await stick([16], 229, 128);
+      await stick([16, 19], 199, 199);
+      await stick([17, 18], 57, 57);
+      await stick([], 128, 128);
+    }
     await wait(2000);
     sync();
     if (gpu) check(gpu.active && gpu.draws > 0 && gpu.presents >= gpu.frames, 'WebGPU did not draw');
@@ -248,10 +265,22 @@ async function runBrowser() {
       'toolbar save in IndexedDB');
     check((await e.storage.states.get(otherKey))?.[0] === 42, 'Saving overwrote another game');
     e.changeSettingOption('save-state-location', 'download');
+    const audio = c.AL.currentCtx.audioCtx;
+    if (workerLoop) {
+      await audio.suspend();
+      const at = frame();
+      await until(() => frame() > at + 20, 'continued playback with suspended audio');
+    }
     m.toggleMainLoop(0);
+    const pausedTicks = workerLoop && [c._GetCoreTicksHigh(), c._GetCoreTicksLow()];
     const pausedFrame = frame();
     await wait(150);
-    if (workerLoop) check(frame() === pausedFrame, 'Queued iteration escaped pause');
+    if (workerLoop) {
+      check(frame() === pausedFrame, 'Queued iteration escaped pause');
+      check(c._GetCoreTicksHigh() === pausedTicks[0] && c._GetCoreTicksLow() === pausedTicks[1],
+        'Guest kept running after pause');
+      await audio.resume();
+    }
     const before = ticks();
     await wait(250);
     check(ticks() === before && m.supportsStates(), 'Pause or state support failed');
@@ -299,10 +328,14 @@ async function runBrowser() {
     const state = await e.storage.states.get(e.getBaseFileName() + '.state');
     return state?.byteLength >= 64 * 1024 * 1024;
   }), 'Reopening did not find the toolbar save');
-  // Force a core-initiated shutdown inside the real animation frame. This
-  // exercises RetroArch's internal unload call, outside the JSPI entry point.
+  // In worker mode inject a failure on the browser between ticks, after
+  // the setter's fence. Other modes exercise failure inside the animation.
   assert.deepEqual(errors, []);
-  await page.evaluate(() => window.EJS_emulator.Module._retro_set_input_poll(0));
+  await page.evaluate(worker => {
+    const c = window.EJS_emulator.Module;
+    c._retro_set_input_poll(0);
+    if (worker) c._retro_run();
+  }, renderer === 'webgpu-worker');
   await page.waitForFunction(() => {
     const c = window.EJS_emulator.Module;
     return !window.EJS_emulator.started && !c.dolphinGPU?.active && c._retro_serialize_size() === 0 &&

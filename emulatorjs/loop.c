@@ -11,6 +11,7 @@
 extern void emscripten_mainloop(void);
 extern bool EJS_PAUSED;
 extern int DolphinWeb_CanRunWorker(void);
+extern void DolphinWeb_PumpFrontend(void);
 
 // One active iteration and at most one pending animation tick. This is
 // separate from the two VI fields allowed in Dolphin's execution queue.
@@ -28,7 +29,8 @@ static void *run_loop(void *unused)
          emscripten_atomic_wait_u32(&ticks, 0, -1);
          continue;
       }
-      emscripten_mainloop();
+      // A fenced browser operation can request shutdown between ticks.
+      if (DolphinWeb_CanRunWorker()) emscripten_mainloop();
       if (!DolphinWeb_CanRunWorker())
       {
          // RetroArch handles the shutdown request on its next iteration.
@@ -59,7 +61,9 @@ int DolphinWeb_Loop(int start)
    while (atomic_load(&ticks) > 0)
    {
       if (emscripten_get_now() >= deadline) return 0;
-      // Service the worker's input, video, audio and filesystem proxies.
+      // Frontend calls may block and must not run on the signal-safe
+      // Emscripten system queue. Pump both queues while the browser waits.
+      DolphinWeb_PumpFrontend();
       emscripten_thread_sleep(1);
    }
    return 1;

@@ -6,7 +6,7 @@ import { gameManagerBindings } from '../scripts/emulatorjs.mjs';
 
 const post = readFileSync('emulatorjs/startup.js', 'utf8');
 
-function fixture(capacity = 64 * 1024 * 1024, worker = false) {
+function fixture(capacity = 64 * 1024 * 1024, worker = false, drain = true) {
   const events = [];
   const boot = Promise.withResolvers();
   const scope = {
@@ -14,7 +14,7 @@ function fixture(capacity = 64 * 1024 * 1024, worker = false) {
     EJS_dolphinWebGPU: {worker},
     EJS_Runtime: async () => ({
       _DolphinWeb_Loop(start) { events.push(start ? 'start' : 'fence'); return 1; },
-      _DolphinWeb_SyncField() { events.push('sync'); return 1; },
+      _DolphinWeb_SyncField() { events.push('sync'); return Number(drain); },
       cwrap: name => value => { events.push([name, value]); return value; },
       callMain(args) { events.push(args[0]); return boot.promise; },
       _retro_serialize_size() { return capacity; },
@@ -92,9 +92,22 @@ test('worker starts after boot and fences GameManager, diagnostics and browser p
   core.cwrap('simulate_input')(1);
   assert.equal(call('game.state'), 'game.state');
   assert.equal(core._DolphinWeb_SyncField(), 1);
+  core.cwrap('toggleMainLoop')(0);
+  core.cwrap('toggleMainLoop')(1);
   core.pauseMainLoop();
   assert.deepEqual(events, ['/disc.iso', 'pause', 'start', 'resume', ['simulate_input', 1], 'fence', ['load_state', 'game.state'],
-    'fence', 'sync', 'pause', 'fence']);
+    'fence', 'sync', 'fence', 'sync', ['toggleMainLoop', 0],
+    'fence', ['toggleMainLoop', 1], 'pause', 'fence', 'sync']);
+});
+
+test('worker refuses pause when the pending guest fields cannot drain', async () => {
+  const {events, boot, runtime} = fixture(undefined, true, false);
+  const core = await runtime;
+  const ready = core.callMain([]);
+  boot.resolve(0);
+  await ready;
+  assert.throws(() => core.cwrap('toggleMainLoop')(0), /failed to pause/);
+  assert.deepEqual(events.slice(-2), ['fence', 'sync']);
 });
 
 test('worker failures prevent resume and unsafe access to a running core', async () => {

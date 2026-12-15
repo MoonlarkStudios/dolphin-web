@@ -17,6 +17,7 @@ $(OBJDIR)/runloop.o: $(OUT)/runloop.c
 
 $(OBJDIR)/frontend/drivers/platform_emulatorjs.o: $(OUT)/platform_emulatorjs.c
 $(OBJDIR)/input/drivers/emulatorjs_input.o: $(OUT)/emulatorjs_input.c
-$(OBJDIR)/frontend/drivers/platform_emulatorjs.o $(OBJDIR)/input/drivers/emulatorjs_input.o:
+$(OBJDIR)/audio/drivers/openal.o: $(OUT)/openal.c
+$(OBJDIR)/frontend/drivers/platform_emulatorjs.o $(OBJDIR)/input/drivers/emulatorjs_input.o $(OBJDIR)/audio/drivers/openal.o:
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) $(DEFINES) -iquote $(dir $(patsubst $(OBJDIR)/%,%,$@)) -c -o $@ $(OUT)/$(notdir $(@:.o=.c))

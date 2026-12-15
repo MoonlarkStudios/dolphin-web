@@ -57,6 +57,7 @@ async function run({file, frames}) {
     return Number(device === 1 && id === 3 && stats.frames % 120 < 8);
   }, 'iiiii'));
   core._retro_init();
+  check(core._GetCachedInterpreterDisableMask() === 0x8270000, 'Unexpected cached interpreter policy');
   check(!await core._retro_load_game(0), 'Accepted a null game');
   core._retro_set_controller_port_device(0, 1);
   check(core._retro_serialize_size() === 0, 'State enabled before loading');

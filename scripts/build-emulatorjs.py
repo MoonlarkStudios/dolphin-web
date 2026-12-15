@@ -79,6 +79,15 @@ def stage_driver(path, changes):
 stage_driver('input/drivers/emulatorjs_input.c', [
     (f'int down_{port};', f'_Atomic int down_{port};') for port in range(1, 5)
 ])
+# A suspended AudioContext cannot drain buffers while the browser thread is
+# blocked in al_write. Use OpenAL's existing short-write path on backpressure.
+stage_driver('audio/drivers/openal.c', [
+    ('''if (al->nonblock)
+            return false;
+
+         /* Must sleep as there is no proper blocking method. */
+         retro_sleep(1);''', 'return false;')
+])
 stage_driver('frontend/drivers/platform_emulatorjs.c', [
     ('void emscripten_mainloop(void);', 'void DolphinWeb_BrowserTick(void);\nint DolphinWeb_Loop(int);'),
     ('emscripten_set_main_loop(emscripten_mainloop,', 'emscripten_set_main_loop(DolphinWeb_BrowserTick,'),

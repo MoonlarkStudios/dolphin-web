@@ -54,6 +54,10 @@ input.onchange = async () => {
     const start = async ({Module:runtime, canvas, gameManager}) => {
       try {
         const {startDolphinGPU, capturePNG} = await import('/data/cores/dolphin-webgpu/host.js');
+        // Use the same machine-specific rounding probe as the pinned
+        // standalone worker. Unsupported or ambiguous results stay scalar.
+        const {probeRelaxedMadd} = await import('/data/cores/dolphin-webgpu/relaxed-madd-probe.js');
+        runtime._DolphinWeb_SetFusedMadd(Number(probeRelaxedMadd() === 'fused'));
         if (direct) {
           // RetroArch's ResizeObserver requires a nonzero DOM surface even
           // when the worker is responsible for all visible output.

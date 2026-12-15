@@ -18,6 +18,8 @@
 #include "Core/HW/ProcessorInterface.h"
 #include "Core/System.h"
 #include "VideoCommon/VideoEvents.h"
+#include "control.h"
+#include "stick.h"
 
 // Public C entry points from the pinned Dolphin browser port.
 extern "C" {
@@ -31,6 +33,7 @@ void SetWebGpuUboCacheEnabled(int);
 void SetWebGpuUboPackEnabled(int);
 int SetCpuThread(int);
 int SetCpuCore(const char*);
+std::uint32_t SetCachedInterpreterDisableMask(std::uint32_t);
 int SetEmulationSpeed(float);
 int SetFastSoftwareRaster(int);
 void SetPpcWasmJitWarmup(int, std::uint32_t);
@@ -75,6 +78,8 @@ retro_audio_sample_t sample;
 retro_audio_sample_batch_t batch;
 std::array<bool, 4> plugged{true, false, false, false};
 bool initialized, loaded, failed, pal;
+bool abandoned;
+em_proxying_queue* frontend_queue;
 bool webgpu, direct_video, field_pending;
 bool sent_placeholder;
 unsigned sample_remainder, input_sequence;
@@ -175,22 +180,24 @@ void configure_uploads() {
 // RequestCoreControl acknowledges a state only after the CPU has applied it.
 enum Operation { Save = 1, Load = 2, Stop = 5 };
 bool control(Operation action) {
+  if (abandoned) return false;
   if (!finish_field() && action != Stop) return false;
   if (webgpu && action == Load) configure_uploads();
   const int id = RequestCoreControl(action, action == Stop ? nullptr : scratch);
   if (id <= 0) return false;
-  int result = 0;
-  const auto done = [&] { result = CoreControlResult(id); return result != 0; };
   // GameManager state calls and RetroArch teardown from the animation loop
   // cannot suspend. Pump pthread proxies on the browser thread. The standalone
   // worker uses JSPI for all three operations.
   const bool synchronous = emscripten_is_main_browser_thread() || !emscripten_is_main_runtime_thread();
-  if (!(synchronous ? wait_for<false>(done, 65) : wait_for<true>(done, 65)) || result == -2) {
+  const auto result = dolphin_control::await_result([&] { return CoreControlResult(id); },
+      [&](auto done) { return synchronous ? wait_for<false>(done, 65) : wait_for<true>(done, 65); });
+  if (result == dolphin_control::Outcome::stuck) {
+    abandoned = true;
     CoreControlAbandon(id);
     shutdown("Core control timed out");
     return false;
   }
-  return result == 1;
+  return result == dolphin_control::Outcome::applied;
 }
 
 void update_pads() {
@@ -207,10 +214,7 @@ void update_pads() {
   for (unsigned port = 0; port < plugged.size(); ++port) {
     unsigned mask = 0;
     auto axis = [port](unsigned stick, unsigned direction) {
-      if (!plugged[port]) return 128;
-      const int value = input(port, RETRO_DEVICE_ANALOG, stick, direction);
-      return 128 + (direction == RETRO_DEVICE_ID_ANALOG_Y ? -value : value) *
-                       (stick == RETRO_DEVICE_INDEX_ANALOG_LEFT ? 101 : 92) / 32767;
+      return plugged[port] ? input(port, RETRO_DEVICE_ANALOG, stick, direction) : 0;
     };
     if (plugged[port]) {
       for (unsigned i = 0; i < std::size(buttons); ++i) {
@@ -218,7 +222,9 @@ void update_pads() {
       }
     }
     const auto pressure = [mask](unsigned bit) { return mask & (1u << bit) ? 255 : 0; };
-    SetPadState(port, plugged[port], mask, axis(0, 0), axis(0, 1), axis(1, 0), axis(1, 1),
+    const auto main = dolphin_input::stick(axis(0, 0), axis(0, 1), false);
+    const auto c = dolphin_input::stick(axis(1, 0), axis(1, 1), true);
+    SetPadState(port, plugged[port], mask, main.x, main.y, c.x, c.y,
                 pressure(5), pressure(6), pressure(0), pressure(1), input_sequence);
   }
 }
@@ -276,14 +282,14 @@ void mix_audio() {
 template<void (*callback)()>
 void frontend() {
   if (emscripten_is_main_runtime_thread()) return callback();
-  if (!emscripten_proxy_sync(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(),
+  if (!emscripten_proxy_sync(frontend_queue, emscripten_main_runtime_thread_id(),
                             [](void*) { callback(); }, nullptr))
     shutdown("Frontend proxy failed");
 }
 
 struct TemporaryFile {
   TemporaryFile() { std::remove(scratch); }
-  ~TemporaryFile() { std::remove(scratch); }
+  ~TemporaryFile() { if (!abandoned) std::remove(scratch); }
 };
 } // namespace
 
@@ -321,8 +327,20 @@ extern "C" std::uint32_t* DolphinWeb_EnableWebGPU(unsigned features, int direct)
 
 ENTRY void retro_init() {
   if (initialized) return;
+  // Lifetime of the runtime. Only the linked worker uses this queue.
+  if (direct_video && !frontend_queue) {
+    frontend_queue = em_proxying_queue_create();
+    if (!frontend_queue) return shutdown("Cannot allocate frontend queue");
+  }
   if (!webgpu) SetVideoBackend("Software Renderer");
   SetCpuCore("cached");
+  // Match the pinned src/core-host.js defaults. A zero mask opts into
+  // experimental block merging and compiling two-instruction prefixes.
+  constexpr unsigned disable_merge = 1u << 17, disable_short_prefix = 1u << 21;
+  constexpr unsigned region_fragments = 1u << 16, region_chain_cache = 1u << 18,
+                     region_mtmsr = 1u << 27;
+  SetCachedInterpreterDisableMask(disable_merge | disable_short_prefix |
+      region_fragments | region_chain_cache | region_mtmsr);
   SetCpuThread(1);
   if (!webgpu) SetFastSoftwareRaster(1);
   SetEmulationSpeed(0); // The frontend owns pacing.
@@ -382,6 +400,10 @@ ENTRY bool retro_load_game(const retro_game_info* game) {
 
 extern "C" int DolphinWeb_CanRunWorker() {
   return direct_video && loaded && !failed;
+}
+
+extern "C" void DolphinWeb_PumpFrontend() {
+  if (frontend_queue) emscripten_proxy_execute_queue(frontend_queue);
 }
 
 ENTRY void retro_run() {
@@ -479,16 +501,23 @@ extern "C" int DolphinWeb_ResetPressed() {
 ENTRY void retro_unload_game() {
   if (!loaded) return;
   profile.active = false;
-  if (!control(Stop) && !failed) shutdown("Stop failed");
-  field_hook.reset();
+  const bool stopped = control(Stop);
+  if (!stopped && !failed) shutdown("Stop failed");
+  // A failed Stop leaves live CPU callbacks and possibly a control job.
+  // Leave their resources alone until the host discards the entire instance.
+  if (stopped) field_hook.reset();
   loaded = false;
-  if (webgpu) EM_ASM({ if (Module['stopDolphinGPU']) Module['stopDolphinGPU'](); });
+  if (stopped && webgpu) EM_ASM({ if (Module['stopDolphinGPU']) Module['stopDolphinGPU'](); });
   // RetroArch can switch to its dummy core after a fatal error. Let the host
   // retire the game UI once the current frame finishes unwinding.
   if (failed && emscripten_is_main_browser_thread()) {
     EM_ASM({
-      if (Module['onDolphinStop']) queueMicrotask(Module['onDolphinStop']);
-    });
+      const retire = !$0;
+      queueMicrotask(() => {
+        if (retire) Module['PThread'].terminateAllThreads();
+        Module['onDolphinStop']?.();
+      });
+    }, stopped);
   }
 }
 ENTRY void retro_deinit() {

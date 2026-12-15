@@ -20,6 +20,14 @@ if (typeof document !== 'undefined') {
         throw Error('RetroArch worker did not finish its iteration');
       }
     }
+    const sync = runtime._DolphinWeb_SyncField;
+    const capacity = runtime._retro_serialize_size;
+    function drain() {
+      fence();
+      // A completed RetroArch tick may have left two fields in flight.
+      // Skip the uninitialized and already unloaded paths.
+      if (worker && ready && capacity() && !sync()) throw Error('Dolphin failed to pause');
+    }
     if (worker) {
       const guarded = fn => (...args) => {
         fence();
@@ -30,6 +38,11 @@ if (typeof document !== 'undefined') {
       // stick can generate several updates per tick and must never wait.
       runtime.cwrap = (name, ...args) => {
         const fn = bind(name, ...args);
+        if (name === 'toggleMainLoop') return playing => {
+          if (playing) fence();
+          else drain();
+          return fn(playing);
+        };
         return name === 'simulate_input' ? fn : guarded(fn);
       };
       for (const key of ['_DolphinWeb_SyncField', '_DolphinWeb_Profile', '_DolphinWeb_ResetPressed',
@@ -62,7 +75,7 @@ if (typeof document !== 'undefined') {
     runtime.pauseMainLoop = () => {
       play = false;
       pauseMainLoop();
-      fence();
+      drain();
     };
     return runtime;
   };

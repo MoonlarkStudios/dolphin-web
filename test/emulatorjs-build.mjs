@@ -6,6 +6,17 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 
+test('adapter accepts late control completion and maps both GameCube gates', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dolphin-adapter-'));
+  try {
+    const exe = join(dir, 'adapter');
+    execFileSync('c++', ['-std=c++17', '-Wall', '-Wextra', '-Werror', 'test/adapter.cpp', '-o', exe]);
+    execFileSync(exe);
+  } finally {
+    rmSync(dir, {recursive:true, force:true});
+  }
+});
+
 test('only an uncached, whole, local Dolphin response is handed to MEMFS by reference', async () => {
   const window = {};
   runInNewContext(readFileSync('emulatorjs-build/emulator.js', 'utf8'), {window, File});
