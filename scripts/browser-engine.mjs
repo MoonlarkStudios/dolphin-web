@@ -5,6 +5,18 @@ const bindings = ['ticks', 'init', 'boot', 'id', 'pal', 'wait', 'pad', 'step', '
   'samples', 'count', 'mix', 'save', 'load'];
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
+export const browserVariants = new Map([
+  ['block', {mode:8, linked:true}],
+  ['exit', {mode:9, linked:true}],
+  ['both', {mode:10, linked:true}]
+]);
+
+export function browserDirectory(probe, name) {
+  if (name !== undefined && (!probe || !browserVariants.has(name)))
+    throw Error('Unknown browser probe variant');
+  return 'libretro-build/browser' + (probe ? '-probe' : '') + (name ? '-' + name : '') + '/';
+}
+
 // Dynamically generated PPC blocks import the same fixed-size shared memory.
 // Ignore the minified module and field names, which can change at link time.
 export function checkBrowserMemory({imports, pages}) {
@@ -17,8 +29,8 @@ export function checkBrowserMemory({imports, pages}) {
 
 // Never stage a half-linked pair or substitute the instrumented build for
 // the standalone player. The build writes the manifest only after linking.
-function linkedEngine(probe) {
-  const directory = 'libretro-build/browser' + (probe ? '-probe/' : '/');
+function linkedEngine(probe, name) {
+  const directory = browserDirectory(probe, name);
   const read = ext => readFileSync(directory + 'engine.' + ext);
   const js = read('js'), wasm = read('wasm');
   const names = WebAssembly.Module.exports(new WebAssembly.Module(wasm)).map(e => e.name);
@@ -28,18 +40,19 @@ function linkedEngine(probe) {
   for (const mark of ['dolphin.resume.', 'dolphin.enter.', 'dolphin.field.']) {
     if (js.includes(mark) !== probe) throw Error('Wrong browser instrumentation for ' + mark);
   }
-  const manifest = JSON.stringify({js:hash(js), wasm:hash(wasm)});
+  const manifest = {js:hash(js), wasm:hash(wasm)};
   return {js, wasm, manifest, path:directory + 'engine.json'};
 }
 
-export function publishBrowserEngine(probe, inspectMemory) {
-  const {wasm, path, manifest} = linkedEngine(probe);
+export function publishBrowserEngine(probe, inspectMemory, name) {
+  const {wasm, path, manifest} = linkedEngine(probe, name);
   checkBrowserMemory(inspectMemory(wasm));
-  writeFileSync(path, manifest);
+  writeFileSync(path, JSON.stringify(manifest));
+  return manifest.wasm;
 }
 
-export function browserEngine(probe) {
-  const {js, wasm, path, manifest} = linkedEngine(probe);
-  if (readFileSync(path, 'utf8') !== manifest) throw Error('Browser engine changed since link');
+export function browserEngine(probe, name) {
+  const {js, wasm, path, manifest} = linkedEngine(probe, name);
+  if (readFileSync(path, 'utf8') !== JSON.stringify(manifest)) throw Error('Browser engine changed since link');
   return {js, wasm};
 }

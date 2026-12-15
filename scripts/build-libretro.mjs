@@ -2,11 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { resolve, dirname, delimiter } from 'node:path';
 import { source, config, browserMemory } from './check-dolphin.mjs';
-import { publishBrowserEngine } from './browser-engine.mjs';
+import { browserVariants, publishBrowserEngine } from './browser-engine.mjs';
 
 const root = process.cwd();
 const [mode] = process.argv.slice(2);
-const browser = mode === '--browser' || mode === '--browser-probe';
+const dispatch = mode === '--browser-dispatch';
+const browser = dispatch || mode === '--browser' || mode === '--browser-probe';
 if (mode && !browser) throw Error('Unexpected build mode');
 const dir = resolve('libretro-build');
 const tree = resolve(dir, 'cmake');
@@ -28,10 +29,17 @@ args.push('-DDOLPHIN_WASM_OUTPUT_DIR=' + output,
   '-DRETRO_ROOT=' + root, '-DCMAKE_PROJECT_INCLUDE=' + resolve('libretro/target.cmake'));
 run(resolve(em, 'emcmake'), [cmake, ...args]);
 if (browser) {
-  const probe = mode === '--browser-probe';
+  const probe = dispatch || mode === '--browser-probe';
   if (probe) run('python3', ['-B', 'scripts/stage_sources.py', 'guest']);
-  run(cmake, ['--build', tree, '--target', probe ? 'dolphin_browser_probe' : 'dolphin_browser', '--parallel', jobs]);
-  publishBrowserEngine(probe, browserMemory);
+  // Link one LTO executable at a time. Keep the ordinary player out of the experiment.
+  const hashes = new Set();
+  for (const name of [undefined, ...(dispatch ? browserVariants.keys() : [])]) {
+    const target = probe ? 'dolphin_browser_' + (name ?? 'probe') : 'dolphin_browser';
+    run(cmake, ['--build', tree, '--target', target, '--parallel', jobs]);
+    const hash = publishBrowserEngine(probe, browserMemory, name);
+    if (hashes.has(hash)) throw Error('Repeated WASM binary for ' + target);
+    hashes.add(hash);
+  }
   process.exit(0);
 }
 run(cmake, ['--build', tree, '--target', 'dolphin_web_core', '--parallel', jobs]);

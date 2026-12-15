@@ -1,0 +1,70 @@
+"""Exercise the staged callback scanner in wasm32 with deterministic block bodies."""
+from pathlib import Path
+import os
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from stage_sources import stage_sources
+
+SOURCE = Path(os.getenv('DOLPHIN_SOURCE', ROOT / 'vendor/wasm-dolphin')).resolve()
+HEADERS = SOURCE / 'vendor/dolphin/Source/Core/Core/PowerPC/CachedInterpreter'
+TOOLS = Path(os.getenv('WASM_TOOLCHAIN_DIR', SOURCE / '.tools')).resolve()
+
+
+def extract(text, start, end):
+    if text.count(start) != 1:
+        raise ValueError('Review pinned dispatch fixture boundary: ' + start)
+    offset = text.index(start)
+    return text[offset:text.index(end, offset)]
+
+
+def prepare(tmp):
+    stage_sources(ROOT, SOURCE, tmp, 'guest')
+    cpp = (tmp / 'guest/CachedInterpreter.cpp').read_text()
+    header = (HEADERS / 'CachedInterpreter.h').read_text()
+    emitter = (HEADERS / 'CachedInterpreterEmitter.h').read_text()
+    (tmp / 'callbacks.inc').write_text(extract(emitter, '  template <class Operands>\n  using Callback =',
+                                               '  // Disassemble callbacks'))
+    operands = extract(header, 'template <>\nstruct CachedInterpreter::EndBlockOperands<false>',
+                       'struct CachedInterpreter::InterpretAndCheckExceptionsOperands')
+    operands += extract(header, 'struct CachedInterpreter::WasmBlockOperands', '\n};') + '\n};\n'
+    methods = extract(cpp, 'template <bool profiled>\ns32 CachedInterpreter::EndBlock(PowerPC::',
+                      '\ntemplate <bool write_pc>\ns32 CachedInterpreter::InterpretAndCheckExceptions')
+    methods += extract(cpp, 'DOLPHIN_WEB_DIRECT_WASM_BLOCK_INLINE s32 CachedInterpreter::RunWasmBlock(',
+                       '\nbool CachedInterpreter::TryWriteWasmBlock')
+    scan = extract(cpp, 'void CachedInterpreter::ExecuteOneBlock(', '\nvoid CachedInterpreter::Run()')
+    # Count generic calls in the fixture only. This catches inactive shortcuts
+    # even if their end state would (correctly) match the reference.
+    call = 'if (const auto distance = callback(ppc_state, payload))'
+    if scan.count(call) != 1:
+        raise ValueError('Review generic callback dispatch')
+    scan = scan.replace(call, '++indirect;\n      ' + call)
+    (tmp / 'dispatch.inc').write_text(operands + methods + scan)
+
+
+def replay(tmp, block, fast):
+    js = tmp / 'scan.js'
+    subprocess.run([TOOLS / 'emsdk/upstream/emscripten/em++', '-std=c++23', '-O3', '-fno-strict-aliasing',
+                    '-Wall', '-Wextra', '-Werror', '-I', HEADERS, '-I', tmp,
+                    f'-DDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH={block}',
+                    f'-DDOLPHIN_GUEST_FAST_EXIT={fast}', '-sENVIRONMENT=node',
+                    HERE / 'scan.cpp', '-o', js], check=True)
+    return subprocess.check_output(['node', js], timeout=30).splitlines()
+
+
+with TemporaryDirectory() as directory:
+    tmp = Path(directory)
+    prepare(tmp)
+    reference = replay(tmp, 0, 0)
+    if not reference:
+        raise ValueError('No reference cases')
+    for block, fast in [(1, 0), (0, 1), (1, 1)]:
+        actual = replay(tmp, block, fast)
+        for i, (expected, observed) in enumerate(zip(reference, actual, strict=True)):
+            if expected != observed:
+                raise ValueError(f'block={block} fast={fast} case {i}: {observed} != {expected}')
+        print(f'block={block} fast={fast}: {len(actual)} matching replays')

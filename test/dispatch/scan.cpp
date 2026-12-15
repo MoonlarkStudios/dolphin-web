@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// A minimal boundary around the real wasm32 scanner. The block cache, CPU,
+// instruction bodies and performance monitor are deterministic test doubles.
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cassert>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include "CachedInterpreterLink.h"
+
+#if defined(NDEBUG) || !defined(__wasm32__) || !DOLPHIN_WEB_STATIC_EXIT_LINKS
+#error Dispatch fixtures require wasm32, static links and assertions
+#endif
+
+using u8 = std::uint8_t;
+using u32 = std::uint32_t;
+using s32 = std::int32_t;
+using UGeckoInstruction = u32;
+namespace PowerPC {
+struct PowerPCState {
+  u32 pc = 100, npc = 104, feature_flags = 1, value = 1;
+  s32 downcount = 10;
+  u32 cycles = 0, loads = 0, fp = 0;
+};
+}
+using State = PowerPC::PowerPCState;
+struct Interpreter { State& state; };
+struct JitBlock {
+  struct ProfileData {
+    u32 spent = 0;
+    static void EndProfiling(ProfileData* data, u32 cycles) { data->spent += cycles; }
+  };
+};
+void UpdatePerformanceMonitorIfNeeded(u32 cycles, u32 loads, u32 fp, State& state) {
+  state.cycles += cycles;
+  state.loads += loads;
+  state.fp += fp;
+}
+
+enum class Body { Compiled, Prefix, Interpreted, Profiled };
+enum class Gate { Linked, NoLink, Disabled, Epoch, Feature, WrongPC, Budget, Pause, Step,
+                  Sampling, Mask, Region, Miss, Halt };
+Gate gate;
+struct CPU {
+  enum class State { Running, Paused };
+  State status = State::Running;
+  const State* GetStatePtr() const { return &status; }
+  CPU& GetCPU() { return *this; }
+};
+struct Cache {
+  const u8* first;
+  const u8* second;
+  u32 lookups = 0, epoch = 1;
+  u32 StaticLinkEpoch() const { return epoch; }
+  const u8* Dispatch() {
+    assert(lookups < 2);
+    return ++lookups == 1 ? first : second;
+  }
+};
+
+#define DOLPHIN_WEB_HOT_COUNT(x)
+#define DOLPHIN_WEB_HOT_DISPATCH_ORDER 1
+#if DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH
+#define DOLPHIN_WEB_DIRECT_WASM_BLOCK_INLINE __attribute__((always_inline))
+#else
+#define DOLPHIN_WEB_DIRECT_WASM_BLOCK_INLINE
+#endif
+constexpr u32 DOLPHIN_WEB_DISABLE_BLOCK_REDISPATCH = 1, PPC_PROFILE_SAMPLE_MASK = 0;
+bool DolphinWebHelperDisabled(u32) { return gate == Gate::Mask; }
+bool StaticExitLinksEnabled() { return gate != Gate::Disabled; }
+bool RegionWouldRun(State&) { return gate == Gate::Region; }
+std::atomic<bool> s_regions_enabled{false};
+std::array<u32, 0> s_region_at;
+bool TryRunRegion(State&) { std::abort(); }
+bool s_sampling_lookups = false, s_ppc_block_profile_enabled;
+struct { u32 sample_every; } s_region_stats;
+double s_sampled_lookup_ms, s_clock_pair_ms;
+u32 s_ppc_profile_total_blocks, s_sampled_lookups, s_wasm_block_run_count;
+u32 indirect, sampled;
+double ElapsedMicros(auto, auto) { return 0; }
+void RecordPpcBlockProfile(u32 pc, double) { sampled = pc; }
+
+struct CachedInterpreter {
+  State m_ppc_state;
+  CPU m_system;
+  Cache m_block_cache;
+  u32 miss = 0;
+  void Jit(u32 pc) { miss = pc; }
+  void ExecuteOneBlock(bool);
+  #include "callbacks.inc"
+  template<bool> struct EndBlockOperands;
+  struct InterpretOperands;
+  struct WasmBlockOperands;
+  template<bool P> static s32 EndBlock(State&, const EndBlockOperands<P>&);
+  template<bool> static s32 Interpret(State&, const InterpretOperands&);
+  static s32 RunWasmBlock(State&, const WasmBlockOperands&);
+
+  // No fixture emits these instructions. Any accidental call fails the test.
+  using FastInstructionOperands = u32;
+  using FastBranchBdnzOperands = u32;
+  using DcbxLoopOperands = u32;
+  static s32 Unexpected(State&, const u32&) { std::abort(); }
+  static constexpr auto FastInteger = Unexpected, FastFloat = Unexpected, FastBranch = Unexpected,
+      FastBranchBdnz = Unexpected, FastMfmsr = Unexpected, FastMtmsr = Unexpected,
+      FastMfspr = Unexpected, FastMtspr = Unexpected, FastSystemNoop = Unexpected,
+      FastDcbx = Unexpected, FastDcbxLoop = Unexpected;
+};
+
+#include "dispatch.inc"
+
+using CI = CachedInterpreter;
+CI machine;
+Interpreter interpreter{machine.m_ppc_state};
+JitBlock::ProfileData profile;
+
+void effect(State& state, u32 value) {
+  state.value = state.value * 31 + value;
+  state.npc = state.pc + 4;
+  if (gate == Gate::Epoch) ++machine.m_block_cache.epoch;
+  if (gate == Gate::Feature) ++state.feature_flags;
+  if (gate == Gate::Pause) machine.m_system.status = CPU::State::Paused;
+}
+
+int compiled(int address) {
+  auto* state = reinterpret_cast<State*>(address);
+  assert(state == &machine.m_ppc_state);
+  effect(*state, 7);
+  return gate == Gate::Halt;
+}
+
+void interpret(Interpreter& cpu, u32 value) { effect(cpu.state, value); }
+
+struct Block {
+  alignas(void*) u8 code[256];
+  size_t used = 0;
+
+  template<class T> void emit(CI::Callback<T> fn, const T& operands) {
+    auto cb = CI::AnyCallbackCast(fn);
+    assert(used + sizeof(cb) + sizeof(T) <= sizeof(code));
+    std::memcpy(code + used, &cb, sizeof(cb));
+    used += sizeof(cb);
+    std::memcpy(code + used, &operands, sizeof(T));
+    used += sizeof(T);
+  }
+
+  void build(Body body, StaticExitLinks::Descriptor links = {}) {
+    if (body == Body::Compiled || body == Body::Prefix) {
+      // A prefix must advance to Interpret, leaving all accounting to EndBlock.
+      const bool end = body == Body::Compiled;
+      emit(CI::RunWasmBlock, CI::WasmBlockOperands{
+          reinterpret_cast<s32>(compiled), 0, end ? 5u : 99u, 2, 3, end, links});
+      if (end) return;
+    }
+    emit(CI::Interpret<false>, CI::InterpretOperands{interpreter, interpret, 0, 13});
+    CI::EndBlockOperands<false> exit{5, 2, 3, links};
+    if (body == Body::Profiled)
+      emit(CI::EndBlock<true>, CI::EndBlockOperands<true>{exit, &profile});
+    else
+      emit(CI::EndBlock<false>, exit);
+  }
+};
+
+void check(Body first, Body second) {
+  machine = {};
+  profile = {};
+  s_wasm_block_run_count = indirect = sampled = 0;
+  s_ppc_block_profile_enabled = gate == Gate::Sampling;
+  State& state = machine.m_ppc_state;
+  if (gate == Gate::Budget) state.downcount = 5;
+  Block a, b;
+  b.build(second);
+  auto links = StaticExitLinks::Fallthrough(gate == Gate::WrongPC ? 108 : 104);
+  if (gate != Gate::NoLink && gate != Gate::Miss)
+    StaticExitLinks::WriteEntry(&links.cells[0], b.code);
+  machine.m_block_cache = {a.code, gate == Gate::Miss || gate == Gate::Halt ? nullptr : b.code};
+  a.build(first, links);
+  StaticExitLinks::Scope outer(&machine, &state);
+  auto* parent = StaticExitLinks::active_context;
+  machine.ExecuteOneBlock(gate != Gate::Step);
+  assert(StaticExitLinks::active_context == parent && !parent->completed);
+
+  const bool halted = gate == Gate::Halt;
+  const bool chained = gate == Gate::Linked || gate == Gate::NoLink || gate == Gate::Disabled ||
+                       gate == Gate::Epoch || gate == Gate::Feature || gate == Gate::WrongPC;
+  const u32 completed = halted ? 0 : chained ? 2 : 1;
+  assert(state.pc == 100 + 4 * completed && state.npc == (halted ? 104 : state.pc));
+  auto apply = [](u32 value, Body body) {
+    if (body == Body::Compiled || body == Body::Prefix) value = value * 31 + 7;
+    return body == Body::Compiled ? value : value * 31 + 13;
+  };
+  const u32 initial = apply(1, halted ? Body::Compiled : first);
+  assert(state.value == (chained ? apply(initial, second) : initial));
+  assert(state.cycles == 5 * completed && state.loads == 2 * completed && state.fp == 3 * completed);
+  assert(state.downcount == (gate == Gate::Budget ? 5 : 10) - s32(state.cycles));
+  assert(machine.m_block_cache.lookups == 1u + (gate == Gate::Miss || halted || (chained && gate != Gate::Linked)));
+  assert(machine.miss == (halted ? 100u : gate == Gate::Miss ? 104u : 0u));
+  assert(sampled == (gate == Gate::Sampling ? 100u : 0u));
+  auto count = [&](Body body) -> u32 { return (first == body) + (chained && second == body); };
+  const u32 calls = count(Body::Compiled) + count(Body::Prefix);
+  const u32 profiled = count(Body::Profiled);
+  assert(s_wasm_block_run_count == calls && profile.spent == 5 * profiled);
+  const u32 exits = completed - (halted ? 0 : count(Body::Compiled)) - profiled;
+  assert(indirect == profiled + calls * !DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH +
+                     exits * !DOLPHIN_GUEST_FAST_EXIT);
+  std::printf("%u %u %d %u %u %u %u %u %u %u %u %u %u %u %u\n", state.pc, state.npc,
+              state.downcount, state.value, state.feature_flags, state.cycles, state.loads, state.fp,
+              machine.m_block_cache.epoch, machine.m_block_cache.lookups, machine.miss, sampled,
+              profile.spent, s_wasm_block_run_count, unsigned(machine.m_system.status));
+}
+
+int main() {
+  for (unsigned g = 0; g <= unsigned(Gate::Halt); ++g) {
+    gate = Gate(g);
+    for (Body first : {Body::Compiled, Body::Prefix, Body::Interpreted, Body::Profiled}) {
+      if (gate == Gate::Halt && first != Body::Compiled && first != Body::Prefix) continue;
+      for (Body second : {Body::Compiled, Body::Prefix, Body::Interpreted, Body::Profiled}) {
+        check(first, second);
+        if (gate >= Gate::Budget) break; // No second block can execute.
+      }
+    }
+  }
+}
