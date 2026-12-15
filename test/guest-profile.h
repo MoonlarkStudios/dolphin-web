@@ -2,8 +2,10 @@
 // Included only in staged copies of the pinned core. The restore callback,
 // VI end and serial controller queries all execute on the guest CPU thread.
 #pragma once
+#include "Core/Config/MainSettings.h"
 #include "Core/WasmHeadroom.h"
 #include "VideoCommon/VideoEvents.h"
+#include "guest-replay.h"
 #include "guest-trace.h"
 #include "guest-emission.h"
 #include "guest-controls.h"
@@ -24,7 +26,9 @@ void DolphinWeb_DiscReadStats(u32*);
 }
 
 namespace guest_profile {
-constexpr unsigned warmup = 300, period = 240, periods = 6;
+using guest_replay::warmup;
+using guest_replay::period;
+using guest_replay::periods;
 struct Sample {
   double wall, ticks, sleep, gpuWait, gpuWaits;
   u32 blocks, compiles;
@@ -34,10 +38,8 @@ struct Sample {
   guest_dispatch::Counts transitions;
 #endif
 };
-struct Replay {
+struct Replay : guest_replay::Sequence {
   bool active = false;
-  unsigned field = 0, polls = 0;
-  u32 hash = 2166136261u;
   std::array<Sample, periods + 1> samples{};
   // Wall time and two counters owned by the CPU thread, including the
   // warmup boundary. Keep adjacent samples together until after capture.
@@ -73,17 +75,12 @@ static void apply(int port, PadPoll& poll) {
   poll = {};
   poll.connected = port == 0;
   if (port) return;
-  // Quantize the 4 s movement in measure-canvas.mjs to NTSC VI fields.
-  if (replay.field >= warmup + 18) {
-    const auto phase = (replay.field - warmup) % period;
-    const int x = phase < 18 || phase >= 174 ? 0 : phase < 57 || phase >= 135 ? 1 : -1;
+  const auto pad = replay.poll();
+  poll.input.stick_x = pad.x;
+  if (pad.a) {
     poll.input.mask = INPUT_A;
     poll.input.analog_a = 255;
-    poll.input.stick_x = 128 + x * 101;
   }
-  ++replay.polls;
-  for (u32 word : {replay.field, poll.input.mask, u32(poll.input.stick_x)})
-    replay.hash = (replay.hash ^ word) * 16777619u;
 }
 
 static Sample snapshot(double now) {
@@ -150,8 +147,10 @@ static void end_field() {
     const first = $4 >>> 3;
     const timeline = Array.from(HEAPF64.subarray(first, first + $5));
     console.log('[guest-profile]' + JSON.stringify({samples:globalThis.dolphinSamples, timeline,
-      warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, headroom:$6, mask:$7, fused:$8, control:$9, dispatch:$10}));
+      warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, headroom:$6, mask:$7, fused:$8, control:$9,
+      dispatch:$10, speed:$11}));
   }, warmup, index, replay.polls, replay.hash, replay.timeline.data(), replay.timeline.size(),
-     h.on, GetCachedInterpreterDisableMask(), DolphinWeb_FusedMadd(), guest_controls::selected, dispatch);
+     h.on, GetCachedInterpreterDisableMask(), DolphinWeb_FusedMadd(), guest_controls::selected, dispatch,
+     Config::Get(Config::MAIN_EMULATION_SPEED));
 }
 }  // namespace guest_profile
