@@ -78,7 +78,12 @@ target_compile_options(dolphin_guest_direct PRIVATE
 add_guest_worker(dolphin_guest_transitions "${guest}/transitions")
 target_compile_definitions(dolphin_guest_transitions PRIVATE DOLPHIN_GUEST_TRANSITIONS)
 
-add_web_executable(dolphin_guest_standalone "${probe}")
-set_target_properties(dolphin_guest_standalone PROPERTIES
-  RUNTIME_OUTPUT_DIRECTORY "${guest}" OUTPUT_NAME dolphin-core-upstream LINK_OPTIONS "${standalone_options}")
-target_link_options(dolphin_guest_standalone PRIVATE --emit-symbol-map)
+function(add_guest_standalone target directory)
+  add_web_executable(${target} "${probe}" ${ARGN})
+  set_target_properties(${target} PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${directory}" OUTPUT_NAME dolphin-core-upstream LINK_OPTIONS "${standalone_options}")
+  target_link_options(${target} PRIVATE --emit-symbol-map)
+endfunction()
+add_guest_standalone(dolphin_guest_standalone "${guest}")
+add_guest_standalone(dolphin_guest_fast "${guest}/fast" "${interpreter}")
+target_compile_definitions(dolphin_guest_fast PRIVATE DOLPHIN_GUEST_FAST_EXIT=1)

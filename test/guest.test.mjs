@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {compareGuest, dispatchVariants, guestControls, guestMetrics, loadGuestAssets} from './guest.mjs';
+import {compareGuest, dispatchVariants, guestControls, guestMetrics, guestVariant, loadGuestAssets,
+  standaloneVariants} from './guest.mjs';
 
 test('profile assets keep worker isolation and reject a stale binary or archive', () => {
   const names = ['dolphin-core-upstream.js', 'dolphin-core-upstream.wasm', 'dolphin-thread-wasm.data'];
@@ -68,6 +69,49 @@ test('dispatch variants keep the verified archive and symbols together on the no
   }
 });
 
+test('standalone binary selection is independent of pacing and restricted to standalone guest trials', () => {
+  const options = {guest:true, targets:['webgpu']};
+  const variant = standaloneVariants.get('fast');
+  for (const control of [undefined, 'unlimited', 'sync-idle']) {
+    assert.equal(guestVariant(undefined, {...options, control}), undefined);
+    assert.equal(guestVariant('fast', {...options, control}), variant);
+  }
+  assert.equal(guestVariant(undefined, {guest:true, targets:['emulatorjs-worker'], control:'direct-block'}),
+    dispatchVariants.get('direct-block'));
+  assert.throws(() => guestVariant('other', options), /BENCH_VARIANT/);
+  for (const change of [{guest:false}, {targets:['webgpu', 'emulatorjs-worker']}, {control:'direct-block'},
+    {control:'inline-jit'}])
+    assert.throws(() => guestVariant('fast', {...options, ...change}), /BENCH_VARIANT/);
+});
+
+test('standalone variants keep the glue, locked wasm and local symbols from one verified build', () => {
+  const glue = 'dolphin-core-upstream.js', wasm = 'dolphin-core-upstream.wasm', map = glue + '.symbols';
+  const data = {};
+  for (const folder of ['', 'fast/']) {
+    data[folder + glue] = folder + 'js';
+    data[folder + wasm] = folder + 'wasm';
+    data[folder + map] = '1:CachedInterpreter::Run()\n2:CachedInterpreter::ExecuteOneBlock(bool)\n3:' + folder + 'test';
+  }
+  const hashes = Object.fromEntries(Object.entries(data).map(([name, body]) =>
+    [name, createHash('sha256').update(body).digest('hex')]));
+  const read = name => name === 'digests.json' ? JSON.stringify(hashes) : Buffer.from(data[name]);
+  const options = {linked:false, trace:true, sampleCpu:true, variant:standaloneVariants.get('fast')};
+  const {assets, symbols} = loadGuestAssets(read, options);
+  const prefix = '/player/cores/dolphin/';
+  assert.equal(assets.size, 3);
+  assert.equal(assets.get(prefix + glue).body.toString(), 'globalThis.dolphinGuestTrace=true;\nfast/js');
+  assert.equal(assets.get(prefix + wasm).body.toString(), 'fast/wasm');
+  assert.equal(assets.get(prefix + 'core.lock.json').json.sha256, hashes['fast/' + wasm]);
+  assert.equal(symbols.get(3), 'fast/test');
+  assert.throws(() => loadGuestAssets(read, {...options, linked:true}), /standalone/);
+  for (const stale of [glue, wasm, map]) {
+    const swapped = name => name === 'fast/' + stale ? read(stale) : read(name);
+    assert.throws(() => loadGuestAssets(swapped, options), /build mismatch/);
+  }
+  delete hashes['fast/' + glue];
+  assert.throws(() => loadGuestAssets(read, options), /build:guest-fast/);
+});
+
 function replay(speed = 1) {
   const samples = Array.from({length:7}, (_, i) => ({
     wall:100 + 5000 * i, ticks:400 + 486000000 * 4 * i, sleep:i * 1000,
@@ -92,6 +136,13 @@ test('unlimited standalone replay rejects a speed cap, missing probe or throttle
   for (const s of data.samples) s.sleep = 0;
   for (let i = 1; i < data.timeline.length; i += 3) data.timeline[i] = 0;
   assert.equal(guestMetrics(data, 0, unlimited).guest.speed, 0);
+  const fast = {...unlimited, variant:standaloneVariants.get('fast')};
+  assert.throws(() => guestMetrics(data, 0, fast), /dispatch mismatch/);
+  const candidate = {...data, dispatch:3};
+  assert.equal(guestMetrics(candidate, 0, fast).guest.dispatch, 3);
+  assert.throws(() => guestMetrics(candidate, 0, unlimited), /dispatch mismatch/);
+  assert.throws(() => guestMetrics({...candidate, syncOnIdle:false}, 0, {variant:fast.variant, linked:true}),
+    /dispatch mismatch/);
   const paced = {...replay(), syncOnIdle:true};
   assert.equal(guestMetrics(paced, 0, {pacing:'sync-idle'}).guest.speed, 1);
   assert.throws(() => guestMetrics(paced, 0, unlimited), /speed limit/);

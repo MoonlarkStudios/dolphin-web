@@ -1,4 +1,4 @@
-import {compareGuest} from '../guest.mjs';
+import {compareGuest, standaloneVariants} from '../guest.mjs';
 
 const fields = 1440, period = 240, frequency = 486000000;
 
@@ -47,21 +47,29 @@ export function desktopMetrics(stdout, unlimited) {
   };
 }
 
-export function players(unlimited) {
+export function players(unlimited, fast = false) {
   // RetroArch budgets VI fields even when Dolphin reports a zero speed cap.
-  return unlimited ? ['desktop', 'webgpu'] : ['desktop', 'webgpu', 'emulatorjs-worker'];
+  const targets = ['desktop', 'webgpu'];
+  if (fast) targets.push('webgpu-fast');
+  if (!unlimited) targets.push('emulatorjs-worker');
+  return targets;
 }
 
 // These checkpoints produce one XFB per VI. Allow a GPU completion to
 // straddle a sample boundary. Throughput needs matched work. During paced
 // playback missed pictures are a result in their own right, so report them
 // but reject a sustained shortfall of more than 10% in any four-second span.
-export function comparePlayers(results, unlimited) {
-  const targets = players(unlimited);
+export function comparePlayers(results, unlimited, {fast = false, sampleCpu = false} = {}) {
+  const targets = players(unlimited, fast);
   const reference = results.find(row => row.target === 'desktop');
   if (results.length !== targets.length || !targets.every(t => results.some(row => row.target === t)))
     throw Error('Missing or duplicate benchmark target');
   for (const {target, guest} of results) {
+    if (target !== 'desktop') {
+      const mode = target === 'webgpu-fast' ? standaloneVariants.get('fast').mode : 0;
+      if (guest.dispatch !== mode || !!guest.thread?.all?.cpuProfile !== sampleCpu)
+        throw Error('Mismatched browser binary or CPU sampling');
+    }
     const tolerance = unlimited || target === 'desktop' ? 1 : period / 10;
     if (guest.periods?.length !== fields / period ||
         !guest.periods.every((p, i) => Number.isSafeInteger(p.newPresents) &&

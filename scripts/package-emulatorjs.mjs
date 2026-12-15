@@ -6,7 +6,9 @@ import { createHash } from 'node:crypto';
 
 const guest = process.argv.includes('--guest-profile');
 const dispatch = process.argv.includes('--dispatch');
+const fast = process.argv.includes('--fast');
 if (dispatch && !guest) throw Error('--dispatch requires --guest-profile');
+if (fast && !guest) throw Error('--fast requires --guest-profile');
 const root = resolve('emulatorjs-build', guest ? 'guest' : '.');
 const archive = 'dolphin-thread-wasm.data';
 
@@ -32,7 +34,11 @@ const folders = dispatch ? ['', 'direct/', 'transitions/'] : [''];
 for (const folder of folders) await packageCore(resolve(root, folder));
 if (guest) {
   // The guest runner reads the linker's map locally. Never ship it to the browser.
-  const artifacts = ['dolphin-core-upstream.js', 'dolphin-core-upstream.wasm', 'dolphin-core-upstream.js.symbols'];
+  const artifacts = [];
+  for (const folder of fast ? ['', 'fast/'] : ['']) {
+    artifacts.push(folder + 'dolphin-core-upstream.js', folder + 'dolphin-core-upstream.wasm',
+      folder + 'dolphin-core-upstream.js.symbols');
+  }
   for (const folder of folders) artifacts.push(folder + archive, folder + 'dolphin_libretro.js.symbols');
   writeFileSync(resolve(root, 'digests.json'), JSON.stringify(Object.fromEntries(artifacts.map(name =>
     [name, createHash('sha256').update(readFileSync(resolve(root, name))).digest('hex')]))));

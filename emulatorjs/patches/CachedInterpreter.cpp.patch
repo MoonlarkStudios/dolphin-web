@@ -1,28 +1,44 @@
 # wasm-dolphin/vendor/dolphin/Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreter.cpp
 # SHA256 665cc25b66fb8e11ca82f3692626e0376cf60276454f29165a07b746ea4240ba
-# Linked guest probe only. The ordinary block builder is the sole caller that records emit failures.
+# Guest experiments only. The ordinary block builder is the sole caller that records emit failures.
 --- a/CachedInterpreter.cpp
 +++ b/CachedInterpreter.cpp
-@@ -4,4 +4,11 @@
+@@ -4,4 +4,13 @@
  #include "Core/PowerPC/CachedInterpreter/CachedInterpreter.h"
  #include "Core/PowerPC/CachedInterpreter/WasmDeferredCompileQueue.h"
 +
++#ifdef DOLPHIN_GUEST_PROFILE
 +#include "guest-emission.h"
 +#include "guest-trace.h"
++#endif
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
 +#include "guest-dispatch.h"
 +static_assert(DOLPHIN_WEB_STATIC_EXIT_LINKS);
 +#endif
 
  #include <algorithm>
-@@ -8730,4 +8737,6 @@
+@@ -68,4 +77,11 @@
+ #define DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH 0
+ #endif
++#if defined(DOLPHIN_GUEST_FAST_EXIT) && DOLPHIN_GUEST_FAST_EXIT
++static_assert(!DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH);
++extern "C" int DolphinGuestFastExitMode()
++{
++  return 3;
++}
++#endif
+
+ #ifdef __EMSCRIPTEN__
+@@ -8730,4 +8746,8 @@
    code.insert(code.end(), body.begin(), body.end());
    EmitSection(bytes, 10, code);
++#ifdef DOLPHIN_GUEST_PROFILE
 +  if (record_emit_failure)
 +    guest_emission::record(ops.size(), bytes.size(), body.size(), s_gpr_rc.present);
++#endif
 
    s_gpr_rc.active = false;  // §28cx C1: cache state is per-block; clear on exit
-@@ -10904,4 +10913,7 @@
+@@ -10904,4 +10924,7 @@
  #ifdef __EMSCRIPTEN__
    DOLPHIN_WEB_HOT_COUNT(++s_wasm_redispatch_entry_count);
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -30,7 +46,7 @@
 +#endif
  #endif
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
-@@ -10914,4 +10926,7 @@
+@@ -10914,4 +10937,7 @@
    {
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -38,7 +54,20 @@
 +#endif
      static_link_scope.BeginBlock(m_block_cache.StaticLinkEpoch(),
                                  static_cast<u32>(ppc_state.feature_flags));
-@@ -11082,4 +11097,9 @@
+@@ -10938,4 +10964,12 @@
+     }
+ #endif
++#if defined(DOLPHIN_GUEST_FAST_EXIT) && DOLPHIN_GUEST_FAST_EXIT
++    // Interpreted tails finish here. Keep Dolphin's cycle accounting and static links.
++    else if (callback == AnyCallbackCast(EndBlock<false>))
++    {
++      EndBlock<false>(ppc_state, *reinterpret_cast<const EndBlockOperands<false>*>(payload));
++      break;
++    }
++#endif
+ #if DOLPHIN_WEB_HOT_DISPATCH_ORDER
+     // DOLPHIN_WEB_HOT_DISPATCH_ORDER_BEGIN
+@@ -11082,4 +11116,9 @@
        const u8* const next =
            static_link_result.entry ? static_link_result.entry : m_block_cache.Dispatch();
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -48,13 +77,15 @@
 +#endif
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS && DOLPHIN_WEB_STATIC_EXIT_LINK_STATS
        s_static_link_stats.Record(static_link_result.decision);
-@@ -11123,4 +11143,5 @@
+@@ -11123,4 +11162,7 @@
  void CachedInterpreter::Run()
  {
++#ifdef DOLPHIN_GUEST_PROFILE
 +  guest_trace::entered();
++#endif
    auto& core_timing = m_system.GetCoreTiming();
 
-@@ -12850,4 +12871,7 @@
+@@ -12850,4 +12892,7 @@
    if (operands.end_block)
    {
 +#ifdef DOLPHIN_GUEST_TRANSITIONS

@@ -7,7 +7,7 @@ import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { measureCanvas } from './measure-canvas.mjs';
 import { observeAudioSchedule } from './audio-schedule.mjs';
 import { measureSegments, segmentCount, summarizeStability } from './stability.mjs';
-import { guestAssets, guestControls, dispatchVariants, compareGuest, measureGuest } from './guest.mjs';
+import { guestAssets, guestControls, guestVariant, dispatchVariants, compareGuest, measureGuest } from './guest.mjs';
 import { beginGuestCpu } from './guest-worker.mjs';
 import { beginGuestTrace } from './guest-trace.mjs';
 import { beginReplayBudget, installReplayBudget } from './replay-budget.mjs';
@@ -38,7 +38,8 @@ if (stability && targets.some(t => t !== 'emulatorjs-worker' && t !== 'emulatorj
 if (guest && (!holdA || process.env.BENCH_SECONDS))
   throw Error('Guest replay requires BENCH_HOLD_A=1 and a fixed field count. Unset BENCH_SECONDS.');
 const control = process.env.BENCH_CONTROL;
-const variant = dispatchVariants.get(control);
+const variantName = process.env.BENCH_VARIANT;
+const variant = guestVariant(variantName, {guest, targets, control});
 const directTargets = ['emulatorjs-webgpu', 'emulatorjs-worker'];
 const controls = new Map([['inline-jit', ['webgpu']]]);
 for (const key of gpuBudgets.keys()) controls.set(key, directTargets);
@@ -224,6 +225,7 @@ async function trial(target, url, browser) {
   if (failure || errors.length) throw Error(failure || errors[0]);
   return {
     target, browser:browser.version(), bootMs, holdA, ...(control && {control}),
+    ...(variantName && {variant:variantName}),
     ...(!linked && {optionalCacheAbsent}),
     ...(linked && {discShared:write.shared, discWriteMs:Math.round(write.ms*100)/100,
       startupBackingMiB:Math.round(backingStorageSize/1048576)}),

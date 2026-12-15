@@ -26,6 +26,11 @@ void DolphinWeb_SetDiscReadStatsEnabled(int);
 void DolphinWeb_DiscReadStats(u32*);
 }
 
+#if defined(DOLPHIN_GUEST_FAST_EXIT)
+// Require the staged interpreter itself to attest to this variant.
+extern "C" int DolphinGuestFastExitMode();
+#endif
+
 namespace guest_profile {
 using guest_replay::warmup;
 using guest_replay::period;
@@ -148,6 +153,8 @@ static void end_field() {
 #if defined(DOLPHIN_GUEST_TRANSITIONS)
   static_assert(!DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH);
   constexpr int dispatch = 2;
+#elif defined(DOLPHIN_GUEST_FAST_EXIT)
+  const int dispatch = DolphinGuestFastExitMode();
 #elif defined(DOLPHIN_GUEST_PROFILE) && DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH
   constexpr int dispatch = 1;
 #else

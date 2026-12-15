@@ -5,14 +5,28 @@ import {parseGuestSymbols} from './guest-cpu.mjs';
 
 const standalonePath = '/player/cores/dolphin/';
 const standaloneGlue = 'dolphin-core-upstream.js';
+const standaloneWasm = 'dolphin-core-upstream.wasm';
 export const standaloneEntry = standalonePath + standaloneGlue;
 
 // These controls select distinct binaries. Never send them to the guest
 // as runtime flags. Verify the compiled mode again after each replay.
 export const dispatchVariants = new Map([
-  ['direct-block', {folder:'direct/', mode:1}],
-  ['count-transitions', {folder:'transitions/', mode:2}]
+  ['direct-block', {folder:'direct/', mode:1, linked:true}],
+  ['count-transitions', {folder:'transitions/', mode:2, linked:true}]
 ]);
+export const standaloneVariants = new Map([
+  ['fast', {folder:'fast/', mode:3, linked:false}]
+]);
+
+// Keep standalone pacing independent of the binary being compared.
+export function guestVariant(name, {guest, targets, control}) {
+  if (name === undefined) return dispatchVariants.get(control);
+  const variant = standaloneVariants.get(name);
+  if (!guest || !variant || targets.some(t => t !== 'webgpu') ||
+      ![undefined, 'sync-idle', 'unlimited'].includes(control))
+    throw Error('Use BENCH_VARIANT=fast with the webgpu guest profile and a standalone pacing control only');
+  return variant;
+}
 
 // Only installed on a fresh, loopback-only Playwright context. Neither demo
 // server serves the instrumented binaries or accepts request paths as files.
@@ -22,13 +36,15 @@ export function guestAssets(options) {
 }
 
 export function loadGuestAssets(read, {linked, trace = false, sampleCpu = false, variant}) {
-  if (variant && !linked) throw Error('Dispatch variants require the linked guest');
+  if (variant && variant.linked !== linked)
+    throw Error(variant.linked ? 'Dispatch variants require the linked guest' : 'Expected standalone guest');
   const folder = variant?.folder ?? '';
   const digests = JSON.parse(read('digests.json'));
   const assets = new Map();
   function verified(name) {
     if (variant && !digests[folder + name])
-      throw Error('Missing dispatch variant. Run npm run build:guest-dispatch.');
+      throw Error(linked ? 'Missing dispatch variant. Run npm run build:guest-dispatch.'
+        : 'Missing standalone variant. Run npm run build:guest-fast.');
     const body = read(folder + name);
     if (createHash('sha256').update(body).digest('hex') !== digests[folder + name])
       throw Error('Guest profile build mismatch for ' + name);
@@ -51,8 +67,8 @@ export function loadGuestAssets(read, {linked, trace = false, sampleCpu = false,
     stage('/data/cores/', 'dolphin-thread-wasm.data', 'application/octet-stream');
   } else {
     stage(standalonePath, standaloneGlue, 'text/javascript');
-    stage(standalonePath, 'dolphin-core-upstream.wasm', 'application/wasm');
-    assets.set(standalonePath + 'core.lock.json', {json:{schemaVersion:1, sha256:digests['dolphin-core-upstream.wasm']}});
+    stage(standalonePath, standaloneWasm, 'application/wasm');
+    assets.set(standalonePath + 'core.lock.json', {json:{schemaVersion:1, sha256:digests[folder + standaloneWasm]}});
   }
   const map = (linked ? 'dolphin_libretro.js' : standaloneGlue) + '.symbols';
   const symbols = sampleCpu && parseGuestSymbols(verified(map).toString());
@@ -149,7 +165,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   if (mask !== expectedMask || ![0, 1].includes(fused) || ((control & 2) && fused))
     throw Error('Guest JIT configuration mismatch');
   if (active !== control) throw Error('Guest control mismatch. Rebuild the guest profile.');
-  if (dispatch !== (variant?.mode ?? 0) || (variant && (!linked || control)))
+  if (dispatch !== (variant?.mode ?? 0) || (variant && (variant.linked !== linked || control)))
     throw Error('Guest dispatch mismatch. Rebuild the guest profile.');
   if (fields !== 6 * periodFields || warmup !== 300 || samples?.length !== 7 || headroom !== 1 ||
       !Number.isSafeInteger(polls) || polls < 1 || !Number.isInteger(hash) || (hash >>> 0) !== hash)

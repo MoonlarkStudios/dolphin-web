@@ -1,15 +1,19 @@
 // Run all players from one process so every invocation receives the same
 // disc and raw checkpoint. Never infer file identity from the controller hash.
 import {spawnSync} from 'node:child_process';
-import {mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {comparePlayers, desktopMetrics, players} from './metrics.mjs';
 
-const [mode, order = 'forward', probe, ...extra] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const fast = args.at(-1) === 'fast';
+if (fast) args.pop();
+const [mode, order = 'forward', probe, ...extra] = args;
 if (!['paced', 'unlimited'].includes(mode) || !['forward', 'reverse'].includes(order) ||
-    (probe !== undefined && probe !== 'trace') || extra.length)
-  throw Error('Expected paced or unlimited, optional forward or reverse, then optional trace');
-const trace = probe === 'trace';
+    ![undefined, 'trace', 'cpu'].includes(probe) || extra.length)
+  throw Error('Expected paced|unlimited [forward|reverse] [trace|cpu] [fast]');
+const trace = probe !== undefined;
+const sampleCpu = probe === 'cpu';
 const unlimited = mode === 'unlimited';
 const dir = 'emulatorjs-build/desktop';
 const exe = join(dir, 'runtime/dolphin-emu-nogui');
@@ -25,6 +29,14 @@ const sources = ['GAMECUBE_DISC', 'GAMECUBE_STATE'].map(key => {
     if (!current.isFile() || dev !== current.dev || ino !== current.ino ||
         size !== current.size || mtimeNs !== current.mtimeNs) throw Error('Replay inputs changed');
   };
+});
+
+// Each browser verifies its own assets. Also reject switching to a different
+// guest build between players, even if both builds have valid manifests.
+const manifest = 'emulatorjs-build/guest/digests.json';
+const build = readFileSync(manifest);
+sources.push(() => {
+  if (!build.equals(readFileSync(manifest))) throw Error('Guest build changed during comparison');
 });
 
 function launch(executable, args, overrides, timeout) {
@@ -84,17 +96,20 @@ SkipDuplicateXFBs = False
 }
 
 function browser(target) {
-  const output = launch(process.execPath, ['test/benchmark.mjs', target],
+  const candidate = target === 'webgpu-fast';
+  const player = candidate ? 'webgpu' : target;
+  const output = launch(process.execPath, ['test/benchmark.mjs', player],
     {BENCH_PROFILE:'guest', BENCH_HOLD_A:'1', ...(unlimited && {BENCH_CONTROL:'unlimited'}),
-      ...(trace && {BENCH_TRACE:'1'})}, 200000);
+      ...(candidate && {BENCH_VARIANT:'fast'}), ...(trace && {BENCH_TRACE:'1'}),
+      ...(sampleCpu && {BENCH_CPU:'1'})}, 200000);
   const row = JSON.parse(output);
-  if (row.target !== target || !!row.guest?.thread !== trace) throw Error('Unexpected browser replay or trace');
-  return row;
+  if (row.target !== player || !!row.guest?.thread !== trace) throw Error('Unexpected browser replay or trace');
+  return {...row, target};
 }
 
 const verify = () => launch('python3', ['-B', 'test/desktop/build.py', '--verify'], {}, 15000);
 verify();
-const targets = players(unlimited);
+const targets = players(unlimited, fast);
 if (order === 'reverse') targets.reverse();
 const results = [];
 for (const target of targets) {
@@ -104,5 +119,5 @@ for (const target of targets) {
 }
 for (const check of sources) check();
 verify();
-comparePlayers(results, unlimited);
-console.log(JSON.stringify({mode, order, trace, results}));
+comparePlayers(results, unlimited, {fast, sampleCpu});
+console.log(JSON.stringify({mode, order, trace, sampleCpu, results}));

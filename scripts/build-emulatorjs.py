@@ -11,11 +11,14 @@ from tempfile import TemporaryDirectory
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--guest-profile', action='store_true', help='Build isolated guest-timed test binaries')
 parser.add_argument('--dispatch', action='store_true', help='Include the guest dispatch experiments')
+parser.add_argument('--fast', action='store_true', help='Include the standalone block exit experiment')
 parser.add_argument('--fetch', action='store_true', help='Fetch missing pinned EmulatorJS sources and exit')
 parser.add_argument('--check', action='store_true', help='Verify the pinned checkouts and integration patches')
 options = parser.parse_args()
 if options.dispatch and not options.guest_profile:
     parser.error('--dispatch requires --guest-profile')
+if options.fast and not options.guest_profile:
+    parser.error('--fast requires --guest-profile')
 
 root = Path(__file__).resolve().parents[1]
 ra = root / 'vendor/ejs-retroarch'
@@ -115,6 +118,8 @@ if options.guest_profile:
     stage_sources(root, source, out, 'guest')
     # Separate links keep peak LTO memory bounded on smaller build hosts.
     targets = ['dolphin_guest_standalone', 'dolphin_guest_linked']
+    if options.fast:
+        targets.append('dolphin_guest_fast')
     if options.dispatch:
         targets.extend(['dolphin_guest_direct', 'dolphin_guest_transitions'])
     for target in targets:

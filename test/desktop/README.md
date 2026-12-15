@@ -56,6 +56,29 @@ clock for the same VI window, for example
 `npm run --silent bench:desktop -- unlimited forward trace`. Compare these
 trials separately. The native probe uses the thread CPU clock in both modes.
 
+Use `cpu` in place of `trace` for sampled browser CPU profiles. The profiler
+identifies the active emulation pthread before restore and verifies its
+WASM script again during replay. Sampling affects timings. Use the ordinary
+or trace-only comparisons for throughput.
+
+To compare the standalone interpreter with the optional
+[`EndBlock<false>` shortcut](../../emulatorjs/patches/CachedInterpreter.cpp.patch),
+build the extra guest binary and append `fast`. This inserts a second
+WebGPU trial beside the first with identical pacing and input. Each trial
+uses a fresh browser and verifies the interpreter mode during playback.
+
+```sh
+npm run build:guest-fast
+npm run --silent bench:desktop -- unlimited forward trace fast
+npm run --silent bench:desktop -- unlimited reverse trace fast
+npm run --silent bench:desktop -- unlimited forward cpu fast
+```
+
+The last guest build determines which optional binaries are available.
+To build the linked dispatch probes too, pass `--guest-profile --fast --dispatch`
+to both `python3 -B scripts/build-emulatorjs.py` and
+`node scripts/package-emulatorjs.mjs` in that order.
+
 | Mode | What runs | Question |
 | --- | --- | --- |
 | `unlimited` | Native and standalone with Dolphin's throttle off and `SyncOnSkipIdle` on | How quickly can each complete the same work with GPU progress synchronized? |

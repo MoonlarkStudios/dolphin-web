@@ -91,6 +91,7 @@ test('reject missing or repeated loads, invalid settings, counter resets and sta
 test('paired replays require matching inputs, clock spans, arithmetic, speed and fresh pictures', () => {
   const native = desktopMetrics(line(capture()), true);
   const browser = {...structuredClone(native), target:'webgpu'};
+  browser.guest.dispatch = 0;
   comparePlayers([browser, native], true);
   const boundary = structuredClone(browser);
   boundary.guest.periods[1].newPresents = 239;
@@ -106,8 +107,8 @@ test('paired replays require matching inputs, clock spans, arithmetic, speed and
     assert.throws(() => comparePlayers([native, other], true));
   }
   const paced = desktopMetrics(line(capture(false)), false);
-  const standalone = {...paced, target:'webgpu'};
-  const linked = {...paced, target:'emulatorjs-worker', guest:{...paced.guest, speed:0}};
+  const standalone = {...paced, target:'webgpu', guest:{...paced.guest, dispatch:0}};
+  const linked = {...paced, target:'emulatorjs-worker', guest:{...paced.guest, speed:0, dispatch:0}};
   comparePlayers([paced, standalone, linked], false);
   assert.throws(() => comparePlayers([paced, standalone], false), /target/);
   assert.throws(() => comparePlayers([native, browser, linked], true), /target/);
@@ -118,4 +119,25 @@ test('paired replays require matching inputs, clock spans, arithmetic, speed and
   assert.throws(() => comparePlayers([paced, standalone, partial], false), /fresh pictures/);
   partial.guest.periods[5].newPresents = 216;
   comparePlayers([paced, standalone, partial], false);
+});
+
+test('fast comparisons require distinct interpreters, matching CPU sampling and full picture cadence', () => {
+  const desktop = desktopMetrics(line(capture()), true);
+  const baseline = {target:'webgpu', guest:{...desktop.guest, dispatch:0}};
+  const fast = {target:'webgpu-fast', guest:{...structuredClone(desktop.guest), dispatch:3}};
+  const results = [fast, baseline, desktop];
+  const compare = (sampleCpu = false) => comparePlayers(results, true, {fast:true, sampleCpu});
+  compare();
+  assert.throws(() => comparePlayers(results, true), /target/);
+  assert.throws(() => comparePlayers([desktop, baseline], true, {fast:true}), /target/);
+  fast.guest.dispatch = 0;
+  assert.throws(() => compare(), /binary/);
+  fast.guest.dispatch = 3;
+  fast.guest.thread = {all:{cpuProfile:{samples:42}}};
+  assert.throws(() => compare(), /sampling/);
+  assert.throws(() => compare(true), /sampling/);
+  baseline.guest.thread = fast.guest.thread;
+  compare(true);
+  fast.guest.periods[0].newPresents = 238;
+  assert.throws(() => compare(true), /fresh pictures/);
 });

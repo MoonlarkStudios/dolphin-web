@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { modules, read } from '../scripts/host-sources.mjs';
 import { inspectRetroArch } from '../scripts/emulatorjs.mjs';
-import { dispatchVariants, guestAssets } from './guest.mjs';
+import { dispatchVariants, guestAssets, standaloneVariants } from './guest.mjs';
 
 const out = 'emulatorjs-build/';
 const gpu = out + 'dolphin-webgpu/';
@@ -59,7 +59,17 @@ test('each instrumented binary has a verified package and stays out of the regul
   // A normal profile build has no optional archives in its manifest. Old
   // files left by a prior dispatch build must never opt the runner in.
   const manifest = JSON.parse(readFileSync(guest + 'digests.json'));
-  if (Object.keys(manifest).some(name => name.includes('/'))) {
+  const includes = variant => Object.keys(manifest).some(name => name.startsWith(variant.folder));
+  for (const [control, variant] of standaloneVariants) {
+    if (!includes(variant)) continue;
+    guestAssets({linked:false, trace:true, sampleCpu:true, variant});
+    const path = guest + variant.folder + 'dolphin-core-upstream';
+    assert.ok(!standalone.equals(readFileSync(path + '.wasm')), control);
+    const script = readFileSync(path + '.js', 'utf8');
+    assert.match(script, /dolphin\.field\./);
+    assert.doesNotMatch(script, /dolphin\.(resume|enter)\.|\.transitions\s*=/);
+  }
+  if ([...dispatchVariants.values()].some(includes)) {
     const binaries = [production, baseline];
     for (const [control, variant] of dispatchVariants) {
       guestAssets({linked:true, trace:true, sampleCpu:true, variant});
