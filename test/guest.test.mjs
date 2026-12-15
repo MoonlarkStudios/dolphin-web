@@ -64,17 +64,38 @@ test('dispatch variants keep the verified archive and symbols together on the no
   }
 });
 
-function replay() {
+function replay(speed = 1) {
   const samples = Array.from({length:7}, (_, i) => ({
     wall:100 + 5000 * i, ticks:400 + 486000000 * 4 * i, sleep:i * 1000,
     blocks:(0xffffff00 + i * 100000000) >>> 0, compiles:10 + i * 5, compile:i * 500,
-    gpuWait:1234 + i * 1000000, gpuWaits:50 + i * 2, discWait:i * 250
+    gpuWait:1234 + i * 1000000, gpuWaits:50 + i * 2, discWait:i * 250, newPresents:i * 240
   }));
   const timeline = Array.from({length:1441}, (_, i) =>
     [100 + i * 5000 / 240, i * 1000 / 240, 1234 + i * 1000000 / 240]).flat();
   return {samples, warmup:300, fields:1440, polls:1740, hash:123, timeline,
-    headroom:1, mask:0x8270000, fused:1, control:0, dispatch:0};
+    headroom:1, mask:0x8270000, fused:1, control:0, dispatch:0, speed, syncOnIdle:false};
 }
+
+test('unlimited standalone replay rejects a speed cap, missing probe or throttle sleep', () => {
+  const unlimited = {unlimited:true};
+  assert.throws(() => guestMetrics(replay(), 0, unlimited), /speed limit/);
+  assert.throws(() => guestMetrics({...replay(), speed:undefined}), /speed limit/);
+  assert.throws(() => guestMetrics(replay(0), 0, {...unlimited, linked:true}), /speed limit/);
+  const data = replay(0);
+  assert.throws(() => guestMetrics(data, 0, unlimited), /GPU synchronization/);
+  data.syncOnIdle = true;
+  assert.throws(() => guestMetrics(data, 0, unlimited), /throttle sleep/);
+  for (const s of data.samples) s.sleep = 0;
+  for (let i = 1; i < data.timeline.length; i += 3) data.timeline[i] = 0;
+  assert.equal(guestMetrics(data, 0, unlimited).guest.speed, 0);
+});
+
+test('a stalled video period invalidates an otherwise healthy guest replay', () => {
+  const data = replay();
+  assert.equal(guestMetrics(data).guest.newPresents, 1440);
+  data.samples[3].newPresents = data.samples[2].newPresents;
+  assert.throws(() => guestMetrics(data), /fresh guest pictures/);
+});
 
 test('guest profiles verify the active compiler settings and guest input stream', () => {
   const original = guestMetrics(replay()).guest;
@@ -103,7 +124,7 @@ test('worker trials reject stale controls and independently check the active reg
 });
 
 test('dispatch reports verify the compiled mode and separate warmup from redispatches', () => {
-  const data = replay();
+  const data = replay(0);
   const direct = {linked:true, variant:dispatchVariants.get('direct-block')};
   const counted = {linked:true, variant:dispatchVariants.get('count-transitions')};
   for (const [i, sample] of data.samples.entries()) {
@@ -126,11 +147,11 @@ test('dispatch reports verify the compiled mode and separate warmup from redispa
   data.dispatch = 1;
   assert.equal(guestMetrics(data, 0, direct).guest.transitions, undefined);
   assert.throws(() => guestMetrics(data, 0, {linked:true}), /dispatch mismatch/);
-  assert.throws(() => guestMetrics({...data, dispatch:undefined}), /dispatch mismatch/);
+  assert.throws(() => guestMetrics({...data, dispatch:undefined}, 0, {linked:true}), /dispatch mismatch/);
 });
 
 test('linked emission counts exclude warmup and handle periods with no new modules', () => {
-  const data = replay();
+  const data = replay(0);
   for (const [i, sample] of data.samples.entries()) {
     const n = 10 + Math.floor(i / 2);
     sample.emitted = {modules:n, ops:n * 7, bytes:n * 200, body:n * 90, gprs:n * 5};
@@ -139,7 +160,7 @@ test('linked emission counts exclude warmup and handle periods with no new modul
   assert.deepEqual(guest.emitted, {modules:3, ops:21, bytes:600, body:270, gprs:15});
   assert.deepEqual(guest.periods.map(p => p.emitted.modules), [0,1,0,1,0,1]);
   assert.equal(guestMetrics(replay()).guest.emitted, undefined);
-  assert.throws(() => guestMetrics(replay(), 0, {linked:true}), /emission counter/);
+  assert.throws(() => guestMetrics(replay(0), 0, {linked:true}), /emission counter/);
   const control = guestControls.get('regshape-x64');
   assert.throws(() => guestMetrics({...data, control, mask:0x18270000}, control, {linked:true}),
     /Inconsistent guest emission/);
@@ -177,7 +198,7 @@ test('the trace follows the same guest window and rejects an old build without m
   assert.equal(guest.thread.periods.length, guest.periods.length);
   for (const {all} of guest.thread.periods) assert.equal(all.cpuMs, 2400);
   assert.ok(guest.thread.maxSkewMs < .001);
-  assert.throws(() => guestMetrics(data, 0, {marks:[], linked:true}), /Missing guest trace/);
+  assert.throws(() => guestMetrics({...data, speed:0}, 0, {marks:[], linked:true}), /Missing guest trace/);
 });
 
 test('guest measurement rejects missing input, stalled execution and incomplete counters', () => {

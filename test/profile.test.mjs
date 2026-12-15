@@ -60,14 +60,30 @@ test('profile rejects incomplete counters and process churn', () => {
   }
 });
 
-test('standalone probe checks the requested compiler mode and counts through a JIT wrap', () => {
+function standaloneFrame(control) {
   const frame = {
     Worker:class extends EventTarget { postMessage() {} },
     location:new URL('http://localhost/player/frame.html?video=wgpu'),
     history:{replaceState(_, __, url) { frame.location = url; }}, URL
   };
   frame.window = frame;
-  runInNewContext('(' + observeStandalone + ')(true)', frame);
+  runInNewContext('(' + observeStandalone + ')(control)', {...frame, control});
+  return frame;
+}
+
+test('unlimited playback keeps the requested renderer and checks worker speed', () => {
+  const frame = standaloneFrame('unlimited');
+  assert.equal(frame.location.search, '?video=wgpu&speed=unlimited&synconidle=1');
+  const worker = new frame.Worker();
+  const load = (emulationSpeed, syncOnSkipIdle = true) =>
+    worker.postMessage({type:'load', payload:{jitOffThread:true, emulationSpeed, syncOnSkipIdle}});
+  assert.throws(() => load(1), /speed limit/);
+  assert.throws(() => load(0, false), /GPU synchronization/);
+  load(0);
+});
+
+test('standalone probe checks the requested compiler mode and counts through a JIT wrap', () => {
+  const frame = standaloneFrame('inline-jit');
   assert.equal(frame.location.search, '?video=wgpu&jitoffthread=0');
   const worker = new frame.Worker();
   const load = jitOffThread => worker.postMessage({type:'load', payload:{jitOffThread}});

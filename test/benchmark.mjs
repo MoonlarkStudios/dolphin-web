@@ -43,6 +43,7 @@ const directTargets = ['emulatorjs-webgpu', 'emulatorjs-worker'];
 const controls = new Map([['inline-jit', ['webgpu']]]);
 for (const key of gpuBudgets.keys()) controls.set(key, directTargets);
 if (guest) {
+  controls.set('unlimited', ['webgpu']);
   for (const key of [...guestControls.keys(), ...dispatchVariants.keys(), 'replay-4'])
     controls.set(key, ['emulatorjs-worker']);
 }
@@ -177,7 +178,7 @@ async function trial(target, url, browser) {
     await page.addInitScript(() => { window.EJS_dolphinDiagnostics = true; });
     await page.addInitScript(observeDiscWrite);
   }
-  else if (profile) await page.addInitScript(observeStandalone, control === 'inline-jit');
+  else if (profile) await page.addInitScript(observeStandalone, control);
   if (stability) await page.addInitScript(observeAudioSchedule);
   await page.goto(url);
   await page.evaluate(() => {
@@ -247,7 +248,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
   const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control),
-    {linked, finishTrace, finishCpu, variant})
+    {linked, finishTrace, finishCpu, variant, unlimited:control === 'unlimited'})
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
   if (stability) Object.assign(metrics, summarizeStability(metrics.audio, metrics.presentation, seconds));

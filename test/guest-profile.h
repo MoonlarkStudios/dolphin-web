@@ -2,6 +2,7 @@
 // Included only in staged copies of the pinned core. The restore callback,
 // VI end and serial controller queries all execute on the guest CPU thread.
 #pragma once
+#include <atomic>
 #include "Core/Config/MainSettings.h"
 #include "Core/WasmHeadroom.h"
 #include "VideoCommon/VideoEvents.h"
@@ -31,6 +32,7 @@ using guest_replay::period;
 using guest_replay::periods;
 struct Sample {
   double wall, ticks, sleep, gpuWait, gpuWaits;
+  unsigned new_presents;
   u32 blocks, compiles;
   double compile, discWait;
   guest_emission::Counts emitted;
@@ -46,6 +48,7 @@ struct Replay : guest_replay::Sequence {
   std::array<double, 3 * (periods * period + 1)> timeline{};
 };
 static Replay replay;
+static std::atomic<unsigned> new_presents{0};
 static bool trace = false;
 static void end_field();
 
@@ -60,6 +63,12 @@ static void boot() {
   if (control & guest_controls::x64_locals)
     SetCachedInterpreterDisableMask(GetCachedInterpreterDisableMask() | (1u << 28));
   static auto hook = Core::System::GetInstance().GetVideoEvents().vi_end_field_event.Register(end_field);
+  // VI and controller clocks can keep advancing when the GPU is stalled.
+  static auto video = Core::System::GetInstance().GetVideoEvents().after_present_event.Register(
+      [](const PresentInfo& info) {
+        if (info.reason != PresentInfo::PresentReason::VideoInterfaceDuplicate)
+          new_presents.fetch_add(1, std::memory_order_relaxed);
+      });
 }
 
 static void restore() {
@@ -91,6 +100,7 @@ static Sample snapshot(double now) {
   // Read only the CPU-owned fields. GPU-owned doubles can tear.
   return {now, double(Core::System::GetInstance().GetCoreTiming().GetTicks()),
           h.cpu_sleep_us, h.flush_gpu_wait_us, h.flush_gpu_waits,
+          new_presents.load(std::memory_order_relaxed),
           GetPpcWasmBlockRunCount(), jit[0], jit[1] + jit[2] * 4294967296.,
           dvd[7] + dvd[8] * 4294967296., guest_emission::counts
 #ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -120,8 +130,8 @@ static void end_field() {
   for (auto& s : replay.samples) {
     EM_ASM({
       globalThis.dolphinSamples.push({wall:$0, ticks:$1, sleep:$2, gpuWait:$3,
-        gpuWaits:$4, blocks:$5 >>> 0, compiles:$6 >>> 0, compile:$7, discWait:$8});
-    }, s.wall, s.ticks, s.sleep, s.gpuWait, s.gpuWaits, s.blocks, s.compiles, s.compile, s.discWait);
+        gpuWaits:$4, blocks:$5 >>> 0, compiles:$6 >>> 0, compile:$7, discWait:$8, newPresents:$9});
+    }, s.wall, s.ticks, s.sleep, s.gpuWait, s.gpuWaits, s.blocks, s.compiles, s.compile, s.discWait, s.new_presents);
 #ifdef DOLPHIN_GUEST_PROFILE
     const auto& e = s.emitted;
     EM_ASM({
@@ -148,9 +158,9 @@ static void end_field() {
     const timeline = Array.from(HEAPF64.subarray(first, first + $5));
     console.log('[guest-profile]' + JSON.stringify({samples:globalThis.dolphinSamples, timeline,
       warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, headroom:$6, mask:$7, fused:$8, control:$9,
-      dispatch:$10, speed:$11}));
+      dispatch:$10, speed:$11, syncOnIdle:!!$12}));
   }, warmup, index, replay.polls, replay.hash, replay.timeline.data(), replay.timeline.size(),
      h.on, GetCachedInterpreterDisableMask(), DolphinWeb_FusedMadd(), guest_controls::selected, dispatch,
-     Config::Get(Config::MAIN_EMULATION_SPEED));
+     Config::Get(Config::MAIN_EMULATION_SPEED), int(Config::Get(Config::MAIN_SYNC_ON_SKIP_IDLE)));
 }
 }  // namespace guest_profile

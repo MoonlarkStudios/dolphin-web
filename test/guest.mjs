@@ -133,7 +133,12 @@ function emissionDelta(first, last, maxGprs) {
 }
 
 export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused,
-  control:active, dispatch}, control = 0, {marks, linked = false, cpu, variant} = {}) {
+  control:active, dispatch, speed, syncOnIdle}, control = 0,
+  {marks, linked = false, cpu, variant, unlimited = false} = {}) {
+  // RetroArch owns pacing in the linked build, even at zero Dolphin throttle.
+  if ((linked && unlimited) || speed !== (linked || unlimited ? 0 : 1))
+    throw Error('Unexpected Dolphin speed limit. Rebuild the guest profile.');
+  if (syncOnIdle !== unlimited) throw Error('Unexpected guest GPU synchronization');
   const expectedMask = control & 1 ? 0 : (0x8270000 | (control & 4 ? 1 << 28 : 0));
   if (mask !== expectedMask || ![0, 1].includes(fused) || ((control & 2) && fused))
     throw Error('Guest JIT configuration mismatch');
@@ -154,20 +159,23 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
       return n;
     };
     for (const sample of [prior, s]) {
-      for (const key of ['blocks', 'compiles']) {
+      for (const key of ['blocks', 'compiles', 'newPresents']) {
         if ((sample[key] >>> 0) !== sample[key]) throw Error('Invalid guest counter ' + key);
       }
     }
     const wallMs = delta('wall'), ticks = delta('ticks');
     const blocks = (s.blocks - prior.blocks) >>> 0;
     if (!wallMs || !ticks || !blocks) throw Error('Missing CPU progress');
-    return {wallMs, ticks, blocks, compiles:(s.compiles - prior.compiles) >>> 0,
+    const newPresents = delta('newPresents');
+    if (!newPresents) throw Error('No fresh guest pictures during replay period');
+    return {wallMs, ticks, blocks, newPresents, compiles:(s.compiles - prior.compiles) >>> 0,
       compileMs:delta('compile') / 1000, sleepMs:delta('sleep') / 1000,
       gpuWaitMs:delta('gpuWait') / 1000, gpuWaits:delta('gpuWaits'), discWaitMs:delta('discWait') / 1000};
   });
   const totals = Object.fromEntries(Object.keys(periods[0]).map(key =>
     [key, periods.reduce((sum, row) => sum + row[key], 0)]));
   const seconds = totals.wallMs / 1000;
+  if (unlimited && totals.sleepMs !== 0) throw Error('Unexpected throttle sleep in unlimited replay');
   const guestSeconds = totals.ticks / 486000000;
   const intervals = fieldIntervals(timeline, samples, fields);
   const slowThresholdMs = 2 * guestSeconds * 1000 / fields;
@@ -182,7 +190,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   if (linked) totals.emitted = emissionDelta(samples[0], samples.at(-1), maxGprs);
   if (counting) totals.transitions = transitionDelta(samples[0], samples.at(-1), totals.blocks);
   return {seconds, speedPercent:guestSeconds * 100 / seconds,
-    guest:{fields, warmup, polls, hash, mask, fused, dispatch, guestSeconds, ...totals,
+    guest:{fields, warmup, polls, hash, mask, fused, dispatch, speed, syncOnIdle, guestSeconds, ...totals,
       slowThresholdMs, ...fieldStats(intervals, slowThresholdMs), periods,
       ...(thread && {thread})}};
 }
@@ -198,7 +206,7 @@ export function compareGuest(first, next) {
   if (first.fused !== next.fused) throw Error('Different fused arithmetic capability');
 }
 
-export async function measureGuest(page, result, control, {linked, finishTrace, finishCpu, variant}) {
+export async function measureGuest(page, result, control, {linked, finishTrace, finishCpu, variant, unlimited}) {
   await page.evaluate(() => {
     if (!window.scene.audioRunning()) throw Error('Audio is suspended');
     window.probe = window.scene.startProfile();
@@ -210,7 +218,7 @@ export async function measureGuest(page, result, control, {linked, finishTrace, 
   });
   const marks = finishTrace && await finishTrace();
   const cpu = finishCpu && await finishCpu();
-  const metrics = guestMetrics(JSON.parse(raw), control, {marks, linked, cpu, variant});
+  const metrics = guestMetrics(JSON.parse(raw), control, {marks, linked, cpu, variant, unlimited});
   // The browser probe surrounds the native window. Its counters include
   // warmup and IPC latency, so never use them to calculate guest rates.
   return {...metrics, profile:{captureVideo:false, includesWarmup:true, ...profile}};

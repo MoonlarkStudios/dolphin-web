@@ -10,11 +10,18 @@ export function setGpuBudget(microseconds) {
 // Run only in the standalone player's iframe, before the host creates its
 // worker. Read the pinned worker's existing replies without sending extra RPCs
 // or exposing fork-specific counters on the public player API.
-export function observeStandalone(inline) {
+export function observeStandalone(control) {
   if (window === window.top || location.pathname !== '/player/frame.html') return;
-  if (inline) {
+  const inline = control === 'inline-jit';
+  const unlimited = control === 'unlimited';
+  if (inline || unlimited) {
     const url = new URL(location.href);
-    url.searchParams.set('jitoffthread', '0');
+    if (inline) url.searchParams.set('jitoffthread', '0');
+    if (unlimited) {
+      url.searchParams.set('speed', 'unlimited');
+      // Let the GPU finish outstanding work before the CPU skips idle time.
+      url.searchParams.set('synconidle', '1');
+    }
     history.replaceState(history.state, '', url);
   }
   window.Worker = class extends Worker {
@@ -22,6 +29,8 @@ export function observeStandalone(inline) {
       if (message?.type === 'load') {
         const {jitOffThread, noJitCache} = message.payload;
         if (jitOffThread !== !inline || noJitCache) throw Error('Unexpected worker JIT settings');
+        if (unlimited && (message.payload.emulationSpeed !== 0 || !message.payload.syncOnSkipIdle))
+          throw Error('Unexpected worker speed limit or GPU synchronization');
         window.jitOffThread = jitOffThread;
       }
       super.postMessage(message, ...args);
