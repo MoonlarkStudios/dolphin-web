@@ -18,6 +18,7 @@ test('JIT emission counts stay on the guest thread and retain large totals',
 test('block transitions exclude misses and preserve guest thread ownership',
   t => runFixture(t, 'guest-dispatch', ['-pthread']));
 test('browser clocks absorb jitter and adapt audio demand during late fields', t => runFixture(t, 'pacing'));
+test('desktop checkpoint offsets and guest input replay', t => runFixture(t, 'guest-replay'));
 
 test('OpenAL handles partial packets, suspension under pressure and recovery', t => {
   const dir = fixture(t);
