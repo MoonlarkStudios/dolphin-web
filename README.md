@@ -2,6 +2,8 @@
 
 An experimental TypeScript library for running local GameCube discs in the browser. It wraps a pinned [wasm-dolphin revision](https://github.com/Remenby31/wasm-dolphin/tree/aff2fd53b0a5d28c6615c83607978d6e80bcd54f). It has no catalog, user account, backend or ROMD dependency.
 
+The [browser host proposal](ARCHITECTURE.md) describes how to share Dolphin's execution and state handling between a direct browser player and Libretro. The current players remain the references for [gameplay comparisons](BENCHMARK.md).
+
 **Phase 3N** — The [browser platform](emulatorjs/README.md#retroarch-worker) adapts its audio reserve to late callbacks and smooths field requests near the display rate. The [stability benchmark](BENCHMARK.md#measuring-audio-and-presentation) breaks down audio coverage, frame intervals and visible changes over time.
 
 **Phase 3M** — The [browser platform](emulatorjs/README.md#ownership-and-extension-points) handles worker timing, frontend calls and audio. The [upgrade checks](emulatorjs/README.md#qualify-an-upstream-change) verify the patched Dolphin snapshot, pinned sources and integration patches before packaging.
