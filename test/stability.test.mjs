@@ -21,9 +21,9 @@ test('segment limits apply to the whole stability run and preserve other profile
 test('segmented playback weights elapsed time, retains slow samples and requires fresh restores', async () => {
   const samples = [
     {seconds:4, speedPercent:100, changedHz:50, longestChangeGapMs:30, gpu:{epoch:1},
-      presentation:{new:220}, audio:{uncoveredMs:0, driver:{rejected:0}}},
+      presentation:{new:220}, audio:{uncoveredMs:0, driver:{rejected:0, restarts:1}}},
     {seconds:6, speedPercent:50, changedHz:5, longestChangeGapMs:2000, gpu:{epoch:2},
-      presentation:{new:120}, audio:{uncoveredMs:7.5, driver:{rejected:14}}}
+      presentation:{new:120}, audio:{uncoveredMs:7.5, driver:{rejected:14, restarts:0}}}
   ];
   const measure = () => samples[0];
   assert.equal(await measureSegments(1, measure), samples[0]);
@@ -31,7 +31,7 @@ test('segmented playback weights elapsed time, retains slow samples and requires
   let i = 0;
   assert.deepEqual(await measureSegments(2, async () => samples[i++]), {
     seconds:10, speedPercent:70, changedHz:23, newHz:34, longestChangeGapMs:2000,
-    uncoveredMs:7.5, rejected:14, segments:samples
+    uncoveredMs:7.5, rejected:14, restarts:1, segments:samples
   });
   await assert.rejects(measureSegments(2, async () => { throw Error('Rejected state'); }), /Rejected state/);
 });

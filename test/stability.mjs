@@ -33,6 +33,7 @@ export async function measureSegments(count, measure) {
     longestChangeGapMs:Math.max(...segments.map(s => s.longestChangeGapMs)),
     uncoveredMs:round(sum(s => s.audio.uncoveredMs)),
     rejected:sum(s => s.audio.driver.rejected),
+    restarts:sum(s => s.audio.driver.restarts),
     segments
   };
 }
