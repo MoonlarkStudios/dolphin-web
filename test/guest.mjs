@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {guestThreads} from './guest-trace.mjs';
 import {parseGuestSymbols} from './guest-cpu.mjs';
 import {packagedVariants, standaloneVariants} from '../scripts/guest-variants.mjs';
+import {browserVariants} from '../scripts/browser-engine.mjs';
 export {standaloneVariants};
 
 const standalonePath = '/player/cores/dolphin/';
@@ -20,6 +21,11 @@ export const dispatchVariants = new Map([
 // Keep standalone pacing independent of the binary being compared.
 export function guestVariant(name, {guest, targets, control}) {
   if (name === undefined) return dispatchVariants.get(control);
+  if (browserVariants.has(name)) {
+    if (!guest || targets.length !== 1 || targets[0] !== 'direct' || control !== undefined)
+      throw Error('Use this BENCH_VARIANT only with a direct guest replay and no pacing control');
+    return browserVariants.get(name);
+  }
   const variant = standaloneVariants.get(name);
   if (!guest || !variant || targets.some(t => t !== 'webgpu') ||
       ![undefined, 'sync-idle', 'unlimited'].includes(control))

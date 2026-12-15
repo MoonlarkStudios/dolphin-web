@@ -3,7 +3,8 @@
 import {spawnSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {candidateName, comparePlayers, desktopMetrics, players} from './metrics.mjs';
+import {browserPlayer, comparePlayers, desktopMetrics, players} from './metrics.mjs';
+import {browserDirectory} from '../../scripts/browser-engine.mjs';
 
 const [mode, order = 'forward', ...variants] = process.argv.slice(2);
 if (!['paced', 'unlimited'].includes(mode) || !['forward', 'reverse'].includes(order))
@@ -35,7 +36,9 @@ const sources = ['GAMECUBE_DISC', 'GAMECUBE_STATE'].map(key => {
 // Each browser verifies its own assets. Also reject switching to a different
 // guest build between players, even if both builds have valid manifests.
 const manifests = ['emulatorjs-build/guest/digests.json'];
-if (direct) manifests.push('libretro-build/browser-probe/engine.json');
+for (const {player, candidate} of targets.map(browserPlayer)) {
+  if (player === 'direct') manifests.push(browserDirectory(true, candidate) + 'engine.json');
+}
 for (const manifest of manifests) {
   const build = readFileSync(manifest);
   sources.push(() => {
@@ -100,8 +103,7 @@ SkipDuplicateXFBs = False
 }
 
 function browser(target) {
-  const candidate = candidateName(target);
-  const player = candidate ? 'webgpu' : target;
+  const {player, candidate} = browserPlayer(target);
   const output = launch(process.execPath, ['test/benchmark.mjs', player],
     {BENCH_PROFILE:'guest', BENCH_HOLD_A:'1', ...(unlimited && {BENCH_CONTROL:'unlimited'}),
       ...(candidate && {BENCH_VARIANT:candidate}), ...(trace && {BENCH_TRACE:'1'}),

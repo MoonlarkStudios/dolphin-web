@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {packagedVariants, standaloneFiles} from '../scripts/guest-variants.mjs';
+import {browserDirectory} from '../scripts/browser-engine.mjs';
 import {compareGuest, dispatchVariants, guestControls, guestMetrics, guestVariant, loadGuestAssets,
   standaloneVariants} from './guest.mjs';
 
@@ -83,6 +84,20 @@ test('standalone binary selection is independent of pacing and restricted to sta
   for (const change of [{guest:false}, {targets:['webgpu', 'emulatorjs-worker']}, {control:'direct-block'},
     {control:'inline-jit'}])
     assert.throws(() => guestVariant('fast', {...options, ...change}), /BENCH_VARIANT/);
+});
+
+test('browser dispatch builds are isolated from demos, standalone and RetroArch experiments', () => {
+  const options = {guest:true, targets:['direct']};
+  for (const [name, mode] of [['block', 8], ['exit', 9], ['both', 10]]) {
+    assert.deepEqual(guestVariant(name, options), {mode, linked:true});
+    assert.equal(browserDirectory(true, name), 'libretro-build/browser-probe-' + name + '/');
+    assert.throws(() => browserDirectory(false, name), /variant/);
+    for (const change of [{guest:false}, {targets:['emulatorjs-worker']}, {targets:['webgpu']},
+      {targets:['direct', 'webgpu']}, {control:'direct-block'}, {control:'unlimited'}])
+      assert.throws(() => guestVariant(name, {...options, ...change}), /BENCH_VARIANT/);
+  }
+  assert.throws(() => browserDirectory(true, '../browser'), /variant/);
+  assert.throws(() => guestVariant('fast', options), /BENCH_VARIANT/);
 });
 
 test('standalone build groups reject missing siblings and repeated WASM binaries', () => {

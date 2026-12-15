@@ -1,4 +1,5 @@
 import {compareGuest, standaloneVariants} from '../guest.mjs';
+import {browserVariants} from '../../scripts/browser-engine.mjs';
 
 const fields = 1440, period = 240, frequency = 486000000;
 
@@ -49,18 +50,23 @@ export function desktopMetrics(stdout, unlimited) {
 
 export function players(unlimited, variants = [], direct = false) {
   if (direct && unlimited) throw Error('The direct browser host owns field pacing');
-  if (new Set(variants).size !== variants.length || variants.some(name => !standaloneVariants.has(name)))
-    throw Error('Expected distinct standalone variants from ' + [...standaloneVariants.keys()].join(', '));
+  const known = name => standaloneVariants.has(name) || (direct && browserVariants.has(name));
+  if (new Set(variants).size !== variants.length || !variants.every(known))
+    throw Error('Expected distinct standalone variants or browser variants with --direct');
   // RetroArch budgets VI fields even when Dolphin reports a zero speed cap.
-  const targets = ['desktop', 'webgpu', ...variants.map(name => 'webgpu-' + name)];
+  const selected = (catalog, prefix) => variants.filter(name => catalog.has(name)).map(name => prefix + name);
+  const targets = ['desktop', 'webgpu', ...selected(standaloneVariants, 'webgpu-')];
   if (!unlimited) targets.push('emulatorjs-worker');
-  if (direct) targets.push('direct');
+  if (direct) targets.push('direct', ...selected(browserVariants, 'direct-'));
   return targets;
 }
 
-export function candidateName(target) {
-  const prefix = 'webgpu-';
-  return target.startsWith(prefix) ? target.slice(prefix.length) : undefined;
+export function browserPlayer(target) {
+  const match = /^(webgpu|direct)-(.+)$/.exec(target);
+  if (!match) return {player:target, mode:0};
+  const [, player, candidate] = match;
+  const catalog = player === 'direct' ? browserVariants : standaloneVariants;
+  return {player, candidate, mode:catalog.get(candidate).mode};
 }
 
 // These checkpoints produce one XFB per VI. Allow a GPU completion to
@@ -73,9 +79,8 @@ export function comparePlayers(results, unlimited, {variants = [], sampleCpu = f
   if (results.length !== targets.length || !targets.every(t => results.some(row => row.target === t)))
     throw Error('Missing or duplicate benchmark target');
   for (const {target, guest} of results) {
+    const {player, mode} = browserPlayer(target);
     if (target !== 'desktop') {
-      const candidate = candidateName(target);
-      const mode = candidate ? standaloneVariants.get(candidate).mode : 0;
       if (guest.dispatch !== mode || !!guest.thread?.all?.cpuProfile !== sampleCpu)
         throw Error('Mismatched browser binary or CPU sampling');
     }
@@ -85,7 +90,7 @@ export function comparePlayers(results, unlimited, {variants = [], sampleCpu = f
             Math.abs(p.newPresents - period) <= tolerance &&
             Math.abs(p.newPresents - reference.guest.periods[i].newPresents) <= tolerance))
       throw Error('Mismatched fresh pictures for the 60 Hz replay in ' + target);
-    const hostPaced = target === 'emulatorjs-worker' || target === 'direct';
+    const hostPaced = player === 'emulatorjs-worker' || player === 'direct';
     if (guest.syncOnIdle !== unlimited || guest.speed !== (unlimited || hostPaced ? 0 : 1))
       throw Error('Mismatched playback settings');
     compareGuest(reference.guest, guest);

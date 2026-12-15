@@ -148,7 +148,7 @@ async function startRetroArch({holdA, stability}) {
 // Only the loopback Playwright context can substitute the instrumented
 // engine. Never serve it through the direct demo.
 function directAssets() {
-  const {js, wasm} = browserEngine(true);
+  const {js, wasm} = browserEngine(true, variantName);
   const headers = {'Cross-Origin-Embedder-Policy':'require-corp', 'Cache-Control':'no-store'};
   const body = traceGuest ? Buffer.concat([Buffer.from('globalThis.dolphinGuestTrace=true;\n'), js]) : js;
   return {assets:new Map([

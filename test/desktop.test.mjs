@@ -4,7 +4,7 @@ import {execFileSync, spawnSync} from 'node:child_process';
 import {cpSync, mkdirSync, unlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fixture} from './build-fixture.mjs';
-import {desktopMetrics, comparePlayers, players} from './desktop/metrics.mjs';
+import {browserPlayer, desktopMetrics, comparePlayers, players} from './desktop/metrics.mjs';
 
 test('desktop build verification binds the executable, probe and exact system data', t => {
   const cwd = fixture(t);
@@ -125,6 +125,33 @@ test('paired replays require matching inputs, clock spans, arithmetic, speed and
   assert.throws(() => comparePlayers([paced, standalone, partial], false), /fresh pictures/);
   partial.guest.periods[5].newPresents = 216;
   comparePlayers([paced, standalone, partial], false);
+});
+
+test('direct dispatch comparisons require every requested build with its own reported mode', () => {
+  const variants = ['block', 'exit', 'both'];
+  const targets = ['desktop', 'webgpu', 'emulatorjs-worker', 'direct', 'direct-block', 'direct-exit', 'direct-both'];
+  assert.deepEqual(players(false, variants, true), targets);
+  assert.throws(() => players(false, variants), /distinct/);
+  assert.throws(() => players(false, ['both', 'both'], true), /distinct/);
+  assert.throws(() => players(true, variants, true), /pacing/);
+  const desktop = desktopMetrics(line(capture(false)), false);
+  const browser = (target, dispatch) => ({target, guest:{...desktop.guest, dispatch, speed:target === 'webgpu' ? 1 : 0}});
+  const both = browser('direct-both', 10);
+  const rows = [desktop, browser('webgpu', 0), browser('emulatorjs-worker', 0), browser('direct', 0),
+    browser('direct-block', 8), browser('direct-exit', 9), both];
+  assert.deepEqual(browserPlayer(both.target), {player:'direct', candidate:'both', mode:10});
+  const compare = results => comparePlayers(results, false, {direct:true, variants});
+  compare(rows);
+  compare([...rows].reverse());
+  assert.throws(() => compare(rows.slice(1)), /target/);
+  assert.throws(() => compare([...rows.slice(0, -1), rows[4]]), /target/);
+  both.guest.speed = 1;
+  assert.throws(() => compare(rows), /playback/);
+  both.guest.speed = 0;
+  for (const wrong of [0, 1, 3, 8, 9]) {
+    both.guest.dispatch = wrong;
+    assert.throws(() => compare(rows), /binary/);
+  }
 });
 
 test('fast comparisons require distinct interpreters, matching CPU sampling and full picture cadence', () => {

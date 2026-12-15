@@ -82,6 +82,41 @@ warmup. The first five wall seconds can span fewer fields on slow machines.
 Each underrun counts a short worklet callback, so a single gap can account for
 many events. The timer does not measure audio fidelity or input latency.
 
+### Compare direct dispatch and block exits
+
+Build the ordinary direct player as above, then run the four instrumented
+configurations against the same three reference players.
+
+```sh
+npm run build:browser-dispatch
+npm run test:dispatch
+npm run --silent bench:desktop -- paced forward trace --direct block exit both
+npm run --silent bench:desktop -- paced reverse trace --direct block exit both
+```
+
+| Direct probe | Reported mode | Compiled block callback | Unprofiled block exit |
+| --- | ---: | --- | --- |
+| Baseline | 0 | Indirect | Indirect |
+| `block` | 8 | Direct | Indirect |
+| `exit` | 9 | Indirect | Direct |
+| `both` | 10 | Direct | Direct |
+
+Each name adds one trial after the direct baseline. Use a subset to narrow
+a comparison. The runner verifies the requested mode against the staged
+interpreter after restore and watches each manifest throughout the comparison.
+The direct experiments require paced playback with no CPU sampling. They
+change neither the default demo nor the standalone and EmulatorJS controls.
+
+The [WASM test](../dispatch/run.py) stages the pinned source in a temporary
+directory. It compiles Dolphin's callback loop, operand layouts, interpreter
+callback, compiled block callback and exit code with the real static link
+resolver. The [fixture](../dispatch/scan.cpp) supplies deterministic instruction
+bodies, CPU, cache and performance counters. It checks indirect call counts
+separately, then compares architectural state, cycle accounting, profiling
+and cache activity with the baseline. No counters are added to timed builds.
+The [instruction oracle](../guest-oracle.mjs) covers generated PowerPC code
+separately.
+
 ### Sample CPU time or compare compiler variants
 
 Use `cpu` in place of `trace` for sampled browser CPU profiles. The profiler
