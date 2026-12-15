@@ -2,7 +2,8 @@ import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { serve } from '../scripts/serve.mjs';
 
-const server = await serve();
+const direct = process.argv.includes('--direct');
+const server = await serve(0, {direct});
 const flags = ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'];
 if (process.env.DOLPHIN_LINUX_GPU) {
   flags.push('--enable-gpu', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist',
@@ -125,7 +126,7 @@ try {
       return input;
     });
     await input.asElement().setInputFiles(process.env.GAMECUBE_DISC);
-    const proof = await page.evaluate(async ([input, renderer]) => {
+    const proof = await page.evaluate(async ([input, renderer, direct]) => {
       const { openGameCube } = await import('/player/index.js');
       const container = document.getElementById('view');
       const file = input.files[0];
@@ -156,6 +157,15 @@ try {
         await wait(200);
         const restored = game.metrics().ticks;
         await game.pause();
+        if (direct) {
+          const bad = bytes.slice(0);
+          new Uint8Array(bad)[0] ^= 1;
+          await game.importState(bad).then(() => { throw Error('Accepted another game'); },
+            e => { if (!e.message.includes('belongs to game')) throw e; });
+          await game.importState(bytes);
+          if (game.state !== 'paused' || game.metrics().speedPercent !== 0 || game.metrics().ticks >= restored)
+            throw Error('Paused import failed to replace the timeline');
+        }
         await wait(250);
         const paused = game.metrics().ticks;
         await wait(300);
@@ -167,7 +177,7 @@ try {
           rewound: before < later && restored < later, pause: paused === still && resumed > still,
           stored: await game.flush(), muted: !game.metrics().audioRunning };
       } finally { await game.close(); }
-    }, [input, renderer]);
+    }, [input, renderer, direct]);
     console.log('Direct session', proof);
     assert.ok(proof.length > 0 && proof.preserved && proof.rewound && proof.pause && proof.muted);
     assert.equal(proof.stored, false);

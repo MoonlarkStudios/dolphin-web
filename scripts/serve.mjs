@@ -4,10 +4,12 @@ import { extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const types = { '.data': 'application/octet-stream', '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
-export async function serve(port = 0) {
+export async function serve(port = 0, {direct = false} = {}) {
   const routes = new Map([['/', 'demo/index.html'], ['/demo.js', 'demo/demo.js']]);
-  for (const name of readdirSync('dist', { recursive: true })) {
-    if (Object.hasOwn(types, extname(name))) routes.set('/player/' + name.replaceAll('\\', '/'), 'dist/' + name);
+  const root = direct ? 'libretro-build/host' : 'dist';
+  const files = direct ? JSON.parse(readFileSync(root + '/files.json')) : readdirSync(root, {recursive:true});
+  for (const name of files) {
+    if (Object.hasOwn(types, extname(name))) routes.set('/player/' + name.replaceAll('\\', '/'), root + '/' + name);
   }
   return serveFiles(routes, port);
 }
@@ -35,5 +37,5 @@ export async function serveFiles(routes, port = 0, {blobScripts = false} = {}) {
   return { url: 'http://127.0.0.1:' + server.address().port + '/', close: () => server.close() };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  console.log((await serve(Number(process.env.PORT || 8080))).url);
+  console.log((await serve(Number(process.env.PORT || 8080), {direct:process.argv.includes('--direct')})).url);
 }

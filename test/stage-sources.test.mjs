@@ -56,6 +56,9 @@ test('source checks write nothing and native and browser patches only publish th
   assert.deepEqual(readdirSync(out).sort(), ['emulatorjs_input.c','openal.c','platform_emulatorjs.c','retroarch.c','runloop.c']);
   const browser = stage('browser');
   assert.equal(browser.status, 0, browser.stderr);
+  assert.equal(existsSync(join(out, 'replay-base.js')), false);
+  const replay = stage('replay');
+  assert.equal(replay.status, 0, replay.stderr);
   const guest = stage('guest');
   assert.equal(guest.status, 0, guest.stderr);
   assert.deepEqual(readdirSync(join(out, 'guest')).sort(),

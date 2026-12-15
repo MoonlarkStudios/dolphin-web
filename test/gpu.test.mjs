@@ -1,9 +1,29 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { capturePNG, startDolphinGPU } from '../emulatorjs/gpu.js';
+import { capturePNG, createReplay, startDolphinGPU } from '../emulatorjs/gpu.js';
 import { summarizePresentation } from './presentation.mjs';
 
 const bytes = 640 * 480 * 4;
+test('a sibling display worker forwards the shared ring without a Libretro pixel address', async () => {
+  const host = new EventTarget(), messages = [];
+  let renderer;
+  class Replay {
+    constructor() { renderer = this; }
+    postMessage(message) { messages.push(message.type); }
+    terminate() { messages.push('stop'); }
+  }
+  const session = createReplay(new Uint8Array(new SharedArrayBuffer(8)), [host], assert.fail, {
+    display:{transferControlToOffscreen:() => new ArrayBuffer(1)}, WorkerClass:Replay
+  });
+  renderer.onmessage({data:{type:'ready', direct:true, features:3}});
+  assert.equal(await session.ready, 3);
+  const ring = () => host.dispatchEvent(new MessageEvent('message', {data:{type:'webgpu-cmd-ring'}}));
+  ring();
+  session.stop();
+  ring();
+  assert.deepEqual(messages, ['init', 'webgpu-cmd-ring', 'stop']);
+});
+
 function fixture(enable = () => 16, display = null, diagnostics = true) {
   const threads = [new EventTarget(), new EventTarget()];
   const runtime = {

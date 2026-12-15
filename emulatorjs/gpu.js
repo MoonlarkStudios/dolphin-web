@@ -1,4 +1,4 @@
-// This adapter runs on the same browser thread as RetroArch. GPU commands
+// The window owns the display and starts the worker. GPU commands
 // travel directly from Dolphin's pthreads to a separate replay worker via
 // the shared WASM heap. Direct presentation sends only counters back here.
 const frameBytes = 640 * 480 * 4;
@@ -11,15 +11,27 @@ export async function capturePNG(canvas) {
   return new Uint8Array(await png.arrayBuffer());
 }
 
-export function startDolphinGPU(runtime, onFailure, {display = null, diagnostics = false, WorkerClass = Worker} = {}) {
-  const pool = new Set([...runtime.PThread.runningWorkers, ...runtime.PThread.unusedWorkers]);
+export function startDolphinGPU(runtime, onFailure, options = {}) {
+  const {HEAPU8, PThread} = runtime;
+  const threads = [...PThread.runningWorkers, ...PThread.unusedWorkers];
+  const enable = (features, direct) => runtime._DolphinWeb_EnableWebGPU(features, Number(direct));
+  runtime.presentation = createReplay(HEAPU8, threads, onFailure, {...options, enable});
+  return runtime.presentation.ready;
+}
+
+export function createReplay(heap, threads, onFailure, {
+  display = null, diagnostics = false, WorkerClass = Worker, enable
+} = {}) {
+  const pool = new Set(threads);
   const direct = display !== null;
+  if (!direct && !enable) throw Error('Readback requires a pixel destination');
   const canvas = direct ? display.transferControlToOffscreen() : null;
   const worker = new WorkerClass(new URL('./replay.js', import.meta.url), {type:'module'});
   const stats = {direct, frames:0, readbacks:0, draws:0, presents:0, epoch:0, active:false};
   let address, serial = 0, closed = false;
   let observer, barrier, barrierId = 0;
-  return new Promise((resolve, reject) => {
+  const session = {};
+  session.ready = new Promise((resolve, reject) => {
     const timer = setTimeout(() => fail('WebGPU initialization timed out'), 15000);
     function relay({data}) {
       if (data?.type === 'webgpu-cmd-ring') worker.postMessage(data);
@@ -58,7 +70,7 @@ export function startDolphinGPU(runtime, onFailure, {display = null, diagnostics
     }
     // One presentation session owns canvas lifetime, timeline and optional
     // timing probes. A renderer never needs to know about GameManager.
-    runtime.presentation = {
+    Object.assign(session, {
       stats, stop, flush,
       reset() {
         if (stats.active) worker.postMessage({type:'restore', epoch:++stats.epoch});
@@ -68,7 +80,7 @@ export function startDolphinGPU(runtime, onFailure, {display = null, diagnostics
         observer = listener;
         return () => { if (observer === listener) observer = undefined; };
       }
-    };
+    });
     worker.onerror = e => fail(e.message || 'Worker error');
     worker.onmessageerror = () => fail('Invalid worker message');
     function receive(data) {
@@ -82,12 +94,14 @@ export function startDolphinGPU(runtime, onFailure, {display = null, diagnostics
           break;
         case 'ready':
           if (data.direct !== direct) return fail('Presentation mode mismatch');
-          address = runtime._DolphinWeb_EnableWebGPU(data.features, Number(direct)) >>> 0;
-          if (!address || address + frameBytes > runtime.HEAPU8.length) return fail('Core rejected renderer');
+          if (enable) {
+            address = enable(data.features, direct) >>> 0;
+            if (!address || address + frameBytes > heap.length) return fail('Core rejected renderer');
+          }
           clearTimeout(timer);
           for (const thread of pool) thread.addEventListener('message', relay);
           stats.active = true;
-          resolve();
+          resolve(data.features);
           break;
         case 'presented':
         case 'frame':
@@ -98,7 +112,7 @@ export function startDolphinGPU(runtime, onFailure, {display = null, diagnostics
             ++stats.readbacks;
           }
           if (data.epoch === stats.epoch && data.serial > serial) {
-            if (!direct) runtime.HEAPU8.set(new Uint8Array(data.pixels), address);
+            if (!direct) heap.set(new Uint8Array(data.pixels), address);
             serial = data.serial;
             ++stats.frames;
             stats.draws = data.draws;
@@ -119,9 +133,10 @@ export function startDolphinGPU(runtime, onFailure, {display = null, diagnostics
       try { receive(data); } catch (error) { fail(error.message); }
     };
     try {
-      worker.postMessage({type:'init', diagnostics, memory:runtime.HEAPU8.buffer, canvas}, direct ? [canvas] : []);
+      worker.postMessage({type:'init', diagnostics, memory:heap.buffer, canvas}, direct ? [canvas] : []);
     } catch (error) {
       fail(error.message);
     }
   });
+  return session;
 }

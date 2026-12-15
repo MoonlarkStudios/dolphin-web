@@ -36,7 +36,7 @@ export interface Engine {
 }
 
 export type Boot = (file: File, renderer: Renderer, storage: StorageMode,
-                    fail: (message: string) => void) => Promise<Engine>;
+                    fail: (message: string, terminal?: boolean) => void) => Promise<Engine>;
 
 export interface GameCubeSession {
   readonly gameId: string;
@@ -66,7 +66,7 @@ function validateSlot(slot: number) {
 // Commands must not interleave with state transfer or teardown. Input is intentionally
 // synchronous and does not create a backlog while waiting on an emulation frame.
 export function session(engine: Engine, release: () => void, gameId: string,
-                        renderer: Renderer, storage: StorageMode): GameCubeSession {
+                        renderer: Renderer, storage: StorageMode, lifetime?: AbortSignal): GameCubeSession {
   let paused = false;
   let closed = false;
   let closing: Promise<void> | undefined;
@@ -76,9 +76,11 @@ export function session(engine: Engine, release: () => void, gameId: string,
   const releaseOnce = () => {
     if (!closed) {
       closed = true;
+      lifetime?.removeEventListener('abort', releaseOnce);
       release();
     }
   };
+  lifetime?.addEventListener('abort', releaseOnce, {once:true});
   function bounded<T>(job: () => Promise<T>): Promise<T> {
     if (closed) return Promise.reject(new Error('Session is closed.'));
     let timer: ReturnType<typeof setTimeout>;

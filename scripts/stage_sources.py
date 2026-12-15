@@ -26,6 +26,8 @@ GROUPS = {
     'browser': (
         'emulatorjs/data/src/emulator.js',
         'emulatorjs/data/compression/extract7z.js',
+    ),
+    'replay': (
         'wasm-dolphin/src/upstream-discio-worker.js',
     ),
 }
