@@ -12,9 +12,16 @@ test('profile assets keep worker isolation and reject a stale binary or archive'
   assert.equal(assets.get(prefix + names[0]).headers['Cross-Origin-Embedder-Policy'], 'require-corp');
   assert.equal(assets.get(prefix + 'core.lock.json').json.sha256, hashes[names[1]]);
   assert.deepEqual([...loadGuestAssets(true, read).keys()], ['/data/cores/' + names[2]]);
+  const traced = loadGuestAssets(false, read, true);
+  assert.deepEqual(traced.get(prefix + names[1]), assets.get(prefix + names[1]));
+  assert.equal(traced.get(prefix + names[0]).body.toString(),
+    'globalThis.dolphinGuestTrace=true;\n' + names[0]);
+  assert.equal(assets.get(prefix + names[0]).body.toString(), names[0]);
+  assert.deepEqual(loadGuestAssets(true, read, true), loadGuestAssets(true, read));
   for (const stale of names) {
-    assert.throws(() => loadGuestAssets(stale === names[2], name => name === stale ? 'stale' : read(name)),
-      /build mismatch/);
+    for (const trace of [true, false])
+      assert.throws(() => loadGuestAssets(stale === names[2], name => name === stale ? 'stale' : read(name), trace),
+        /build mismatch/);
   }
 });
 
@@ -55,6 +62,20 @@ test('guest rates use matched field boundaries, subtract warmup and unwrap JIT c
   assert.equal(guest.compileMs, 3);
   assert.equal(guest.compiles, 30);
   assert.equal(guest.periods.length, 6);
+  assert.equal('thread' in guest, false);
+});
+
+test('the trace follows the same guest window and rejects an old build without marks', () => {
+  const data = replay();
+  const marks = Array.from({length:data.fields + 1}, (_, i) => ({
+    name:'dolphin.field.' + i, pid:1, tid:3, ts:Math.round(data.timeline[i * 3] * 1000), tts:10000 * i
+  }));
+  const {guest} = guestMetrics(data, 0, {marks, linked:false});
+  assert.equal(guest.thread.all.fields, guest.fields);
+  assert.equal(guest.thread.slow.fields, guest.slowFields);
+  assert.equal(guest.thread.all.cpuMs, 14400);
+  assert.ok(guest.thread.maxSkewMs < .001);
+  assert.throws(() => guestMetrics(data, 0, {marks:[], linked:true}), /Missing guest trace/);
 });
 
 test('guest measurement rejects missing input, stalled execution and incomplete counters', () => {

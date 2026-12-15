@@ -1,20 +1,25 @@
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
+import {guestThreads} from './guest-trace.mjs';
 
 // Only installed on a fresh, loopback-only Playwright context. Neither demo
 // server serves the instrumented binaries or accepts request paths as files.
-export function guestAssets(linked) {
+export function guestAssets(linked, trace) {
   const dir = 'emulatorjs-build/guest/';
-  return loadGuestAssets(linked, name => readFileSync(dir + name));
+  return loadGuestAssets(linked, name => readFileSync(dir + name), trace);
 }
 
-export function loadGuestAssets(linked, read) {
+export function loadGuestAssets(linked, read, trace = false) {
   const digests = JSON.parse(read('digests.json'));
   const assets = new Map();
   function stage(prefix, name, contentType) {
-    const body = read(name);
+    let body = read(name);
     if (createHash('sha256').update(body).digest('hex') !== digests[name])
       throw Error('Guest profile build mismatch for ' + name);
+    // Standalone boots inside a worker, outside page.addInitScript. Enable
+    // marks on its verified test module only, without changing the file.
+    if (trace && !linked && name.endsWith('.js'))
+      body = Buffer.concat([Buffer.from('globalThis.dolphinGuestTrace=true;\n'), body]);
     // The standalone JS entry is also the pthread worker's main script.
     // Match the demo server's isolation policy on that worker response.
     assets.set(prefix + name, {body, contentType, headers:{
@@ -72,7 +77,7 @@ function fieldStats(intervals, threshold) {
   };
 }
 
-export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused}, control = 0) {
+export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused}, control = 0, trace) {
   if (mask !== (control & 1 ? 0 : 0x8270000) || ![0, 1].includes(fused) || ((control & 2) && fused))
     throw Error('Guest JIT configuration mismatch');
   if (fields !== 6 * periodFields || warmup !== 300 || samples?.length !== 7 || headroom !== 1 ||
@@ -109,7 +114,8 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   }
   return {seconds, speedPercent:guestSeconds * 100 / seconds,
     guest:{fields, warmup, polls, hash, mask, fused, guestSeconds, ...totals,
-      slowThresholdMs, ...fieldStats(intervals, slowThresholdMs), periods}};
+      slowThresholdMs, ...fieldStats(intervals, slowThresholdMs), periods,
+      ...(trace && {thread:guestThreads(trace.marks, intervals, slowThresholdMs, trace.linked)})}};
 }
 
 export function compareGuest(first, next) {
@@ -123,16 +129,18 @@ export function compareGuest(first, next) {
   if (first.fused !== next.fused) throw Error('Different fused arithmetic capability');
 }
 
-export async function measureGuest(page, result, control) {
+export async function measureGuest(page, result, control, trace) {
   await page.evaluate(() => {
     if (!window.scene.audioRunning()) throw Error('Audio is suspended');
     window.probe = window.scene.startProfile();
   });
-  const metrics = guestMetrics(JSON.parse(await result), control);
+  const raw = await result;
   const profile = await page.evaluate(() => {
     if (!window.scene.audioRunning()) throw Error('Audio is suspended');
     return window.probe.stop();
   });
+  const timing = trace && {marks:await trace.finish(), linked:trace.linked};
+  const metrics = guestMetrics(JSON.parse(raw), control, timing);
   // The browser probe surrounds the native window. Its counters include
   // warmup and IPC latency, so never use them to calculate guest rates.
   return {...metrics, profile:{captureVideo:false, includesWarmup:true, ...profile}};

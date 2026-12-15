@@ -60,6 +60,8 @@ set_source_files_properties("${probe}" PROPERTIES GENERATED TRUE
   INCLUDE_DIRECTORIES "${upstream};${RETRO_ROOT}/test")
 list(REMOVE_ITEM sources "${DOLPHIN_WASM_CORE_SOURCE}")
 add_retroarch(dolphin_guest_linked "${guest}" "${probe}" ${sources})
+target_compile_definitions(dolphin_guest_linked PRIVATE DOLPHIN_GUEST_PROFILE)
+target_include_directories(dolphin_guest_linked PRIVATE "${RETRO_ROOT}/test")
 add_web_executable(dolphin_guest_standalone "${probe}")
 set_target_properties(dolphin_guest_standalone PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${guest}" OUTPUT_NAME dolphin-core-upstream LINK_OPTIONS "${standalone_options}")

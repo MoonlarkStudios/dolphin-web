@@ -20,6 +20,9 @@
 #include "VideoCommon/VideoEvents.h"
 #include "control.h"
 #include "stick.h"
+#ifdef DOLPHIN_GUEST_PROFILE
+#include "guest-trace.h"
+#endif
 
 // Public C entry points from the pinned Dolphin browser port.
 extern "C" {
@@ -134,6 +137,9 @@ void shutdown(const char* reason) {
 void end_field() {
   if (direct_video && direct_fields.load() != 0 && direct_fields.fetch_sub(1) == 2) return;
   Core::System::GetInstance().GetCPU().Break();
+#ifdef DOLPHIN_GUEST_PROFILE
+  guest_trace::stopped();
+#endif
   field_stops.fetch_add(1, std::memory_order_release);
 }
 
@@ -454,6 +460,9 @@ ENTRY void retro_run() {
   }
   const auto start_field = [] {
     field_pending = true;
+#ifdef DOLPHIN_GUEST_PROFILE
+    guest_trace::resuming();
+#endif
     Core::System::GetInstance().GetCPU().SetStepping(false);
   };
   // Software needs this field's CPU framebuffer synchronously. Both WebGPU

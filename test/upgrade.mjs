@@ -53,3 +53,16 @@ test('each instrumented binary has a verified package and stays out of the regul
   for (const [dir, name] of [[out, 'dolphin_libretro.wasm'], ['dist/cores/dolphin/', 'dolphin-core-upstream.wasm']])
     assert.ok(!readFileSync(guest + name).equals(readFileSync(dir + name)), 'Unexpected identical binary ' + name);
 });
+
+test('only guest builds carry field timing marks and only the linked probe can mark resumes', () => {
+  const guest = out + 'guest/';
+  for (const script of [out + 'dolphin_libretro.js', 'libretro-build/runtime/dolphin_libretro.js',
+      'dist/cores/dolphin/dolphin-core-upstream.js']) {
+    assert.doesNotMatch(readFileSync(script, 'utf8'), /dolphin\.(field|break|resume)\.|dolphinGuestTrace/, script);
+  }
+  const linked = readFileSync(guest + 'dolphin_libretro.js', 'utf8');
+  const standalone = readFileSync(guest + 'dolphin-core-upstream.js', 'utf8');
+  for (const source of [linked, standalone]) assert.match(source, /dolphin\.field\./);
+  assert.match(linked, /dolphin\.resume\./);
+  assert.doesNotMatch(standalone, /dolphin\.resume\./);
+});

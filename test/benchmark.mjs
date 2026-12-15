@@ -8,6 +8,7 @@ import { measureCanvas } from './measure-canvas.mjs';
 import { observeAudioSchedule } from './audio-schedule.mjs';
 import { measureSegments, segmentCount, summarizeStability } from './stability.mjs';
 import { guestAssets, guestControls, compareGuest, measureGuest } from './guest.mjs';
+import { beginGuestTrace } from './guest-trace.mjs';
 import { beginBrowserProfile, gpuBudgets, installProfile, observeStandalone, setGpuBudget } from './profile.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
 import { chromiumOptions, requireHardware } from './chromium.mjs';
@@ -21,6 +22,9 @@ if (!disc || !state) throw Error('Set GAMECUBE_DISC and GAMECUBE_STATE to a matc
 const targets = process.argv.length > 2 ? process.argv.slice(2) : ['emulatorjs', 'webgpu'];
 const profile = process.env.BENCH_PROFILE;
 const guest = profile === 'guest';
+const traceGuest = process.env.BENCH_TRACE === '1';
+if (process.env.BENCH_TRACE !== undefined && (!guest || !traceGuest))
+  throw Error('Use BENCH_TRACE=1 with BENCH_PROFILE=guest only');
 const stability = profile === 'stability';
 const segments = segmentCount(process.env.BENCH_SEGMENTS, profile, seconds);
 if (stability && targets.some(t => t !== 'emulatorjs-worker' && t !== 'emulatorjs-webgpu'))
@@ -127,7 +131,7 @@ async function trial(target, url, browser) {
   const linked = renderers.has(target);
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   const errors = [];
-  const assets = guest && guestAssets(linked);
+  const assets = guest && guestAssets(linked, traceGuest);
   const result = Promise.withResolvers();
   let optionalCacheAbsent = false;
   await ctx.route('**/*', route => {
@@ -140,6 +144,7 @@ async function trial(target, url, browser) {
     return route.abort();
   });
   const page = await ctx.newPage();
+  if (linked && traceGuest) await page.addInitScript(() => { window.dolphinGuestTrace = true; });
   if (guest && guestControls.has(control))
     await page.addInitScript(value => { window.dolphinGuestControl = value; }, guestControls.get(control));
   page.on('pageerror', error => errors.push(error.message));
@@ -216,6 +221,7 @@ async function trial(target, url, browser) {
 async function measureSegment(target, page, browser, cdp, result) {
   const linked = renderers.has(target);
   const gpuMode = linked && renderers.get(target) !== 'software';
+  const trace = traceGuest && {linked, finish:await beginGuestTrace(browser)};
   await page.evaluate(async () => {
     const bytes = await document.querySelector('#state').files[0].arrayBuffer();
     if (new TextDecoder().decode(new Uint8Array(bytes, 0, 6)) !== window.scene.gameId)
@@ -227,7 +233,7 @@ async function measureSegment(target, page, browser, cdp, result) {
   const before = gpuMode && await gpuStats();
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
-  const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control))
+  const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control), trace)
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
   if (stability) Object.assign(metrics, summarizeStability(metrics.audio, metrics.presentation, seconds));

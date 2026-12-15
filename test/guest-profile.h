@@ -4,6 +4,7 @@
 #pragma once
 #include "Core/WasmHeadroom.h"
 #include "VideoCommon/VideoEvents.h"
+#include "guest-trace.h"
 
 extern "C" {
 u32 GetPpcWasmBlockRunCount();
@@ -34,11 +35,13 @@ struct Replay {
   std::array<double, 3 * (periods * period + 1)> timeline{};
 };
 static Replay replay;
+static bool trace = false;
 static void end_field();
 
 // Control runs change a single feature or restore the original linked
 // defaults before the first block compiles. Only the test build has this.
 static void boot() {
+  trace = EM_ASM_INT({ return globalThis.dolphinGuestTrace === true ? 1 : 0; });
   const int control = EM_ASM_INT({ return globalThis.dolphinGuestControl | 0; });
   if (control & 1) SetCachedInterpreterDisableMask(0);
   if (control & 2) DolphinWeb_SetFusedMadd(0);
@@ -84,9 +87,13 @@ static Sample snapshot(double now) {
 }
 
 static void end_field() {
-  if (!replay.active || ++replay.field < warmup) return;
+  if (!replay.active || ++replay.field < warmup) {
+    guest_trace::did_stop = false;
+    return;
+  }
   const double now = emscripten_get_now();
   const unsigned index = replay.field - warmup;
+  if (trace) guest_trace::field(index, periods * period);
   const auto& h = DolphinWeb::Headroom::g_stats;
   replay.timeline[3 * index] = now;
   replay.timeline[3 * index + 1] = h.cpu_sleep_us;
