@@ -1,0 +1,74 @@
+# Direct browser host
+
+This opt-in WebGPU player uses the same `openGameCube` entry point as the
+standalone browser player. Each build has its own iframe, worker and assets.
+The build selects the implementation. The application keeps its existing
+session API. The default `npm run build` and `npm run demo` still use the
+pinned port's host.
+
+## Local build
+
+Start with the [verified port checkout and headers](../libretro/README.md).
+The browser targets share its CMake configuration, including the header check.
+No Libretro or RetroArch adapter is linked into either browser executable.
+Run from the repository root with `DOLPHIN_SOURCE` set to the prepared checkout.
+
+```sh
+npm ci
+npm run build:direct
+npm run demo:direct
+```
+
+Use an isolated localhost or HTTPS origin with cross-origin isolation, JSPI,
+WebGPU, shared memory and an OffscreenCanvas. Audio requires a 48 kHz
+AudioWorklet and user activation. This build rejects the software renderer.
+Use the standard player for software rendering.
+
+The demo serves a manifest of staged files from `libretro-build/host/`.
+Only the [listed port modules](devices.txt), the patched GPU decoder, device
+bindings, public session modules and verified browser engine are staged.
+The [profiling engine](target.cmake) is linked to a separate directory.
+See [the comparison runner](../test/desktop/README.md#include-the-direct-browser-host)
+for measuring both players on the same save.
+
+## Runtime ownership
+
+- The [frame](frame.js) owns the audio context, four shared controller
+  snapshots, display and lifetime of the two workers. A terminal worker
+  failure rejects pending requests and releases the session mount.
+- The [engine worker](worker.js) schedules one field per turn and admits at
+  most one continuation. It stops scheduling during control commands.
+  The [runtime](runtime.js) samples input after field admission. It uses the
+  pinned rounding probe and calls [scalar WASM bindings](bindings.cpp) for
+  lifecycle, controller, field, audio and state operations.
+- The [replay worker](../emulatorjs/gpu-worker.js) consumes GPU commands
+  from shared memory and presents to the transferred canvas. The window
+  starts this worker directly to retain its display clock. CPU work and
+  bulk graphics data stay off the window thread.
+- The mixer fills the shared PCM ring on a timer and at field boundaries.
+  The direct build lets Dolphin fill short queues. Worklet underruns
+  measure a shortage at the output and cannot establish sound quality.
+- [Storage](storage.js) uses the port's writer lock and browser records.
+  Session mode keeps state in memory. Browser mode syncs during play and
+  flushes on pause, slot save, explicit flush and both sides of shutdown.
+  A successful restore changes the presentation epoch and clears queued
+  audio. Use only trusted matching saves. The raw file limit is 64 MiB
+  less 28 bytes and the compressed payload must expand to at most 128 MiB.
+
+## Verification
+
+```sh
+npm test
+node --test test/native.mjs
+export GAMECUBE_DISC=/absolute/path/to/game.rvz
+export DOLPHIN_LINUX_GPU=1
+npm run test:direct
+npm run test:browser
+```
+
+Build the default player before running its test. The same browser suite
+checks boot, controller changes, unmute, pause, resume, persistent slot
+reopen, raw state round trips, cancellation and close. The direct run also
+rejects a mismatched state and checks the timeline immediately after a
+paused restore. Without a disc the suite only checks startup prerequisites.
+Keep all local games, saves and reports outside the repository.

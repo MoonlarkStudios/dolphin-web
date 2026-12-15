@@ -2,7 +2,9 @@
 
 An experimental TypeScript library for running local GameCube discs in the browser. It wraps a pinned [wasm-dolphin revision](https://github.com/Remenby31/wasm-dolphin/tree/aff2fd53b0a5d28c6615c83607978d6e80bcd54f). It has no catalog, user account, backend or ROMD dependency.
 
-The [browser host design](ARCHITECTURE.md) describes how to share Dolphin's execution and state handling between a direct browser player and Libretro.
+The [browser host design](ARCHITECTURE.md) describes how Dolphin's execution and state handling are shared between a direct browser player and Libretro.
+
+**Phase 4E** — The [opt-in WebGPU host](browser/README.md) runs the shared engine on a dedicated worker. The window starts a second worker for GPU replay. Use `npm run build:direct` with a prepared source checkout and `npm run demo:direct` to try it. The standard player remains the default.
 
 **Phase 4D** — The [fallback experiment](BENCHMARK.md#phase-4d-floating-point-checks-on-fallback) defers additional floating-point checks until Dolphin's normal fast path declines an operation. The [comparison runner](test/desktop/README.md) tests it alongside the eager guard and the unmodified standalone player. Both guards remain opt-in.
 

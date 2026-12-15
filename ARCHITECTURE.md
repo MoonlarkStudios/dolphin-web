@@ -1,21 +1,18 @@
 # A browser host for Dolphin
 
-**Direction.** Build a first-party worker implementation of the private
-[`Engine` interface](src/session.ts). Keep [`openGameCube`](src/index.ts) and
-`GameCubeSession` stable. Callers should be able to switch implementations
-without changing their disc, controls, storage or error handling.
-
-Today [the standalone player](src/frame.ts) uses the pinned port's
-`EmulatorHost`. [The Libretro core](libretro/core.cpp) drives Dolphin through
-the [engine contract](engine/engine.h) in both a plain Libretro host and
-EmulatorJS's RetroArch build. The direct browser host is still planned.
+The [default player](src/frame.ts) uses the pinned port's `EmulatorHost`.
+The [direct browser player](browser/README.md) implements the same private
+[`Engine` interface](src/session.ts) behind [`openGameCube`](src/index.ts)
+and `GameCubeSession`. It links the [engine contract](engine/engine.h)
+used by the [Libretro adapter](libretro/core.cpp) in both the reference
+frontend and EmulatorJS's RetroArch build.
 
 Keep the port as an engine dependency for now. Its [pinned snapshot](scripts/check-dolphin.mjs)
 includes 151 Dolphin patches. Replacing the standalone host leaves the
 PowerPC compiler, threading support and WebGPU command stream available.
-Keep port-specific imports and asset paths in one integration layer.
-Replace the [broad JavaScript staging rule](scripts/host-sources.mjs) for
-the new host with an explicit dependency list and test it against a clean build.
+[Direct staging](scripts/stage-direct.mjs) uses an [explicit module list](browser/devices.txt).
+The patched replay decoder imports several diagnostics and compiler helpers
+statically. Staging those dependencies does not enable region compilation.
 
 ## Implemented in Phase 4A
 
@@ -87,8 +84,29 @@ exercise failures without a disc. If a control never completes, the engine
 retires and retains its temporary file and callbacks. The owning worker
 can then dispose of the whole module without reusing live resources.
 
-The future direct host will need its own exports, per-field input snapshots
-and a protocol for rejecting replies from an earlier timeline.
+## Phase 4E direct host
+
+The [browser build](browser/target.cmake) links the engine directly with
+[WASM bindings](browser/bindings.cpp). The [worker](browser/worker.js) owns
+admission deadlines and serializes commands across JSPI suspension. Input
+uses a shared snapshot per port. The worker reads the latest stable value
+after waiting for a slot. This still permits a running field to observe a
+new pad value. The profiling build injects deterministic polls downstream,
+so its measurements cannot establish interactive input latency.
+
+The frame starts both workers. The engine sends the shared heap and forwards
+the command ring descriptor. The [renderer](emulatorjs/gpu.js) starts the
+replay worker directly from the window so it receives the canvas display
+clock. The port's AudioWorklet consumes a separate ring. Both output paths
+change epochs on restore. The frame rejects pending commands and retires
+the session on a terminal worker failure. A routine rejected state transfer
+leaves the worker available for the next command.
+
+Only the profiling build includes deterministic input, VI timing, code
+emission counters and guest thread marks. The [loader](scripts/browser-engine.mjs)
+checks binary exports, instrumentation and the final JS/WASM digests.
+The [comparison harness](test/desktop/README.md#include-the-direct-browser-host)
+substitutes the probe on loopback. Both player demos use ordinary binaries.
 
 Keep the guest loop inside WASM. Use JavaScript for browser APIs and coarse
 commands. Avoid a JavaScript call per guest instruction, block or sample.
@@ -96,6 +114,30 @@ For code that benefits from checked parsing or explicit ownership, Rust can
 link into the same module through the C interface, as the port already does
 for [shader translation](https://github.com/Remenby31/wasm-dolphin/blob/aff2fd53b0a5d28c6615c83607978d6e80bcd54f/tools/naga-spirv-wgsl/Cargo.toml).
 Require a concrete safety or performance benefit before replacing working C.
+
+### Compiler and execution research
+
+Keep compiler policy fixed while comparing hosts. Separate changes to
+the engine revision from changes to scheduling or generated code.
+
+1. **Dispatch first.** Compare the ordinary callback loop, direct
+   `RunWasmBlock`, the [shortened block exit](emulatorjs/patches/CachedInterpreter.cpp.patch)
+   and both changes together. The [previous two-core experiment](BENCHMARK.md#phase-3t-compiled-block-dispatch)
+   saved guest CPU time but increased slow fields in A. Record stop frequency
+   and restart latency under contention. The generated-code oracle bypasses
+   the real callback scan. Exercise that loop on compiled prefixes with
+   interpreted tails, early exits, invalidation and halt before changing it.
+2. **Measure region eligibility.** Neither engine-linked host installs
+   ahead-of-time regions. In [scene B](BENCHMARK.md#guarded-single-precision-arithmetic)
+   both floating-point exception bits were set in all sampled calls to the
+   target instructions. This mode prevents entry into the pinned region path.
+   Measure covered guest cycles and entry refusals separately from installed
+   region counts. Preserve the exception checks and cache identity.
+3. **Count avoidable register loads.** Only consider an incoming register
+   dead if the actual emitted span defines it before a read, helper or early
+   exit. A compiled prefix may end before the analyzer's block. Start with
+   unconditional integer definitions and compare dynamic load counts with
+   guest CPU time. Static instruction counts alone are insufficient.
 
 ## How to qualify a replacement
 
@@ -113,9 +155,9 @@ Require a concrete safety or performance benefit before replacing working C.
    of 18,000 synthetic callbacks through the EmulatorJS field and audio policy.
    [Native assertions](test/pacing.cpp) check the expected behavior independently.
    This comparison covers timing decisions only.
-3. **Add the direct host behind a test selector.** Exercise boot, input,
-   pause, save, restore and close with `npm run test:browser` against both
-   hosts. Run `npm run test:libretro` and `npm run test:emulatorjs` to catch
+3. **Test both hosts.** Exercise boot, input, pause, save, restore and close
+   with `npm run test:browser` and `npm run test:direct`. Run
+   `npm run test:libretro` and `npm run test:emulatorjs` to catch
    adapter regressions. Keep the existing host selectable for rollback.
 4. **Decide on evidence.** Replay the [same checkpoints](BENCHMARK.md)
    in alternating order under normal load and CPU contention. Require
