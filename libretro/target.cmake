@@ -5,7 +5,10 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       return()
     endif()
     get_target_property(standalone_options dolphin_web_core LINK_OPTIONS)
-    target_sources(dolphin_web_core PRIVATE "${RETRO_ROOT}/libretro/core.cpp")
+    target_sources(dolphin_web_core PRIVATE
+      "${RETRO_ROOT}/engine/dolphin.cpp"
+      "${RETRO_ROOT}/engine/engine.cpp"
+      "${RETRO_ROOT}/libretro/core.cpp")
     target_include_directories(dolphin_web_core PRIVATE
       "${RETRO_ROOT}/vendor/libretro-common/include" "${DOLPHIN_WASM_SHARED_SOURCE_DIR}")
     set_target_properties(dolphin_web_core PROPERTIES OUTPUT_NAME "dolphin_libretro")

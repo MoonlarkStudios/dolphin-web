@@ -7,66 +7,20 @@
 #include "frontend.h"
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 
-#include "Core/Core.h"
-#include "Core/HW/CPU.h"
-#include "Core/HW/ProcessorInterface.h"
-#include "Core/System.h"
-#include "VideoCommon/VideoEvents.h"
-#include "../engine/field-control.h"
-#include "control.h"
+#include "../engine/engine.h"
 #include "stick.h"
 #ifdef DOLPHIN_GUEST_PROFILE
 #include "guest-controls.h"
-#include "guest-trace.h"
 #endif
-
-// Public C entry points from the pinned Dolphin browser port.
-extern "C" {
-int CoreInit();
-int SetVideoBackend(const char*);
-std::uint32_t SetRendererFeatureMask(std::uint32_t);
-void SetWebGpuGeometryPackEnabled(int);
-void SetWebGpuGeometryRangeEnabled(int);
-void SetWebGpuGeometryCacheEnabled(int);
-void SetWebGpuUboCacheEnabled(int);
-void SetWebGpuUboPackEnabled(int);
-int SetCpuThread(int);
-int SetCpuCore(const char*);
-std::uint32_t SetCachedInterpreterDisableMask(std::uint32_t);
-int SetEmulationSpeed(float);
-int SetFastSoftwareRaster(int);
-void SetPpcWasmJitWarmup(int, std::uint32_t);
-int SetAudioMuted(int);
-int MountDisc(const char*);
-const char* GetPlatform();
-const char* GetRegion();
-const char* GetGameId();
-int BootDisc(const char*);
-void PumpHostJobs();
-int ResetCore();
-int RequestCoreControl(int, const char*);
-int CoreControlResult(int);
-void CoreControlAbandon(int);
-std::uint32_t GetFrame();
-int FrameWidth();
-int FrameHeight();
-std::uint32_t* FrameBuffer();
-int AudioBufferFrames();
-std::int16_t* AudioBuffer();
-int MixAudio(int);
-int SetPadState(int, int, std::uint32_t, int, int, int, int, int, int, int, int, std::uint32_t);
-}
 
 namespace {
 constexpr unsigned max_width = 720, max_height = 576;
 constexpr unsigned sample_rate = 48000;
 constexpr size_t state_capacity = 64 * 1024 * 1024;
-constexpr char scratch[] = "/tmp/retro-dolphin.sav";
 constexpr char version[] = "aff2fd53-1";
 struct StateHeader {
   char version[16];
@@ -81,8 +35,8 @@ retro_video_refresh_t video;
 retro_audio_sample_t sample;
 retro_audio_sample_batch_t batch;
 std::array<bool, 4> plugged{true, false, false, false};
-bool initialized, loaded, failed, pal;
-bool abandoned;
+bool initialized, loading, loaded, failed, pal;
+dolphin_game title{};
 core_frontend host{};
 bool webgpu, direct_video;
 bool sent_placeholder;
@@ -90,9 +44,6 @@ unsigned sample_remainder, input_sequence;
 std::uint32_t last_frame;
 std::array<std::uint32_t, max_width * max_height> pixels;
 unsigned width, height;
-Common::EventHook field_hook;
-dolphin_engine::FieldControl fields;
-
 // Benchmark-only wall times on the host thread. The CPU and replay worker
 // can be running concurrently. No clock reads while profiling is off.
 struct RunProfile {
@@ -129,87 +80,23 @@ void shutdown(const char* reason) {
   if (environment) environment(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
 }
 
-// Runs on Dolphin's emulation thread. Break requests stepping without blocking
-// the CPU inside the VI handler. This leaves it able to process state/stop jobs.
-void end_field() {
-  [[maybe_unused]] const bool continued = fields.end_field([] {
-    Core::System::GetInstance().GetCPU().Break();
-#ifdef DOLPHIN_GUEST_PROFILE
-    guest_trace::stopped();
-#endif
-  });
-#ifdef DOLPHIN_GUEST_PROFILE
-  if (continued && (guest_controls::selected & guest_controls::wake_slot))
-    emscripten_atomic_notify(&fields.slot_signal(), 1);
-#endif
+bool accepted(dolphin_status status) {
+  if (!failed && status == DOLPHIN_FIELD_TIMEOUT) shutdown("No VI field from the emulation thread");
+  if (!failed && status == DOLPHIN_CONTROL_TIMEOUT) shutdown("Core control timed out");
+  return status == DOLPHIN_OK;
 }
 
-// The frontend runs on Dolphin's host thread. Service its jobs and
-// Emscripten pthread proxies while waiting.
-template<bool yield, bool slot = false, class Predicate>
-bool wait_for(Predicate ready, int seconds) {
-  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
-  while (!ready()) {
-    if (std::chrono::steady_clock::now() >= end) return false;
-    PumpHostJobs();
-    if constexpr (yield)
-      emscripten_sleep(1);
-#ifdef DOLPHIN_GUEST_PROFILE
-    else if constexpr (slot)
-      guest_controls::wait_for_slot(fields.slot_signal());
-#endif
-    else
-      emscripten_thread_sleep(1);
-  }
-  return true;
-}
+bool finish_field() { return accepted(dolphin_engine_drain()); }
 
-// Break() is asynchronous. Wait for the final VI and for the CPU to
-// acknowledge it before reading guest state or submitting control operations.
-bool finish_field() {
-  using Drain = dolphin_engine::FieldControl::Drain;
-  const auto result = fields.finish(
-      [](auto ready) { return wait_for<false>(ready, 10); },
-      [] { Core::System::GetInstance().GetCPU().SetStepping(true); });
-  if (result == Drain::busy) return false;
-  if (result == Drain::timed_out) {
-    if (!failed) shutdown("No VI field from the emulation thread");
-    return false;
-  }
-  if (result == Drain::stopped) PumpHostJobs();
-  return true;
-}
-
-// The fork uses these setters to invalidate packed upload offsets. Advance
-// the placement epoch before loading a state, while the guest is stopped.
-void configure_uploads() {
-  SetWebGpuUboCacheEnabled(0);
-  SetWebGpuUboPackEnabled(1);
-  SetWebGpuGeometryPackEnabled(1);
-  SetWebGpuGeometryRangeEnabled(1);
-}
-
-// RequestCoreControl acknowledges a state only after the CPU has applied it.
-enum Operation { Save = 1, Load = 2, Stop = 5 };
-bool control(Operation action) {
-  if (abandoned) return false;
-  if (!finish_field() && action != Stop) return false;
-  if (webgpu && action == Load) configure_uploads();
-  const int id = RequestCoreControl(action, action == Stop ? nullptr : scratch);
-  if (id <= 0) return false;
-  // GameManager state calls and RetroArch teardown from the animation loop
-  // cannot suspend. Pump pthread proxies on the browser thread. The standalone
-  // worker uses JSPI for all three operations.
-  const bool synchronous = emscripten_is_main_browser_thread() || !emscripten_is_main_runtime_thread();
-  const auto result = dolphin_control::await_result([&] { return CoreControlResult(id); },
-      [&](auto done) { return synchronous ? wait_for<false>(done, 65) : wait_for<true>(done, 65); });
-  if (result == dolphin_control::Outcome::stuck) {
-    abandoned = true;
-    CoreControlAbandon(id);
-    shutdown("Core control timed out");
-    return false;
-  }
-  return result == dolphin_control::Outcome::applied;
+void unloaded(dolphin_status status) {
+  profile.active = false;
+  loaded = false;
+  const bool stopped = status == DOLPHIN_OK || status == DOLPHIN_BOOT_FAILED ||
+                       status == DOLPHIN_STOPPED_LATE;
+  if (!failed && status == DOLPHIN_STOPPED_LATE) shutdown("No VI field from the emulation thread");
+  if (!failed && !stopped)
+    shutdown(status == DOLPHIN_CONTROL_TIMEOUT ? "Core control timed out" : "Stop failed");
+  if (host.unloaded) host.unloaded(stopped, failed);
 }
 
 void update_pads() {
@@ -236,8 +123,10 @@ void update_pads() {
     const auto pressure = [mask](unsigned bit) { return mask & (1u << bit) ? 255 : 0; };
     const auto main = dolphin_input::stick(axis(0, 0), axis(0, 1), false);
     const auto c = dolphin_input::stick(axis(1, 0), axis(1, 1), true);
-    SetPadState(port, plugged[port], mask, main.x, main.y, c.x, c.y,
-                pressure(5), pressure(6), pressure(0), pressure(1), input_sequence);
+    const dolphin_pad pad{plugged[port], mask, main.x, main.y, c.x, c.y,
+                          pressure(5), pressure(6), pressure(0), pressure(1)};
+    if (dolphin_engine_pad(port, &pad, input_sequence) != DOLPHIN_OK)
+      return shutdown("Input submission failed");
   }
 }
 
@@ -249,17 +138,17 @@ void present() {
     sent_placeholder = true;
     return;
   }
-  const auto number = GetFrame();
   // In WebGPU mode the browser thread publishes a complete worker frame to
   // pixels between retro_run calls. Never replace it with the CPU metadata image.
-  if (!webgpu && number != last_frame) {
-    last_frame = number;
-    const unsigned w = FrameWidth(), h = FrameHeight();
+  dolphin_frame frame;
+  if (!webgpu && accepted(dolphin_engine_frame(&frame)) && frame.number != last_frame) {
+    last_frame = frame.number;
+    const unsigned w = frame.width, h = frame.height;
     if (w && h && w <= max_width && h <= max_height) {
       width = w;
       height = h;
       // The fork writes little-endian RGBA. Libretro XRGB8888 is 0x00RRGGBB.
-      const auto* source = FrameBuffer();
+      const auto* source = frame.rgba;
       for (size_t i = 0; i < w * h; ++i) {
         const auto c = source[i];
         pixels[i] = ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255);
@@ -277,15 +166,15 @@ void mix_audio() {
   sample_remainder %= numerator;
   const unsigned frames = host.audio_frames ? host.audio_frames(nominal) : nominal;
   if (!frames) return;
-  if (frames > static_cast<unsigned>(AudioBufferFrames())) {
+  static std::array<int16_t, 4096 * 2> pcm;
+  uint32_t mixed;
+  if (frames > pcm.size() / 2 || dolphin_engine_mix(pcm.data(), frames, &mixed) != DOLPHIN_OK) {
     shutdown("Mixer buffer too small");
     return;
   }
-  auto* pcm = AudioBuffer();
-  const unsigned mixed = std::clamp(MixAudio(frames), 0, static_cast<int>(frames));
-  std::fill(pcm + mixed * 2, pcm + frames * 2, 0);
+  std::fill(pcm.data() + mixed * 2, pcm.data() + frames * 2, 0);
   if (batch) {
-    batch(pcm, frames);
+    batch(pcm.data(), frames);
   } else {
     for (unsigned i = 0; i < frames; ++i) sample(pcm[2*i], pcm[2*i+1]);
   }
@@ -307,11 +196,6 @@ bool output(RunTimer& timer) {
     mix_audio();
   });
 }
-
-struct TemporaryFile {
-  TemporaryFile() { std::remove(scratch); }
-  ~TemporaryFile() { if (!abandoned) std::remove(scratch); }
-};
 } // namespace
 
 // Keep the ordinary C ABI visible even with the fork's whole-program LTO.
@@ -337,10 +221,7 @@ ENTRY unsigned retro_get_region() { return pal ? RETRO_REGION_PAL : RETRO_REGION
 // Only the EmulatorJS build exports this. The host supplies the device's
 // capabilities before retro_init. Pixel storage never moves during a session.
 extern "C" std::uint32_t* DolphinWeb_EnableWebGPU(unsigned features, int direct) {
-  if (initialized || webgpu || !SetVideoBackend("WebGPU-Real")) return nullptr;
-  SetRendererFeatureMask(features);
-  configure_uploads();
-  SetWebGpuGeometryCacheEnabled(1);
+  if (initialized || webgpu || dolphin_engine_enable_webgpu(features) != DOLPHIN_OK) return nullptr;
   webgpu = true;
   direct_video = direct != 0;
   return pixels.data();
@@ -348,19 +229,7 @@ extern "C" std::uint32_t* DolphinWeb_EnableWebGPU(unsigned features, int direct)
 
 ENTRY void retro_init() {
   if (initialized) return;
-  if (!webgpu) SetVideoBackend("Software Renderer");
-  SetCpuCore("cached");
-  // Match the pinned src/core-host.js defaults. A zero mask opts into
-  // experimental block merging and compiling two-instruction prefixes.
-  constexpr unsigned disable_merge = 1u << 17, disable_short_prefix = 1u << 21;
-  constexpr unsigned region_fragments = 1u << 16, region_chain_cache = 1u << 18,
-                     region_mtmsr = 1u << 27;
-  SetCachedInterpreterDisableMask(disable_merge | disable_short_prefix |
-      region_fragments | region_chain_cache | region_mtmsr);
-  SetCpuThread(1);
-  if (!webgpu) SetFastSoftwareRaster(1);
-  SetEmulationSpeed(0); // The frontend owns pacing.
-  initialized = CoreInit() != 0;
+  initialized = dolphin_engine_init(DOLPHIN_ENGINE_ABI) == DOLPHIN_OK;
   if (!initialized) shutdown("Initialization failed");
 }
 
@@ -371,8 +240,8 @@ ENTRY void retro_set_controller_port_device(unsigned port, unsigned device) {
 }
 
 ENTRY bool retro_load_game(const retro_game_info* game) {
-  if (!initialized || loaded || failed || !game || !game->path || !*game->path || !environment)
-    return false;
+  if (!initialized || loading || loaded || failed || !environment) return false;
+  if (!game || !game->path || !*game->path) return false;
   retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
   if (!environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) return false;
   if (direct_video) {
@@ -380,44 +249,30 @@ ENTRY bool retro_load_game(const retro_game_info* game) {
     if (!environment(RETRO_ENVIRONMENT_GET_CAN_DUPE, &can_dupe) || !can_dupe) return false;
     sent_placeholder = false;
   }
-  if (!MountDisc(game->path) || std::strcmp(GetPlatform(), "GameCube") != 0) return false;
-  pal = std::strcmp(GetRegion(), "PAL") == 0;
-  sample_remainder = input_sequence = 0;
-  fields.reset(direct_video);
   width = 640;
   height = 480;
   pixels.fill(0);
-  last_frame = GetFrame(); // Exclude the fork's pre-boot metadata image.
-  SetPpcWasmJitWarmup(1, 60);
-  SetAudioMuted(0);
-  auto& system = Core::System::GetInstance();
-  field_hook = system.GetVideoEvents().vi_end_field_event.Register(end_field);
-  loaded = BootDisc(game->path) != 0;
-  // Let Emscripten service the worker's asynchronous startup traffic.
-  // Stop at a VI boundary so even the first retro_run consumes the supplied input.
-  if (!loaded) {
-    field_hook.reset();
+  loading = true;
+  const auto status = dolphin_engine_boot(game->path, direct_video, &title);
+  loading = false;
+  if (status != DOLPHIN_OK) {
+    if (status == DOLPHIN_BOOT_FAILED || status == DOLPHIN_RETIRED ||
+        status == DOLPHIN_CONTROL_TIMEOUT) unloaded(status);
     return false;
   }
-  // BootDisc submits work to the emulation thread. A malformed image can
-  // pass the header check but stop the CPU before the first field.
-  const auto boot_finished = [&] {
-    return fields.stop_requested() || !Core::IsRunningOrStarting(system);
-  };
-  if (!wait_for<true>(boot_finished, 30) || !Core::IsRunningOrStarting(system) ||
-      !fields.complete_boot([&] { system.GetCPU().SetStepping(true); })) {
-    retro_unload_game();
-    return false;
-  }
+  loaded = true;
+  pal = title.pal != 0;
+  sample_remainder = input_sequence = 0;
+  last_frame = title.initial_frame;
   return true;
 }
 
-extern "C" int DolphinWeb_CanRunWorker() {
-  return direct_video && loaded && !failed;
+extern "C" int DolphinWeb_Ready() {
+  return loaded && !failed && dolphin_engine_ready();
 }
 
-extern "C" int DolphinWeb_Ready() {
-  return loaded && !failed;
+extern "C" int DolphinWeb_CanRunWorker() {
+  return direct_video && DolphinWeb_Ready();
 }
 
 extern "C" int DolphinWeb_AttachFrontend(const core_frontend* frontend) {
@@ -427,7 +282,7 @@ extern "C" int DolphinWeb_AttachFrontend(const core_frontend* frontend) {
 }
 
 ENTRY void retro_run() {
-  if (!loaded || failed) return;
+  if (!DolphinWeb_Ready()) return;
   if (!poll || !input || !video || (!batch && !sample)) {
     shutdown("Missing frontend callbacks");
     return;
@@ -435,40 +290,42 @@ ENTRY void retro_run() {
   RunTimer timer;
   if (direct_video) {
     // A slow field can be followed by a short duplicate. Let the second
-    // run without blocking the browser at the first boundary. SetPadState
+    // run without blocking the browser at the first boundary. The engine
     // publishes locked snapshots and the mixer supports concurrent pulls.
-    if (profile.active && fields.full()) ++profile.full;
-    if (!wait_for<false, true>([] { return !fields.full(); }, 10)) {
-      shutdown("Direct video queue stalled");
+    uint32_t was_full;
+    const auto slot = dolphin_engine_wait_slot(&was_full);
+    if (slot != DOLPHIN_OK) {
+      if (slot == DOLPHIN_FIELD_TIMEOUT) shutdown("Direct video queue stalled");
       return;
     }
+    if (profile.active && was_full) ++profile.full;
     timer.mark(profile.queue);
-    if (!frontend(update_pads)) return;
+    if (!frontend(update_pads) || failed) return;
     timer.mark(profile.pads);
-    if (fields.try_continue()) {
+    const auto result = dolphin_engine_continue();
+    if (result == DOLPHIN_OK) {
       if (profile.active) ++profile.continued;
-      PumpHostJobs();
       timer.mark(profile.sync);
       if (!output(timer)) return;
       timer.mark(profile.audio);
       return;
     }
-    // The CPU already committed to Break(). Acknowledge before restarting.
-    if (!finish_field()) return;
+    // The guest had already committed to Break(). Continue fenced the stop.
+    if (result != DOLPHIN_IDLE) {
+      accepted(result);
+      return;
+    }
     timer.mark(profile.sync);
   } else {
     if (!finish_field()) return;
     update_pads();
+    if (failed) return;
   }
   const auto start_field = [] {
-    if (!fields.start()) {
+    if (dolphin_engine_start() != DOLPHIN_OK) {
       shutdown("CPU was not stopped before field start");
       return false;
     }
-#ifdef DOLPHIN_GUEST_PROFILE
-    guest_trace::resuming();
-#endif
-    Core::System::GetInstance().GetCPU().SetStepping(false);
     return true;
   };
   // Software needs this field's CPU framebuffer synchronously. Both WebGPU
@@ -511,8 +368,10 @@ extern "C" const char* DolphinWeb_Profile(int begin) {
 }
 
 ENTRY void retro_reset() {
-  if (!loaded || failed || !finish_field()) return;
-  if (!ResetCore()) return shutdown("Reset failed");
+  if (!DolphinWeb_Ready()) return;
+  const auto status = dolphin_engine_reset();
+  if (status == DOLPHIN_REJECTED) return shutdown("Reset failed");
+  if (!accepted(status)) return;
   if (host.timeline_changed) host.timeline_changed(CORE_RESET);
 }
 
@@ -524,62 +383,47 @@ extern "C" int DolphinWeb_SyncField() {
 // The EmulatorJS smoke test samples the active-low switch between retro_run
 // calls while the CPU is idle. A reset is a button tap, not a new boot.
 extern "C" int DolphinWeb_ResetPressed() {
-  if (!DolphinWeb_SyncField() || !fields.booted()) return -1;
-  const auto cause = Core::System::GetInstance().GetProcessorInterface().GetCause();
-  return (cause & ProcessorInterface::INT_CAUSE_RST_BUTTON) == 0;
+  uint32_t pressed;
+  if (!DolphinWeb_Ready() || !accepted(dolphin_engine_reset_pressed(&pressed))) return -1;
+  return static_cast<int>(pressed);
 }
 
 ENTRY void retro_unload_game() {
   if (!loaded) return;
-  profile.active = false;
-  const bool stopped = control(Stop);
-  if (!stopped && !failed) shutdown("Stop failed");
-  // A failed Stop leaves live CPU callbacks and possibly a control job.
-  // Leave their resources alone until the host discards the entire instance.
-  if (stopped) field_hook.reset();
-  loaded = false;
-  if (host.unloaded) host.unloaded(stopped, failed);
+  const auto status = dolphin_engine_stop();
+  if (status != DOLPHIN_BUSY) unloaded(status);
 }
 ENTRY void retro_deinit() {
+  if (loading) return;
   retro_unload_game();
+  if (loaded) return;
   initialized = false;
   plugged = {true, false, false, false};
 }
 
-ENTRY size_t retro_serialize_size() { return loaded && !failed && fields.booted() ? state_capacity : 0; }
+ENTRY size_t retro_serialize_size() { return DolphinWeb_Ready() ? state_capacity : 0; }
 ENTRY bool retro_serialize(void* data, size_t size) {
-  if (!loaded || failed || !data || size < state_capacity || !fields.booted()) return false;
-  TemporaryFile temp;
-  if (!control(Save)) return false;
-  auto* file = std::fopen(scratch, "rb");
-  if (!file) return false;
+  if (!DolphinWeb_Ready() || !data || size < state_capacity) return false;
   StateHeader header{};
   std::strncpy(header.version, version, sizeof(header.version) - 1);
-  std::strncpy(header.game, GetGameId(), sizeof(header.game) - 1);
-  auto* payload = static_cast<unsigned char*>(data) + sizeof(header);
+  std::memcpy(header.game, title.id, sizeof(header.game));
+  auto* payload = static_cast<uint8_t*>(data) + sizeof(header);
   constexpr size_t limit = state_capacity - sizeof(header);
-  header.length = std::fread(payload, 1, limit, file);
-  const bool ok = header.length && std::fgetc(file) == EOF && !std::ferror(file);
-  std::fclose(file);
-  if (!ok) return false;
+  if (!accepted(dolphin_engine_save(payload, limit, &header.length))) return false;
   std::memcpy(data, &header, sizeof(header));
   std::memset(payload + header.length, 0, limit - header.length);
   return true;
 }
 ENTRY bool retro_unserialize(const void* data, size_t size) {
-  if (!loaded || failed || !data || size < sizeof(StateHeader)) return false;
+  if (!DolphinWeb_Ready() || !data || size < sizeof(StateHeader)) return false;
   StateHeader header;
   std::memcpy(&header, data, sizeof(header));
   if (std::strncmp(header.version, version, sizeof(header.version)) ||
-      std::strncmp(header.game, GetGameId(), sizeof(header.game)) ||
+      std::strncmp(header.game, title.id, sizeof(header.game)) ||
       !header.length || header.length > state_capacity - sizeof(header) ||
       header.length > size - sizeof(header)) return false;
-  TemporaryFile temp;
-  auto* file = std::fopen(scratch, "wb");
-  if (!file) return false;
-  const auto* payload = static_cast<const unsigned char*>(data) + sizeof(header);
-  const bool wrote = std::fwrite(payload, 1, header.length, file) == header.length;
-  if (std::fclose(file) != 0 || !wrote || !control(Load)) return false;
+  const auto* payload = static_cast<const uint8_t*>(data) + sizeof(header);
+  if (!accepted(dolphin_engine_load(payload, header.length))) return false;
   // The frontend clock continues across a rewind. Preserve the fractional
   // output sample and discard any duplicate image from the previous timeline.
   pixels.fill(0);

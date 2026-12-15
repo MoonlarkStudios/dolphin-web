@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "../libretro/control.h"
+#include "../engine/control.h"
 #include "../libretro/stick.h"
 #include "../libretro/frontend.h"
 #include <cassert>
