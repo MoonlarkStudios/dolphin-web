@@ -68,12 +68,20 @@ export async function measureCanvas({seconds, clockHz, captureVideo = true}) {
     }
     if (!(elapsed > 0) || (captureVideo && changes < 2) || !audioRunning())
       throw Error('No gameplay progress, audio or changing video');
+    // Reconstruct the observed change times before sorting the gap sample.
+    // The window report runs off this trace, with no extra reads in the loop.
+    let changeTimes;
+    if (audio && captureVideo) {
+      let time = start;
+      changeTimes = gaps.map(gap => performance.timeOrigin + (time += gap));
+    }
     if (captureVideo) gaps.push(end - lastChange);
     gaps.sort((a, b) => a - b);
     const round = n => Math.round(n * 100) / 100;
     return {
       seconds:round(wall), speedPercent:round(100 * elapsed / wall),
-      ...(audio && {audio, presentation:{from:performance.timeOrigin + start, to:performance.timeOrigin + end, frames}}),
+      ...(audio && {audio, presentation:{from:performance.timeOrigin + start, to:performance.timeOrigin + end,
+        frames, changeTimes}}),
       ...(profile && {profile:{captureVideo, ...profile}}),
       ...(captureVideo && {
         observedHz:round(seen / wall), changedHz:round(changes / wall),

@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { observeAudioSchedule, summarizeAudio } from './audio-schedule.mjs';
 import { measureCanvas } from './measure-canvas.mjs';
 import { summarizePresentation } from './presentation.mjs';
+import { summarizeStability } from './stability.mjs';
 
 const driver = {submitted:10, rate:44100, rejected:0, suspended:0, restarts:0, resets:0, added:0, trimmed:0};
 
@@ -52,11 +53,37 @@ test('OpenAL schedule counts both window edges, merges overlap and ignores cance
   assert.equal(result.nonSilent, 2);
   assert.equal(result.driver.submitted, 100);
   assert.equal(result.driver.rejected, 2);
+  const pressure = {...audio, before:{...audio.before, limited:1, refills:4},
+    after:{...audio.after, limited:6, refills:6}};
+  assert.equal(summarizeAudio(pressure).driver.limited, 5);
+  assert.equal(summarizeAudio(pressure).driver.refills, 2);
+  assert.throws(() => summarizeAudio({...pressure, after:audio.after}), /Invalid OpenAL counter/);
   assert.equal(result.leadP50Ms, 30);
   const spanning = [{at:0.9, end:2.1, queued:0.7, signal:true}];
   assert.equal(summarizeAudio({...audio, intervals:spanning}).uncoveredMs, 0);
   assert.throws(() => summarizeAudio({...audio, intervals:[]}), /non-silent/);
   assert.throws(() => summarizeAudio({...audio, after:{...audio.after, resets:1}}), /Interrupted/);
+});
+
+test('sustained windows keep stalls, split crossings and assign boundary swaps only once', () => {
+  const sound = {...audio, from:10, to:130, intervals:[
+    {at:9, end:50, queued:8.98, signal:true}, {at:109, end:131, queued:109, signal:false}
+  ]};
+  // Different clock origin and elapsed time from audio, like a real trace.
+  const video = {from:1000, to:121040, frames:[1000, 31010, 121040].map(at => ({at, kind:'new'})),
+    changeTimes:[31010, 31011, 31012, 121040]};
+  const {audio:total, presentation, windows} = summarizeStability(sound, video, 120);
+  assert.deepEqual(windows.map(w => w.uncoveredMs), [0, 20000, 30000, 9000]);
+  assert.equal(windows.reduce((n, w) => n + w.uncoveredMs, 0), total.uncoveredMs);
+  assert.deepEqual(windows.map(w => w.new), [1, 1, 0, 1]);
+  assert.deepEqual(windows.map(w => w.changedHz), [0, 0.1, 0, 0.03]);
+  assert.equal(windows.reduce((n, w) => n + w.new, 0), presentation.new);
+  assert.equal(windows[2].longestMs, 30010);
+  assert.equal(windows[2].leadP50Ms, null);
+  assert.equal(windows[3].nonSilent, 0);
+  assert.equal(windows[1].leadP50Ms, 20);
+  assert.equal(summarizeStability(audio, video, 12).windows, undefined);
+  assert.throws(() => summarizeStability(sound, {...video, frames:[]}, 120), /Missing/);
 });
 
 test('the timing probe waits for delayed swaps without extending audio, guest or video time', async () => {
@@ -101,6 +128,7 @@ test('the timing probe waits for delayed swaps without extending audio, guest or
   assert.equal(result.speedPercent, 100);
   assert.equal(result.audio.end, 4000);
   assert.equal(result.longestChangeGapMs, 1750);
+  assert.deepEqual(Array.from(result.presentation.changeTimes), [1950, 3250]);
   assert.equal(summarizePresentation(result.presentation).new, 1);
   assert.equal(runtime.onDolphinPresent, undefined);
 });

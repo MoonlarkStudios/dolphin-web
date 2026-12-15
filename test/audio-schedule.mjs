@@ -47,11 +47,11 @@ export function observeAudioSchedule() {
 
 // Union the intervals on the output context clock. This detects holes in
 // the schedule, not silence within source audio or device-side glitches.
-export function summarizeAudio({from, to, before, after, intervals}) {
+export function audioCoverage({from, to, intervals}) {
   const gaps = [], lead = [];
   let cursor = from, signal = 0;
   if (!(to > from) || !Number.isFinite(to - from)) throw Error('Missing audio clock');
-  for (const {at, end, queued, signal:nonSilent} of intervals.sort((a,b) => a.at - b.at)) {
+  for (const {at, end, queued, signal:nonSilent} of intervals.toSorted((a,b) => a.at - b.at)) {
     if (![at, end, queued].every(Number.isFinite) || queued > at) throw Error('Invalid audio timing');
     if (end <= from || end <= at || at >= to) continue;
     if (at > cursor) gaps.push((at - cursor) * 1000);
@@ -60,24 +60,33 @@ export function summarizeAudio({from, to, before, after, intervals}) {
     lead.push((at - queued) * 1000);
   }
   if (to > cursor) gaps.push((to - cursor) * 1000);
-  if (!signal) throw Error('No non-silent audio scheduled');
   lead.sort((a,b) => a-b);
   const gapMs = gaps.reduce((a,b) => a+b, 0);
   const round = n => Math.round(n * 100) / 100;
+  const percentile = p => lead.length ? round(lead[Math.ceil(lead.length * p) - 1]) : null;
+  return {
+    seconds:round(to - from), buffers:lead.length, nonSilent:signal,
+    uncoveredMs:round(gapMs), uncoveredPercent:round(gapMs / (10 * (to - from))),
+    gapsOver1Ms:gaps.filter(n => n > 1).length, worstGapMs:round(Math.max(0, ...gaps)),
+    leadP05Ms:percentile(.05), leadP50Ms:percentile(.5), leadP95Ms:percentile(.95)
+  };
+}
+
+export function summarizeAudio(sample) {
+  const coverage = audioCoverage(sample);
+  if (!coverage.nonSilent) throw Error('No non-silent audio scheduled');
+  const {before, after} = sample;
   if (!(before.rate > 0) || before.rate !== after.rate) throw Error('Invalid OpenAL rate');
   const driver = {rate:before.rate};
-  for (const name of ['submitted','rejected','suspended','restarts','resets','added','trimmed']) {
+  const counters = ['submitted','rejected','suspended','restarts','resets','added','trimmed'];
+  // Preserve comparison with builds predating the pressure counters.
+  if ('limited' in before || 'refills' in before || 'limited' in after || 'refills' in after)
+    counters.push('limited', 'refills');
+  for (const name of counters) {
     const value = after[name] - before[name];
     if (!Number.isSafeInteger(value) || value < 0) throw Error('Invalid OpenAL counter ' + name);
     driver[name] = value;
   }
   if (!driver.submitted || driver.suspended || driver.resets) throw Error('Interrupted OpenAL output');
-  return {
-    driver,
-    seconds:round(to - from), buffers:lead.length, nonSilent:signal,
-    uncoveredMs:round(gapMs), uncoveredPercent:round(gapMs / (10 * (to - from))),
-    gapsOver1Ms:gaps.filter(n => n > 1).length, worstGapMs:round(Math.max(0, ...gaps)),
-    leadP50Ms:round(lead[Math.ceil(lead.length * .5) - 1]),
-    leadP95Ms:round(lead[Math.ceil(lead.length * .95) - 1])
-  };
+  return {driver, ...coverage};
 }

@@ -5,8 +5,8 @@ import { statSync } from 'node:fs';
 import { serve } from '../scripts/serve.mjs';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { measureCanvas } from './measure-canvas.mjs';
-import { observeAudioSchedule, summarizeAudio } from './audio-schedule.mjs';
-import { summarizePresentation } from './presentation.mjs';
+import { observeAudioSchedule } from './audio-schedule.mjs';
+import { summarizeStability } from './stability.mjs';
 import { guestAssets, guestControls, compareGuest, measureGuest } from './guest.mjs';
 import { beginBrowserProfile, installProfile, observeStandalone } from './profile.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
@@ -206,10 +206,7 @@ async function trial(target, url, browser) {
   const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control))
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
-  if (stability) {
-    metrics.audio = summarizeAudio(metrics.audio);
-    metrics.presentation = summarizePresentation(metrics.presentation);
-  }
+  if (stability) Object.assign(metrics, summarizeStability(metrics.audio, metrics.presentation, seconds));
   if (profile && linked) {
     const {calls, workerCalls} = metrics.profile.run;
     if (workerCalls !== (target === 'emulatorjs-worker' ? calls : 0))
