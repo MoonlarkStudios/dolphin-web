@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {guestThreads} from './guest-trace.mjs';
 import {parseGuestSymbols} from './guest-cpu.mjs';
-import {standaloneVariants} from '../scripts/guest-variants.mjs';
+import {packagedVariants, standaloneVariants} from '../scripts/guest-variants.mjs';
 export {standaloneVariants};
 
 const standalonePath = '/player/cores/dolphin/';
@@ -40,6 +40,7 @@ export function loadGuestAssets(read, {linked, trace = false, sampleCpu = false,
     throw Error(variant.linked ? 'Dispatch variants require the linked guest' : 'Expected standalone guest');
   const folder = variant?.folder ?? '';
   const digests = JSON.parse(read('digests.json'));
+  if (!linked && variant) packagedVariants(digests);
   const assets = new Map();
   function verified(name) {
     if (variant && !digests[folder + name])

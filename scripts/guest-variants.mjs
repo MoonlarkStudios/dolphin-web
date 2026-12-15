@@ -6,6 +6,9 @@ export const standaloneVariants = new Map([
   ['fp', {mode:5, build:'codegen'}]
 ].map(([name, variant]) => [name, {...variant, folder:name + '/', linked:false}]));
 
+const wasm = 'dolphin-core-upstream.wasm';
+export const standaloneFiles = ['dolphin-core-upstream.js', wasm, 'dolphin-core-upstream.js.symbols'];
+
 // Enable a whole build group whenever any of its files occur in the
 // manifest. A partial group must fail even if stale files exist on disk.
 export function packagedVariants(manifest) {
@@ -14,11 +17,11 @@ export function packagedVariants(manifest) {
   const builds = new Set(variants.filter(([, v]) => files.some(file => file.startsWith(v.folder)))
     .map(([, v]) => v.build));
   const enabled = variants.filter(([, v]) => builds.has(v.build));
-  const wasm = 'dolphin-core-upstream.wasm';
   const seen = new Set([manifest[wasm]]);
   for (const [name, {folder, build}] of enabled) {
+    if (standaloneFiles.some(file => !manifest[folder + file]))
+      throw Error('Incomplete guest build. Run npm run build:guest-' + build);
     const hash = manifest[folder + wasm];
-    if (!hash) throw Error('Incomplete guest build. Run npm run build:guest-' + build);
     if (seen.has(hash)) throw Error('Repeated WASM binary for ' + name);
     seen.add(hash);
   }

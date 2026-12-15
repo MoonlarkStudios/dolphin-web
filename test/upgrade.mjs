@@ -1,10 +1,12 @@
 import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { modules, read } from '../scripts/host-sources.mjs';
 import { inspectRetroArch } from '../scripts/emulatorjs.mjs';
-import { dispatchVariants, guestAssets, standaloneVariants } from './guest.mjs';
+import { dispatchVariants, guestAssets } from './guest.mjs';
+import { packagedVariants } from '../scripts/guest-variants.mjs';
 
 const out = 'emulatorjs-build/';
 const gpu = out + 'dolphin-webgpu/';
@@ -60,15 +62,16 @@ test('each instrumented binary has a verified package and stays out of the regul
   // files left by a prior dispatch build must never opt the runner in.
   const manifest = JSON.parse(readFileSync(guest + 'digests.json'));
   const includes = variant => Object.keys(manifest).some(name => name.startsWith(variant.folder));
-  for (const [control, variant] of standaloneVariants) {
-    if (!includes(variant)) continue;
+  const enabled = packagedVariants(manifest);
+  for (const [, variant] of enabled) {
     guestAssets({linked:false, trace:true, sampleCpu:true, variant});
     const path = guest + variant.folder + 'dolphin-core-upstream';
-    assert.ok(!standalone.equals(readFileSync(path + '.wasm')), control);
     const script = readFileSync(path + '.js', 'utf8');
     assert.match(script, /dolphin\.field\./);
     assert.doesNotMatch(script, /dolphin\.(resume|enter)\.|\.transitions\s*=/);
   }
+  if (enabled.length)
+    execFileSync(process.execPath, ['test/guest-oracle.mjs', ...enabled.map(([name]) => name)], {stdio:'inherit'});
   if ([...dispatchVariants.values()].some(includes)) {
     const binaries = [production, baseline];
     for (const [control, variant] of dispatchVariants) {

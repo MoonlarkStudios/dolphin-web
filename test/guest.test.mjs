@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {packagedVariants} from '../scripts/guest-variants.mjs';
+import {packagedVariants, standaloneFiles} from '../scripts/guest-variants.mjs';
 import {compareGuest, dispatchVariants, guestControls, guestMetrics, guestVariant, loadGuestAssets,
   standaloneVariants} from './guest.mjs';
 
@@ -87,19 +87,27 @@ test('standalone binary selection is independent of pacing and restricted to sta
 
 test('standalone build groups reject missing siblings and repeated WASM binaries', () => {
   const wasm = 'dolphin-core-upstream.wasm';
-  const manifest = {[wasm]:'original', ['fast/' + wasm]:'fast'};
+  const manifest = {[wasm]:'original'};
+  const add = name => {
+    for (const file of standaloneFiles) manifest[name + '/' + file] = name;
+  };
+  add('fast');
   const enabled = () => packagedVariants(manifest).map(([name]) => name);
   assert.deepEqual(enabled(), ['fast']);
-  manifest['swap/' + wasm] = 'swap';
+  add('swap');
   assert.throws(enabled, /build:guest-codegen/);
+  add('fp');
   for (const repeated of ['original', 'fast', 'swap']) {
     manifest['fp/' + wasm] = repeated;
     assert.throws(enabled, /Repeated WASM/);
   }
   manifest['fp/' + wasm] = 'fp';
   assert.deepEqual(enabled(), ['fast', 'swap', 'fp']);
-  delete manifest['swap/' + wasm];
-  assert.throws(enabled, /build:guest-codegen/);
+  for (const file of standaloneFiles) {
+    delete manifest['swap/' + file];
+    assert.throws(enabled, /build:guest-codegen/);
+    add('swap');
+  }
 });
 
 test('standalone variants keep the glue, locked wasm and local symbols from one verified build', () => {

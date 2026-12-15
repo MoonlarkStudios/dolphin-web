@@ -3,7 +3,7 @@ import { copyFileSync, readFileSync, writeFileSync, mkdtempSync, renameSync, rmS
 import { resolve } from 'node:path';
 import { inspectRetroArch } from './emulatorjs.mjs';
 import { createHash } from 'node:crypto';
-import { standaloneVariants } from './guest-variants.mjs';
+import { standaloneFiles, standaloneVariants } from './guest-variants.mjs';
 
 const guest = process.argv.includes('--guest-profile');
 const dispatch = process.argv.includes('--dispatch');
@@ -39,11 +39,7 @@ const folders = dispatch ? ['', 'direct/', 'transitions/'] : [''];
 for (const folder of folders) await packageCore(resolve(root, folder));
 if (guest) {
   // The guest runner reads the linker's map locally. Never ship it to the browser.
-  const artifacts = [];
-  for (const folder of standalone) {
-    artifacts.push(folder + 'dolphin-core-upstream.js', folder + 'dolphin-core-upstream.wasm',
-      folder + 'dolphin-core-upstream.js.symbols');
-  }
+  const artifacts = standalone.flatMap(folder => standaloneFiles.map(file => folder + file));
   for (const folder of folders) artifacts.push(folder + archive, folder + 'dolphin_libretro.js.symbols');
   writeFileSync(resolve(root, 'digests.json'), JSON.stringify(Object.fromEntries(artifacts.map(name =>
     [name, createHash('sha256').update(readFileSync(resolve(root, name))).digest('hex')]))));

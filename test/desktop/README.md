@@ -74,8 +74,30 @@ npm run --silent bench:desktop -- unlimited reverse trace fast
 npm run --silent bench:desktop -- unlimited forward cpu fast
 ```
 
+For the independent code generation experiments, `swap` uses the region
+byte-swap encoding for ordinary blocks. `fp` calls three existing Dolphin
+arithmetic handlers directly in the interpreter fallback. Neither includes
+the `fast` exit. Add either or both names after the order and optional probe.
+The runner includes the baseline exactly once and reverses the entire
+sequence for `reverse`. Each binary reports its own mode inside the replay.
+
+```sh
+npm run build:guest-codegen
+npm run check:upgrade
+npm run --silent bench:desktop -- unlimited forward trace swap fp
+npm run --silent bench:desktop -- unlimited reverse trace swap fp
+npm run --silent bench:desktop -- paced forward trace swap fp
+```
+
+The upgrade check runs the [differential tests](../guest-oracle.mjs) on
+the baseline and every packaged standalone experiment. To repeat just
+those tests, run `node test/guest-oracle.mjs swap fp`. These synthetic
+programs need no disc. Each must compile in full and agree with Dolphin's
+interpreter on the resulting state and memory. The swap build must also
+produce a smaller WASM module for the mixed load/store program.
+
 The last guest build determines which optional binaries are available.
-To build the linked dispatch probes too, pass `--guest-profile --fast --dispatch`
+To build all experiments, pass `--guest-profile --fast --codegen --dispatch`
 to both `python3 -B scripts/build-emulatorjs.py` and
 `node scripts/package-emulatorjs.mjs` in that order.
 
