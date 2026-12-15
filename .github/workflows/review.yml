@@ -25,3 +25,12 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm test
       - run: node --test test/native.mjs
+      - name: Compare native and freestanding WASM pacing
+        env:
+          PACING_WASM_CLANG: /usr/lib/llvm-18/bin/clang
+        run: |
+          if [[ ! -x "$PACING_WASM_CLANG" || ! -x /usr/lib/llvm-18/bin/wasm-ld ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang-18 lld-18
+          fi
+          node --test test/pacing-wasm.mjs
