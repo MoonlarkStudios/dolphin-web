@@ -8,7 +8,7 @@ import { measureCanvas } from './measure-canvas.mjs';
 import { observeAudioSchedule } from './audio-schedule.mjs';
 import { summarizeStability } from './stability.mjs';
 import { guestAssets, guestControls, compareGuest, measureGuest } from './guest.mjs';
-import { beginBrowserProfile, installProfile, observeStandalone } from './profile.mjs';
+import { beginBrowserProfile, gpuBudgets, installProfile, observeStandalone, setGpuBudget } from './profile.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
 import { chromiumOptions, requireHardware } from './chromium.mjs';
 
@@ -27,9 +27,11 @@ if (stability && targets.some(t => t !== 'emulatorjs-worker' && t !== 'emulatorj
 if (guest && (!holdA || process.env.BENCH_SECONDS))
   throw Error('Guest replay requires BENCH_HOLD_A=1 and a fixed field count. Unset BENCH_SECONDS.');
 const control = process.env.BENCH_CONTROL;
-const controls = new Map([['inline-jit', 'webgpu'], ['gpu-spin', 'emulatorjs-webgpu']]);
-if (guest) for (const key of guestControls.keys()) controls.set(key, 'emulatorjs-worker');
-if (control !== undefined && (!profile || targets.some(t => t !== controls.get(control))))
+const directTargets = ['emulatorjs-webgpu', 'emulatorjs-worker'];
+const controls = new Map([['inline-jit', ['webgpu']]]);
+for (const key of gpuBudgets.keys()) controls.set(key, directTargets);
+if (guest) for (const key of guestControls.keys()) controls.set(key, ['emulatorjs-worker']);
+if (control !== undefined && (!profile || targets.some(t => !controls.get(control)?.includes(t))))
   throw Error('Invalid BENCH_CONTROL for this profile and target. See BENCHMARK.md.');
 if (profile !== undefined && (!['on', 'no-capture', 'guest', 'stability'].includes(profile) ||
     targets.some(target => !['webgpu', 'emulatorjs-webgpu', 'emulatorjs-worker'].includes(target))))
@@ -186,11 +188,8 @@ async function trial(target, url, browser) {
   const write = await page.evaluate(() => window.discWrite);
   if (linked && write?.bytes !== statSync(disc).size) throw Error('Disc write not observed');
   await page.waitForTimeout(3000);
-  if (control === 'gpu-spin') {
-    // Same 200 µs idle spin budget as the standalone V8 host. The FIFO
-    // reads this atomic setting on every idle loop, including after restore.
-    await page.evaluate(() => window.EJS_emulator.Module._DolphinWeb_SetGpuSpinBudget(200));
-  }
+  // The FIFO reads this atomic setting on every idle loop, including after restore.
+  if (gpuBudgets.has(control)) await page.evaluate(setGpuBudget, gpuBudgets.get(control));
   await page.locator('#state').setInputFiles(state);
   await page.evaluate(async () => {
     const bytes = await document.querySelector('#state').files[0].arrayBuffer();

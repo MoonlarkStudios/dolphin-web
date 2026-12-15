@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
-import {browserDelta, installProfile, observeStandalone} from './profile.mjs';
+import {browserDelta, gpuBudgets, installProfile, observeStandalone, setGpuBudget} from './profile.mjs';
 import {measureCanvas} from './measure-canvas.mjs';
 
 const baseline = {
@@ -14,6 +14,15 @@ const next = {
   processInfo:[{type:'renderer', id:7, cpuTime:8}, {type:'renderer', id:5, cpuTime:20},
     {type:'GPU', id:6, cpuTime:4}]
 };
+
+test('idle controls preserve zero and negative GPU budgets across the browser boundary', () => {
+  const values = [];
+  const window = {EJS_emulator:{Module:{_DolphinWeb_SetGpuSpinBudget:value => values.push(value)}}};
+  for (const name of ['gpu-spin', 'gpu-sleep', 'gpu-default']) {
+    runInNewContext('(' + setGpuBudget + ')(budget)', {window, budget:gpuBudgets.get(name)});
+  }
+  assert.deepEqual(values, [200, 0, -1]);
+});
 
 test('profile pairs processes across snapshots and keeps concurrent CPU times separate', () => {
   assert.deepEqual(browserDelta(baseline, next),

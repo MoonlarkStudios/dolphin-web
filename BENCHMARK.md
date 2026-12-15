@@ -234,7 +234,18 @@ BENCH_PROFILE=no-capture BENCH_CONTROL=gpu-spin npm run bench:gamecube -- emulat
 
 The [profiler](test/profile.mjs) supports both EmulatorJS direct modes and standalone WebGPU. The worker target requires every profiled call to execute on a pthread. The original direct target requires zero worker calls. The no-capture control skips the canvas stream, pixel sampling and video callback checks. It omits image metrics and still requires advancing guest ticks, audio, animation callbacks, compiled block execution and presentation progress.
 
-Compare each optional control to the corresponding player's regular no-capture sample. The inline control uses the fork's `jitoffthread=0` setting and checks the standalone worker's load request. The GPU control sets the linked Dolphin GPU thread's idle spin budget to 200 microseconds before restoring the save. This matches the standalone host's default. It affects the emulated GPU's FIFO thread and leaves the browser thread's field queue unchanged.
+Compare each optional control to the corresponding player's regular sample using the same profile. The inline control uses the fork's `jitoffthread=0` setting and checks the standalone worker's load request.
+
+Both linked direct modes accept three controls for Dolphin's emulated GPU thread. `gpu-spin` caps its idle loop at 200 microseconds, matching the standalone host. `gpu-sleep` lets it sleep as soon as the queue empties. `gpu-default` restores the fork's negative spin budget, so the thread waits for the core to permit sleep. The setting is applied before loading the checkpoint. The browser's WebGPU presenter and field budget are independent.
+
+On Linux, `taskset` can limit only the benchmark and its child processes. Pick two allowed logical CPUs on distinct physical cores using `lscpu -e=CPU,CORE`. For example, if CPUs 2 and 3 qualify, compare the same active section with and without the affinity restriction. Use the same CPU set for each control and reverse the order for a repeat.
+
+```sh
+export BENCH_PROFILE=stability BENCH_SECONDS=24 BENCH_HOLD_A=1
+taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker
+BENCH_CONTROL=gpu-spin taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker
+BENCH_CONTROL=gpu-sleep taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker
+```
 
 - `profile.browser` reports seconds from Chromium performance counters. Divide each delta by its own `seconds` interval, which brackets playback and can include stream startup. `mainTask` is elapsed time in browser main-thread tasks. `mainCpu` measures CPU time on that thread. `rendererCpu` includes the main thread and concurrent renderer threads. `gpuProcessCpu` is CPU time in the GPU process. None of these measures device utilization.
 - `profile.run` measures wall milliseconds inside the linked core's `retro_run`. `full` counts calls arriving with two fields pending. `queue` includes waiting for a slot and servicing host jobs. `continued` counts fields added to a running guest. `sync` covers either pumping jobs or acknowledging a stopped guest. `pads`, `video`, `audio` and `resume` cover the remaining stages. The video callback sends duplicates to RetroArch while another worker presents WebGPU frames. Since Phase 3M, video and audio share a single synchronous browser dispatch. Video timing includes the outbound wait and audio timing includes the return wait. Compare the sum across this boundary. `overBudget` counts calls longer than one nominal field.

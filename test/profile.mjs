@@ -1,3 +1,12 @@
+// Microseconds spent looking for work by Dolphin's emulated GPU thread.
+// The browser's WebGPU presenter has a different thread and clock.
+export const gpuBudgets = new Map([['gpu-spin', 200], ['gpu-sleep', 0], ['gpu-default', -1]]);
+
+export function setGpuBudget(microseconds) {
+  const runtime = window.EJS_emulator.Module;
+  runtime._DolphinWeb_SetGpuSpinBudget(microseconds);
+}
+
 // Run only in the standalone player's iframe, before the host creates its
 // worker. Read the pinned worker's existing replies without sending extra RPCs
 // or exposing fork-specific counters on the public player API.
