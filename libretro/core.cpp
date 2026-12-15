@@ -7,7 +7,6 @@
 #include "frontend.h"
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -18,6 +17,7 @@
 #include "Core/HW/ProcessorInterface.h"
 #include "Core/System.h"
 #include "VideoCommon/VideoEvents.h"
+#include "../engine/field-control.h"
 #include "control.h"
 #include "stick.h"
 #ifdef DOLPHIN_GUEST_PROFILE
@@ -84,18 +84,14 @@ std::array<bool, 4> plugged{true, false, false, false};
 bool initialized, loaded, failed, pal;
 bool abandoned;
 core_frontend host{};
-bool webgpu, direct_video, field_pending;
+bool webgpu, direct_video;
 bool sent_placeholder;
 unsigned sample_remainder, input_sequence;
 std::uint32_t last_frame;
 std::array<std::uint32_t, max_width * max_height> pixels;
 unsigned width, height;
 Common::EventHook field_hook;
-std::atomic<unsigned> field_stops;
-unsigned observed_stops;
-// Direct presentation can tolerate one queued field behind the running
-// field. Only retro_run adds work and only the emulation thread consumes it.
-std::atomic<unsigned> direct_fields;
+dolphin_engine::FieldControl fields;
 
 // Benchmark-only wall times on the host thread. The CPU and replay worker
 // can be running concurrently. No clock reads while profiling is off.
@@ -136,18 +132,16 @@ void shutdown(const char* reason) {
 // Runs on Dolphin's emulation thread. Break requests stepping without blocking
 // the CPU inside the VI handler. This leaves it able to process state/stop jobs.
 void end_field() {
-  if (direct_video && direct_fields.load() != 0 && direct_fields.fetch_sub(1) == 2) {
+  [[maybe_unused]] const bool continued = fields.end_field([] {
+    Core::System::GetInstance().GetCPU().Break();
 #ifdef DOLPHIN_GUEST_PROFILE
-    if (guest_controls::selected & guest_controls::wake_slot)
-      emscripten_atomic_notify(&direct_fields, 1);
+    guest_trace::stopped();
 #endif
-    return;
-  }
-  Core::System::GetInstance().GetCPU().Break();
+  });
 #ifdef DOLPHIN_GUEST_PROFILE
-  guest_trace::stopped();
+  if (continued && (guest_controls::selected & guest_controls::wake_slot))
+    emscripten_atomic_notify(&fields.slot_signal(), 1);
 #endif
-  field_stops.fetch_add(1, std::memory_order_release);
 }
 
 // The frontend runs on Dolphin's host thread. Service its jobs and
@@ -162,7 +156,7 @@ bool wait_for(Predicate ready, int seconds) {
       emscripten_sleep(1);
 #ifdef DOLPHIN_GUEST_PROFILE
     else if constexpr (slot)
-      guest_controls::wait_for_slot(direct_fields);
+      guest_controls::wait_for_slot(fields.slot_signal());
 #endif
     else
       emscripten_thread_sleep(1);
@@ -173,15 +167,16 @@ bool wait_for(Predicate ready, int seconds) {
 // Break() is asynchronous. Wait for the final VI and for the CPU to
 // acknowledge it before reading guest state or submitting control operations.
 bool finish_field() {
-  if (!field_pending) return true;
-  field_pending = false;
-  if (!wait_for<false>([] { return field_stops.load(std::memory_order_acquire) != observed_stops; }, 10)) {
-    shutdown("No VI field from the emulation thread");
+  using Drain = dolphin_engine::FieldControl::Drain;
+  const auto result = fields.finish(
+      [](auto ready) { return wait_for<false>(ready, 10); },
+      [] { Core::System::GetInstance().GetCPU().SetStepping(true); });
+  if (result == Drain::busy) return false;
+  if (result == Drain::timed_out) {
+    if (!failed) shutdown("No VI field from the emulation thread");
     return false;
   }
-  Core::System::GetInstance().GetCPU().SetStepping(true);
-  observed_stops = field_stops.load(std::memory_order_acquire);
-  PumpHostJobs();
+  if (result == Drain::stopped) PumpHostJobs();
   return true;
 }
 
@@ -387,9 +382,8 @@ ENTRY bool retro_load_game(const retro_game_info* game) {
   }
   if (!MountDisc(game->path) || std::strcmp(GetPlatform(), "GameCube") != 0) return false;
   pal = std::strcmp(GetRegion(), "PAL") == 0;
-  sample_remainder = observed_stops = input_sequence = 0;
-  field_stops.store(0);
-  direct_fields.store(0);
+  sample_remainder = input_sequence = 0;
+  fields.reset(direct_video);
   width = 640;
   height = 480;
   pixels.fill(0);
@@ -408,14 +402,13 @@ ENTRY bool retro_load_game(const retro_game_info* game) {
   // BootDisc submits work to the emulation thread. A malformed image can
   // pass the header check but stop the CPU before the first field.
   const auto boot_finished = [&] {
-    return field_stops.load() != 0 || !Core::IsRunningOrStarting(system);
+    return fields.stop_requested() || !Core::IsRunningOrStarting(system);
   };
-  if (!wait_for<true>(boot_finished, 30) || !Core::IsRunningOrStarting(system)) {
+  if (!wait_for<true>(boot_finished, 30) || !Core::IsRunningOrStarting(system) ||
+      !fields.complete_boot([&] { system.GetCPU().SetStepping(true); })) {
     retro_unload_game();
     return false;
   }
-  system.GetCPU().SetStepping(true);
-  observed_stops = field_stops.load(std::memory_order_acquire);
   return true;
 }
 
@@ -444,16 +437,15 @@ ENTRY void retro_run() {
     // A slow field can be followed by a short duplicate. Let the second
     // run without blocking the browser at the first boundary. SetPadState
     // publishes locked snapshots and the mixer supports concurrent pulls.
-    if (profile.active && direct_fields.load() == 2) ++profile.full;
-    if (!wait_for<false, true>([] { return direct_fields.load() < 2; }, 10)) {
+    if (profile.active && fields.full()) ++profile.full;
+    if (!wait_for<false, true>([] { return !fields.full(); }, 10)) {
       shutdown("Direct video queue stalled");
       return;
     }
     timer.mark(profile.queue);
     if (!frontend(update_pads)) return;
     timer.mark(profile.pads);
-    unsigned running = 1;
-    if (direct_fields.compare_exchange_strong(running, 2)) {
+    if (fields.try_continue()) {
       if (profile.active) ++profile.continued;
       PumpHostJobs();
       timer.mark(profile.sync);
@@ -463,30 +455,30 @@ ENTRY void retro_run() {
     }
     // The CPU already committed to Break(). Acknowledge before restarting.
     if (!finish_field()) return;
-    direct_fields.store(1);
     timer.mark(profile.sync);
   } else {
     if (!finish_field()) return;
     update_pads();
   }
   const auto start_field = [] {
-    field_pending = true;
+    if (!fields.start()) {
+      shutdown("CPU was not stopped before field start");
+      return false;
+    }
 #ifdef DOLPHIN_GUEST_PROFILE
     guest_trace::resuming();
 #endif
     Core::System::GetInstance().GetCPU().SetStepping(false);
+    return true;
   };
   // Software needs this field's CPU framebuffer synchronously. Both WebGPU
   // paths overlap the next VI with the browser's animation loop.
-  if (!webgpu) {
-    start_field();
-    if (!finish_field()) return;
-  }
+  if (!webgpu && (!start_field() || !finish_field())) return;
   // The direct presenter is independent of the CPU framebuffer. Test
   // overlapping a restart with the same output callback as a continued VI.
 #ifdef DOLPHIN_GUEST_PROFILE
   if (direct_video && (guest_controls::selected & guest_controls::early_resume)) {
-    start_field();
+    if (!start_field()) return;
     timer.mark(profile.resume);
     if (!output(timer)) return;
     timer.mark(profile.audio);
@@ -532,7 +524,7 @@ extern "C" int DolphinWeb_SyncField() {
 // The EmulatorJS smoke test samples the active-low switch between retro_run
 // calls while the CPU is idle. A reset is a button tap, not a new boot.
 extern "C" int DolphinWeb_ResetPressed() {
-  if (!DolphinWeb_SyncField() || !observed_stops) return -1;
+  if (!DolphinWeb_SyncField() || !fields.booted()) return -1;
   const auto cause = Core::System::GetInstance().GetProcessorInterface().GetCause();
   return (cause & ProcessorInterface::INT_CAUSE_RST_BUTTON) == 0;
 }
@@ -554,9 +546,9 @@ ENTRY void retro_deinit() {
   plugged = {true, false, false, false};
 }
 
-ENTRY size_t retro_serialize_size() { return loaded && !failed && observed_stops ? state_capacity : 0; }
+ENTRY size_t retro_serialize_size() { return loaded && !failed && fields.booted() ? state_capacity : 0; }
 ENTRY bool retro_serialize(void* data, size_t size) {
-  if (!loaded || failed || !data || size < state_capacity || !observed_stops) return false;
+  if (!loaded || failed || !data || size < state_capacity || !fields.booted()) return false;
   TemporaryFile temp;
   if (!control(Save)) return false;
   auto* file = std::fopen(scratch, "rb");
