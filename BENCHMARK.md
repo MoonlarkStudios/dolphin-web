@@ -2,6 +2,61 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 3T compiled block dispatch
+
+**Keep direct block dispatch experimental.** In the traced two-core replays it reduced measured guest CPU time by 5.8% in scene A and 5.0% in B. Mean guest speed rose by 0.90 and 3.24 percentage points respectively. A also had 20% more slow fields. Both traced two-core comparisons of A showed this tradeoff, including the repeat in reverse order. With all 24 logical CPUs available, direct dispatch reduced guest CPU time by 5.2% in A and 5.6% in B in a single pair per scene.
+
+The [pinned interpreter](https://github.com/Remenby31/wasm-dolphin/blob/aff2fd53b0a5d28c6615c83607978d6e80bcd54f/patches/dolphin-wasm/snapshot/0050-cached-interpreter-direct-wasm-block-dispatch.patch) already has a dedicated path for `RunWasmBlock`. The [experimental target](#comparing-block-dispatch) enables it and allows the compiler to inline the runner in `ExecuteOneBlock`. Both variants use the same block generation policy, exit links, arithmetic mode and RetroArch scheduler. The production player keeps the original dispatcher.
+
+**What happened to the CPU savings in A?** Across 2,880 fields per configuration, guest CPU time fell by 2.49 s while time off CPU increased by 2.05 s. Elapsed time fell by only 0.44 s. The number of fields starting after a stop rose from 456 to 632. Of the 28 additional slow fields, 26 followed stops. The fraction of restarted fields that were slow fell from 28.5% to 24.7%. A useful next experiment is to measure when the host requests each new field relative to guest completion, alongside audio continuity and displayed frame intervals.
+
+<details>
+<summary>Dispatch counts, timing comparisons and pacing across 18 replays</summary>
+
+The same two checkpoints ran in fresh hardware-accelerated Chromium 145 processes on the Phase 3I host with worker execution, direct WebGPU and audio running. Each run replayed 300 warmup and 1,440 measured fields. Within each scene the controller poll count, replay hash, arithmetic mode and six clock spans matched the Phase 3S reference within tolerance. All runs had zero GPU readbacks. V8 CPU sampling stayed off throughout.
+
+**Transition counts.** Two separate runs on two physical cores counted transitions in the default dispatcher. Linked % is the fraction of successful in-loop transitions served by static links. Pairs % divides adjacent compiled callbacks across block boundaries by all compiled callback entries. The two percentages have different denominators. Both can count the same transition.
+
+| Scene | Chain starts | Linked | Lookup hits | Lookup misses | Compiled pairs | Compiled entries | Linked % | Pairs % |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 904,378 | 334,806,291 | 97,420,833 | 11,248 | 191,574,114 | 277,364,128 | 77.5 | 69.1 |
+| B | 901,632 | 534,625,061 | 114,401,629 | 19,269 | 171,865,194 | 326,550,295 | 82.4 | 52.6 |
+
+**Timed comparison.** Neither timed binary includes the transition probe. Each of the 12 runs below used [field tracing](#tracing-slow-guest-fields) to measure the guest thread’s CPU clock. On two CPUs, A ran default then direct and B ran direct then default. The repeat reversed both orders. With all 24 logical CPUs available, A ran direct then default and B ran default then direct. Paired values follow run order within each mode. The maximum difference between trace and native elapsed time at a field boundary was 3.22 ms. Native timings determine which fields count as slow.
+
+| Scene | CPUs | Callback | Guest speed % | Slow fields | Field p99 ms | Compiled entries (millions) | Guest CPU s | CPU ns per entry |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 2 | Default | 97.63 / 97.86 | 71 / 69 | 45.76 / 42.88 | 284.1 / 284.0 | 21.33 / 21.44 | 75.1 / 75.5 |
+| A | 2 | Direct | 98.97 / 98.30 | 80 / 88 | 43.55 / 49.35 | 281.4 / 271.5 | 20.24 / 20.03 | 71.9 / 73.8 |
+| A | 24 | Default | 93.39 | 3 | 24.29 | 336.8 | 25.57 | 75.9 |
+| A | 24 | Direct | 98.03 | 5 | 24.84 | 339.4 | 24.24 | 71.4 |
+| B | 2 | Default | 94.35 / 96.16 | 7 / 7 | 29.00 / 28.20 | 321.9 / 317.4 | 22.90 / 22.40 | 71.1 / 70.6 |
+| B | 2 | Direct | 98.05 / 98.93 | 5 / 8 | 27.83 / 27.46 | 325.7 / 321.6 | 21.63 / 21.39 | 66.4 / 66.5 |
+| B | 24 | Default | 99.41 | 3 | 23.38 | 334.3 | 23.53 | 70.4 |
+| B | 24 | Direct | 99.97 | 2 | 23.85 | 334.3 | 22.21 | 66.4 |
+
+Slow means over twice the nominal guest field duration (about 33.37 ms). CPU ns per entry divides total guest thread CPU time by the number of compiled callback entries. The numerator includes work outside those callbacks. Even when polls and ticks match, execution paths and the number of compiled entries vary. On two CPUs, A executed 2.7% fewer compiled entries and B executed 1.3% more. Guest CPU per entry fell by 3.2% in A and 6.2% in B.
+
+**Pacing on two CPUs.** Totals combine both runs of each configuration. The interval before a request starts at a stop and ends when RetroArch requests a resume. This includes normal pacing and can overlap guest CPU work. It cannot be added to off-CPU time or treated as recoverable delay.
+
+| Scene | Callback | Wall s | Guest CPU s | Off CPU s | Restarts | Slow after stop | Slow continuous | Before request s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | Default | 49.16 | 42.77 | 6.39 | 456 | 130 | 10 | 3.34 |
+| A | Direct | 48.71 | 40.27 | 8.44 | 632 | 156 | 12 | 4.73 |
+| B | Default | 50.45 | 45.30 | 5.15 | 172 | 8 | 6 | 0.36 |
+| B | Direct | 48.79 | 43.01 | 5.77 | 510 | 10 | 3 | 0.96 |
+
+**Untraced checks.** Four more two-core runs disabled the field marks. A ran default first and B ran direct first. Each row represents a single run. In A the increase in slow fields persisted with tracing disabled, from 77 to 99. In B, guest speed went from 94.58% to 99.30% while slow fields fell from 10 to 5. These measure guest timing only. They do not verify displayed frames, input latency or audio quality.
+
+| Scene | Callback | Guest speed % | Slow fields | Field p99 ms | Compiled entries (millions) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A | Default | 98.36 | 77 | 46.61 | 274.3 |
+| A | Direct | 98.87 | 99 | 47.21 | 278.6 |
+| B | Default | 94.58 | 10 | 30.22 | 324.7 |
+| B | Direct | 99.30 | 5 | 29.18 | 321.6 |
+
+</details>
+
 ## Phase 3S CPU time inside Dolphin
 
 **Investigate block dispatch first.** On two CPUs the dispatcher, block runner and cache lookup together accounted for an estimated 33.7% of guest CPU time in scene A and 35.4% in B. The largest single component of that group was `ExecuteOneBlock` itself. Next, count transitions between compiled blocks and test whether fewer trips through the dispatcher improve trace-only replays. These functions also perform required work such as updating guest state and checking timing.
@@ -619,7 +674,7 @@ The test build records the wall clock and two CPU-thread counters at every field
 
 Each period and the whole replay report the 95th percentile, 99th percentile and longest wall interval between fields. A slow field exceeds twice the mean emulated field duration, about 33.37 ms for NTSC. `slowWallMs` sums the entire duration of these fields. `slowSleepMs` and `slowGpuWaitMs` count only throttle sleep and FlushGpu waits within those fields. The remaining time can include guest execution, scheduling delays and other waits. Zero FlushGpu wait leaves other GPU stalls possible.
 
-The controls share the same instrumented worker binary. `legacy` restores a zero interpreter mask and scalar multiply-add. `zero-mask` retains the machine's probed multiply-add path. `scalar` retains the standalone interpreter policy. Every run reads back the requested control, the actual mask and the fused setting. On machines without verified fused rounding the scalar control already matches the default.
+The runtime controls share the same instrumented worker binary. `legacy` restores a zero interpreter mask and scalar multiply-add. `zero-mask` retains the machine's probed multiply-add path. `scalar` retains the standalone interpreter policy. Every run reads back the requested control, the actual mask and the fused setting. On machines without verified fused rounding the scalar control already matches the default.
 
 For a single-variable comparison set `BENCH_CONTROL` on the `emulatorjs-worker` guest trial. Leave it unset for the baseline. These experiments require a fresh `npm run build:guest-profile` and are absent from the ordinary player.
 
@@ -663,6 +718,32 @@ JS
 ```
 
 </details>
+
+### Comparing block dispatch
+
+After the normal player builds, run the following with the same local disc and checkpoint as the [guest replay](#profiling-by-emulated-field). Choose two CPUs on different physical cores. Repeat the timed pair in reverse order and without `taskset` for comparison.
+
+```sh
+npm run build:guest-dispatch
+npm run check:upgrade
+unset BENCH_CPU BENCH_TRACE BENCH_CONTROL BENCH_SEGMENTS BENCH_SECONDS
+export BENCH_PROFILE=guest BENCH_HOLD_A=1
+BENCH_CONTROL=count-transitions taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker
+BENCH_TRACE=1 taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker
+BENCH_TRACE=1 BENCH_CONTROL=direct-block taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker
+```
+
+The [optional build](emulatorjs/target.cmake) includes the normal guest profiles and two extra linked cores. The benchmark verifies the selected archive, its own symbol map when sampling, and the compiled `guest.dispatch` mode. A later `build:guest-profile` replaces the manifest and makes the extra cores unavailable. Neither control changes the production build.
+
+| Mode | Control | What runs |
+| ---: | --- | --- |
+| 0 | unset | The pinned dispatcher calls `RunWasmBlock` through the generic callback path. |
+| 1 | `direct-block` | The fork’s `DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH` switch adds a specific callback arm and requests inlining. The generated function still runs through its table handle. The block linking, state checks and guest clock rules stay in place. |
+| 2 | `count-transitions` | The normal dispatcher records transition counts on the guest CPU. Use this separate run for counts only. |
+
+The [transition probe](test/guest-dispatch.h) reports `guest.transitions` and `guest.periods[].transitions` after warmup. `entries` counts successful starts of dispatch chains. When Dolphin attempts another block in the same call, `linked` counts static target hits, `fallback` counts successful cache lookups and `misses` counts unsuccessful lookups that end the chain. These totals include interpreted blocks. They exclude transitions that return to the outer execution loop.
+
+`pairs` counts a subset of successful transitions where a compiled callback finished the previous block and the next block immediately starts with a compiled callback. The probe records no addresses or block identities. `guest.blocks` counts all compiled callback invocations, including partial blocks. A pair can use either a static link or a fallback lookup.
 
 ### Tracing slow guest fields
 
