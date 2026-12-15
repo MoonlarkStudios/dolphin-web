@@ -5,14 +5,18 @@ function check(value, message) {
 }
 const yieldToBrowser = () => new Promise(resolve => setTimeout(resolve, 0));
 
-async function run({file, frames}) {
+async function run({file, frames, pacing}) {
   const extension = file?.name.split('.').pop().toLowerCase() ?? 'iso';
   check(['iso','gcm','rvz'].includes(extension), 'Invalid file type');
-  const core = await createCore({ print() {}, printErr: msg => { if (msg.startsWith("Dolphin Libretro:")) console.warn(msg); } });
+  const core = await createCore({
+    dolphinSyncOnSkipIdle:pacing === 'sync-idle',
+    print() {},
+    printErr: msg => { if (msg.startsWith("Dolphin Libretro:")) console.warn(msg); }
+  });
   const { FS, WORKERFS, HEAPU8: heap, addFunction } = core;
   const view = new DataView(heap.buffer);
   const read = p => view.getUint32(p, true);
-  const stats = {frames:0, polls:0, video:0, inputs:0, samples:0, nonSilent:0};
+  const stats = {pacing, frames:0, polls:0, video:0, inputs:0, samples:0, nonSilent:0};
   const images = new Set();
   let shutdown = false;
   let acceptVideo = false;
@@ -97,6 +101,7 @@ async function run({file, frames}) {
   extraPad = true;
   core._retro_set_controller_port_device(3, 5);
   const start = performance.now();
+  let next = start;
   for (let i = 0; i < frames; ++i) {
     core._retro_run();
     if (i === 0) {
@@ -107,7 +112,13 @@ async function run({file, frames}) {
     if (i === 1) check(core._GetPadConnectedMask() === 1, 'Fourth port did not disconnect');
     check(!shutdown, 'Unexpected core shutdown');
     stats.frames++;
-    if (i % 10 === 0) await yieldToBrowser();
+    if (pacing === 'demo') {
+      // Match worker.js. The default uncapped stress run can leave the
+      // software renderer well behind the emulated video interrupts.
+      const now = performance.now();
+      next = Math.max(now, next + 1000 / stats.fps);
+      await new Promise(resolve => setTimeout(resolve, next - now));
+    } else if (i % 10 === 0) await yieldToBrowser();
   }
   stats.seconds = (performance.now() - start) / 1000;
   stats.unique = images.size;

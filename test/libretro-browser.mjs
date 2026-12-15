@@ -5,6 +5,9 @@ import { serveLibretro } from '../scripts/serve-libretro.mjs';
 const disc = process.env.GAMECUBE_DISC;
 const frames = Number(process.env.FRAMES ?? 360);
 if (!Number.isInteger(frames) || frames < 2) throw Error('Expected at least two frames');
+const pacing = process.env.LIBRETRO_PACING ?? 'unlimited';
+if (!['demo', 'unlimited', 'sync-idle'].includes(pacing))
+  throw Error('Expected LIBRETRO_PACING=demo, unlimited or sync-idle');
 const server = await serveLibretro(0, true);
 let browser;
 try {
@@ -35,7 +38,7 @@ try {
     });
     await page.locator('#probe-file').setInputFiles(disc);
   }
-  const stats = await page.evaluate(async frames => {
+  const stats = await page.evaluate(async ({frames, pacing}) => {
     if (!crossOriginIsolated) throw Error('Missing isolation');
     const worker = new Worker('/probe.js', { type: 'module' });
     try {
@@ -47,12 +50,14 @@ try {
           if (data.error) reject(Error(data.error));
           else resolve(data);
         };
-        worker.postMessage({file:document.querySelector('#probe-file')?.files[0], frames});
+        worker.postMessage({file:document.querySelector('#probe-file')?.files[0], frames, pacing});
       });
     } finally { worker.terminate(); }
-  }, frames);
+  }, {frames, pacing});
   console.log(stats);
   if (disc) {
+    assert.equal(stats.pacing, pacing);
+    if (pacing === 'demo') assert.ok(stats.seconds >= (frames - 1) / stats.fps, 'Unpaced demo replay');
     assert.equal(stats.frames, frames + 10);
     assert.equal(stats.polls, stats.frames);
     assert.equal(stats.video, stats.frames);

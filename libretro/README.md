@@ -31,7 +31,16 @@ GAMECUBE_DISC=/absolute/path/to/disc.rvz FRAMES=960 npm run test:libretro
 
 The first test inspects all 25 entry points and boots the module in isolated Chromium. It checks v1 metadata, initialization, malformed content rejection and deinitialization. The second adds a real disc to a separate [test frontend](../test/libretro-probe.js). It requires changing XRGB8888 pixels and nonzero stereo samples. Choose a game that reaches an animated, audible scene within the requested field count (default 360).
 
-The probe verifies one video callback and input poll per run, controller connection changes, aggregate audio cadence, pause by withholding calls, save and load, invalid state headers, reset followed by another field, clean unload, and a second boot using per-sample audio. It reads the fork's guest clock and connected pad mask only for assertions. It also drives the interactive demo. The unpaced test loop runs as fast as possible. Its field count includes repeated images and does not measure gameplay FPS.
+The probe verifies one video callback and input poll per run, controller connection changes, aggregate audio cadence, pause by withholding calls, save and load, invalid state headers, reset followed by another field, clean unload, and a second boot using per-sample audio. It reads the fork's guest clock and connected pad mask only for assertions. It also drives the interactive demo.
+
+The default `unlimited` loop requests fields as quickly as possible. If a run has audio and very few distinct pictures, compare both controls with the same disc and field count.
+
+```sh
+LIBRETRO_PACING=demo FRAMES=960 npm run test:libretro
+LIBRETRO_PACING=sync-idle FRAMES=960 npm run test:libretro
+```
+
+Export `GAMECUBE_DISC` first. The `demo` probe mirrors the interactive frontend's field cadence. The `sync-idle` probe keeps requests uncapped and asks Dolphin to synchronize GPU work on idle skips. It can be substantially slower. All three modes require changing nonblank images and nonzero audio. Their field counts include repeated pictures and cannot measure gameplay FPS.
 
 ## Engine boundary
 
