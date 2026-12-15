@@ -396,7 +396,9 @@ BENCH_TRACE=1 taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker webgpu
 
 The [trace reader](test/guest-trace.mjs) needs Chromium User Timing events with per-thread CPU timestamps. Only the [test binaries](test/guest-trace.h) emit the markers. The linked adapter records when it requests a stop after a field and when RetroArch is about to resume the guest. Both players mark the same 1,441 guest boundaries, including the start of the first measured field. The reader matches marks by index, verifies the thread identities and rejects missing or duplicate marks, data loss and invalid clocks. It discards the events after computing aggregate timings.
 
-Use `guest.thread.all` for the whole recording and `guest.thread.slow` for fields over the existing guest threshold. `slowResumed` contains slow intervals starting at a stop. `slowContinuous` contains the rest. Standalone has no RetroArch stops. A continuous interval can still include other waits.
+Use `guest.thread.all` for the whole recording and `guest.thread.slow` for fields over the existing guest threshold. Each of the six `guest.thread.periods` reports the same two summaries for the corresponding 240 fields in `guest.periods`. The driver splits the trace after playback.
+
+The whole recording also includes `slowResumed` for slow intervals starting at a stop and `slowContinuous` for the rest. Standalone has no RetroArch stops. A continuous interval can still include other waits.
 
 | Metric | Interpretation |
 | --- | --- |

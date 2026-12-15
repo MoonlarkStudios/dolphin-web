@@ -74,6 +74,8 @@ test('the trace follows the same guest window and rejects an old build without m
   assert.equal(guest.thread.all.fields, guest.fields);
   assert.equal(guest.thread.slow.fields, guest.slowFields);
   assert.equal(guest.thread.all.cpuMs, 14400);
+  assert.equal(guest.thread.periods.length, guest.periods.length);
+  for (const {all} of guest.thread.periods) assert.equal(all.cpuMs, 2400);
   assert.ok(guest.thread.maxSkewMs < .001);
   assert.throws(() => guestMetrics(data, 0, {marks:[], linked:true}), /Missing guest trace/);
 });

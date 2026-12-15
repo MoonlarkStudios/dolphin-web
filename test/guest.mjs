@@ -115,7 +115,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   return {seconds, speedPercent:guestSeconds * 100 / seconds,
     guest:{fields, warmup, polls, hash, mask, fused, guestSeconds, ...totals,
       slowThresholdMs, ...fieldStats(intervals, slowThresholdMs), periods,
-      ...(trace && {thread:guestThreads(trace.marks, intervals, slowThresholdMs, trace.linked)})}};
+      ...(trace && {thread:guestThreads(trace.marks, intervals, slowThresholdMs, trace.linked, periodFields)})}};
 }
 
 export function compareGuest(first, next) {

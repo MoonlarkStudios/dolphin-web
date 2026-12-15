@@ -24,7 +24,9 @@ export async function beginGuestTrace(browser) {
 
 // A resume mark comes from RetroArch, on a different thread. Its wall
 // timestamp divides the field. Its CPU clock has no relation to Dolphin's.
-export function guestThreads(marks, intervals, threshold, linked) {
+export function guestThreads(marks, intervals, threshold, linked, periodFields = intervals.length) {
+  if (!Number.isSafeInteger(periodFields) || periodFields <= 0 || intervals.length % periodFields)
+    throw Error('Incomplete guest trace period');
   const boundaries = new Map(), resumes = new Map();
   for (const mark of marks) {
     const parts = /^dolphin\.(field|break|resume)\.(\d+)$/.exec(mark.name);
@@ -64,8 +66,15 @@ export function guestThreads(marks, intervals, threshold, linked) {
     });
   }
   if (first.tts === boundaries.get(intervals.length).tts) throw Error('Guest CPU clock did not advance');
+  // Split only after validating the full trace. The field at a period
+  // boundary belongs to the interval starting there, including its resume.
+  const periods = [];
+  for (let i = 0; i < rows.length; i += periodFields) {
+    const group = rows.slice(i, i + periodFields);
+    periods.push({all:summary(group), slow:summary(group.filter(r => r.slow))});
+  }
   const slow = rows.filter(r => r.slow);
-  return {maxSkewMs, all:summary(rows), slow:summary(slow),
+  return {maxSkewMs, periods, all:summary(rows), slow:summary(slow),
     slowResumed:summary(slow.filter(r => r.resumed)),
     slowContinuous:summary(slow.filter(r => !r.resumed))};
 }

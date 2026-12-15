@@ -27,6 +27,19 @@ test('guest thread timing separates continuous execution from intervals spanning
   assert.equal(timing.slowContinuous.offCpuMs, 20);
 });
 
+test('a stop on a period boundary belongs to the next period and adds no extra CPU time', () => {
+  const data = marks();
+  data[0].name = 'dolphin.field.0';
+  data[1].name = 'dolphin.break.1';
+  data[4].name = 'dolphin.resume.1';
+  data[4].ts = 61000;
+  const t = guestThreads(data, intervals, 33, true, 1);
+  assert.deepEqual(t.periods.map(p => p.slow.beforeResumeMs), [0, 20, 0]);
+  assert.deepEqual(t.periods.map(p => p.all.cpuMs), [10, 30, 10]);
+  assert.deepEqual(t.periods.map(p => p.slow.fields), [1, 1, 0]);
+  assert.throws(() => guestThreads(data, intervals, 33, true, 2), /period/);
+});
+
 test('a resume span overlapping guest work cannot subtract another field’s off-CPU time', () => {
   const data = marks();
   data.at(-1).ts = 40000;
