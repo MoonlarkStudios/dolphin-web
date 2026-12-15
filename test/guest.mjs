@@ -3,6 +3,13 @@ import {readFileSync} from 'node:fs';
 import {guestThreads} from './guest-trace.mjs';
 import {parseGuestSymbols} from './guest-cpu.mjs';
 
+// These controls select distinct binaries. Never send them to the guest
+// as runtime flags. Verify the compiled mode again after each replay.
+export const dispatchVariants = new Map([
+  ['direct-block', {folder:'direct/', mode:1}],
+  ['count-transitions', {folder:'transitions/', mode:2}]
+]);
+
 // Only installed on a fresh, loopback-only Playwright context. Neither demo
 // server serves the instrumented binaries or accepts request paths as files.
 export function guestAssets(options) {
@@ -10,12 +17,16 @@ export function guestAssets(options) {
   return loadGuestAssets(name => readFileSync(dir + name), options);
 }
 
-export function loadGuestAssets(read, {linked, trace = false, sampleCpu = false}) {
+export function loadGuestAssets(read, {linked, trace = false, sampleCpu = false, variant}) {
+  if (variant && !linked) throw Error('Dispatch variants require the linked guest');
+  const folder = variant?.folder ?? '';
   const digests = JSON.parse(read('digests.json'));
   const assets = new Map();
   function verified(name) {
-    const body = read(name);
-    if (createHash('sha256').update(body).digest('hex') !== digests[name])
+    if (variant && !digests[folder + name])
+      throw Error('Missing dispatch variant. Run npm run build:guest-dispatch.');
+    const body = read(folder + name);
+    if (createHash('sha256').update(body).digest('hex') !== digests[folder + name])
       throw Error('Guest profile build mismatch for ' + name);
     return body;
   }
@@ -88,17 +99,32 @@ function fieldStats(intervals, threshold) {
   };
 }
 
+function countDelta(first, last, keys, kind) {
+  const counts = {};
+  for (const key of keys) {
+    const a = first?.[key], b = last?.[key];
+    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a < 0 || b < a)
+      throw Error('Invalid guest ' + kind + ' counter ' + key + '. Rebuild the guest profile.');
+    counts[key] = b - a;
+  }
+  return counts;
+}
+
+function transitionDelta(first, last, blocks) {
+  const counts = countDelta(first.transitions, last.transitions,
+    ['entries', 'linked', 'fallback', 'misses', 'pairs'], 'transition');
+  const {entries, linked, fallback, misses, pairs} = counts;
+  if (!entries || misses > entries || pairs > linked + fallback || pairs > blocks)
+    throw Error('Inconsistent guest transition counters');
+  return counts;
+}
+
 // Each sample counts ordinary modules emitted so far, before the browser's
 // cache lookup. A block can be emitted multiple times. A hot block can run
 // without emitting any new code in the period.
 function emissionDelta(first, last, maxGprs) {
-  const counts = {};
-  for (const key of ['modules', 'ops', 'bytes', 'body', 'gprs']) {
-    const a = first.emitted?.[key], b = last.emitted?.[key];
-    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a < 0 || b < a)
-      throw Error('Invalid guest emission counter ' + key + '. Rebuild the guest profile.');
-    counts[key] = b - a;
-  }
+  const counts = countDelta(first.emitted, last.emitted,
+    ['modules', 'ops', 'bytes', 'body', 'gprs'], 'emission');
   const {modules, ops, bytes, body, gprs} = counts;
   if (modules ? ops < modules || body < modules || bytes <= body || gprs > modules * maxGprs
               : ops || bytes || body || gprs)
@@ -107,14 +133,19 @@ function emissionDelta(first, last, maxGprs) {
 }
 
 export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused,
-  control:active}, control = 0, {marks, linked = false, cpu} = {}) {
+  control:active, dispatch}, control = 0, {marks, linked = false, cpu, variant} = {}) {
   const expectedMask = control & 1 ? 0 : (0x8270000 | (control & 4 ? 1 << 28 : 0));
   if (mask !== expectedMask || ![0, 1].includes(fused) || ((control & 2) && fused))
     throw Error('Guest JIT configuration mismatch');
   if (active !== control) throw Error('Guest control mismatch. Rebuild the guest profile.');
+  if (dispatch !== (variant?.mode ?? 0) || (variant && (!linked || control)))
+    throw Error('Guest dispatch mismatch. Rebuild the guest profile.');
   if (fields !== 6 * periodFields || warmup !== 300 || samples?.length !== 7 || headroom !== 1 ||
       !Number.isSafeInteger(polls) || polls < 1 || !Number.isInteger(hash) || (hash >>> 0) !== hash)
     throw Error('Incomplete guest profile');
+  const counting = dispatch === 2;
+  if (!counting && samples.some(s => s.transitions !== undefined))
+    throw Error('Unexpected guest transition counters');
   const periods = samples.slice(1).map((s, i) => {
     const prior = samples[i];
     const delta = name => {
@@ -146,10 +177,12 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
     const start = i * periodFields;
     Object.assign(row, fieldStats(intervals.slice(start, start + periodFields), slowThresholdMs));
     if (linked) row.emitted = emissionDelta(samples[i], samples[i + 1], maxGprs);
+    if (counting) row.transitions = transitionDelta(samples[i], samples[i + 1], row.blocks);
   }
   if (linked) totals.emitted = emissionDelta(samples[0], samples.at(-1), maxGprs);
+  if (counting) totals.transitions = transitionDelta(samples[0], samples.at(-1), totals.blocks);
   return {seconds, speedPercent:guestSeconds * 100 / seconds,
-    guest:{fields, warmup, polls, hash, mask, fused, guestSeconds, ...totals,
+    guest:{fields, warmup, polls, hash, mask, fused, dispatch, guestSeconds, ...totals,
       slowThresholdMs, ...fieldStats(intervals, slowThresholdMs), periods,
       ...(thread && {thread})}};
 }
@@ -165,7 +198,7 @@ export function compareGuest(first, next) {
   if (first.fused !== next.fused) throw Error('Different fused arithmetic capability');
 }
 
-export async function measureGuest(page, result, control, {linked, finishTrace, finishCpu}) {
+export async function measureGuest(page, result, control, {linked, finishTrace, finishCpu, variant}) {
   await page.evaluate(() => {
     if (!window.scene.audioRunning()) throw Error('Audio is suspended');
     window.probe = window.scene.startProfile();
@@ -177,7 +210,7 @@ export async function measureGuest(page, result, control, {linked, finishTrace, 
   });
   const marks = finishTrace && await finishTrace();
   const cpu = finishCpu && await finishCpu();
-  const metrics = guestMetrics(JSON.parse(raw), control, {marks, linked, cpu});
+  const metrics = guestMetrics(JSON.parse(raw), control, {marks, linked, cpu, variant});
   // The browser probe surrounds the native window. Its counters include
   // warmup and IPC latency, so never use them to calculate guest rates.
   return {...metrics, profile:{captureVideo:false, includesWarmup:true, ...profile}};

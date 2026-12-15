@@ -7,7 +7,7 @@ import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { measureCanvas } from './measure-canvas.mjs';
 import { observeAudioSchedule } from './audio-schedule.mjs';
 import { measureSegments, segmentCount, summarizeStability } from './stability.mjs';
-import { guestAssets, guestControls, compareGuest, measureGuest } from './guest.mjs';
+import { guestAssets, guestControls, dispatchVariants, compareGuest, measureGuest } from './guest.mjs';
 import { beginGuestCpu } from './guest-worker.mjs';
 import { beginGuestTrace } from './guest-trace.mjs';
 import { beginReplayBudget, installReplayBudget } from './replay-budget.mjs';
@@ -38,11 +38,13 @@ if (stability && targets.some(t => t !== 'emulatorjs-worker' && t !== 'emulatorj
 if (guest && (!holdA || process.env.BENCH_SECONDS))
   throw Error('Guest replay requires BENCH_HOLD_A=1 and a fixed field count. Unset BENCH_SECONDS.');
 const control = process.env.BENCH_CONTROL;
+const variant = dispatchVariants.get(control);
 const directTargets = ['emulatorjs-webgpu', 'emulatorjs-worker'];
 const controls = new Map([['inline-jit', ['webgpu']]]);
 for (const key of gpuBudgets.keys()) controls.set(key, directTargets);
 if (guest) {
-  for (const key of [...guestControls.keys(), 'replay-4']) controls.set(key, ['emulatorjs-worker']);
+  for (const key of [...guestControls.keys(), ...dispatchVariants.keys(), 'replay-4'])
+    controls.set(key, ['emulatorjs-worker']);
 }
 if (control !== undefined && (!profile || targets.some(t => !controls.get(control)?.includes(t))))
   throw Error('Invalid BENCH_CONTROL for this profile and target. See BENCHMARK.md.');
@@ -139,7 +141,7 @@ async function trial(target, url, browser) {
   const linked = renderers.has(target);
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   const errors = [];
-  const {assets, symbols} = guest ? guestAssets({linked, trace:traceGuest, sampleCpu}) : {};
+  const {assets, symbols} = guest ? guestAssets({linked, trace:traceGuest, sampleCpu, variant}) : {};
   if (control === 'replay-4') installReplayBudget(assets);
   const result = Promise.withResolvers();
   let optionalCacheAbsent = false;
@@ -244,7 +246,8 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const replay = control === 'replay-4' && await beginReplayBudget(page);
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
-  const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control), {linked, finishTrace, finishCpu})
+  const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control),
+    {linked, finishTrace, finishCpu, variant})
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
   if (stability) Object.assign(metrics, summarizeStability(metrics.audio, metrics.presentation, seconds));

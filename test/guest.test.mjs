@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {compareGuest, guestControls, guestMetrics, loadGuestAssets} from './guest.mjs';
+import {compareGuest, dispatchVariants, guestControls, guestMetrics, loadGuestAssets} from './guest.mjs';
 
 test('profile assets keep worker isolation and reject a stale binary or archive', () => {
   const names = ['dolphin-core-upstream.js', 'dolphin-core-upstream.wasm', 'dolphin-thread-wasm.data'];
@@ -40,6 +40,30 @@ test('the linker map is verified locally and never served to the benchmark page'
   assert.deepEqual(loadGuestAssets(read, {linked:true, trace:true}).assets, assets);
 });
 
+test('dispatch variants keep the verified archive and symbols together on the normal player route', () => {
+  const archive = 'dolphin-thread-wasm.data', map = 'dolphin_libretro.js.symbols';
+  const data = {};
+  for (const folder of ['', 'direct/', 'transitions/']) {
+    data[folder + archive] = folder + 'archive';
+    data[folder + map] = '1:CachedInterpreter::Run()\n2:CachedInterpreter::ExecuteOneBlock(bool)\n3:' + folder + 'test';
+  }
+  const hashes = Object.fromEntries(Object.entries(data).map(([name, body]) =>
+    [name, createHash('sha256').update(body).digest('hex')]));
+  const read = name => name === 'digests.json' ? JSON.stringify(hashes) : Buffer.from(data[name]);
+  for (const variant of dispatchVariants.values()) {
+    const options = {linked:true, variant, sampleCpu:true};
+    const {assets, symbols} = loadGuestAssets(read, options);
+    assert.equal(assets.size, 1);
+    assert.equal(assets.get('/data/cores/' + archive).body.toString(), variant.folder + 'archive');
+    assert.equal(symbols.get(3), variant.folder + 'test');
+    assert.throws(() => loadGuestAssets(read, {linked:false, variant}), /linked/);
+    data[variant.folder + map] = data[map];
+    assert.throws(() => loadGuestAssets(read, options), /build mismatch/);
+    delete hashes[variant.folder + archive];
+    assert.throws(() => loadGuestAssets(read, options), /build:guest-dispatch/);
+  }
+});
+
 function replay() {
   const samples = Array.from({length:7}, (_, i) => ({
     wall:100 + 5000 * i, ticks:400 + 486000000 * 4 * i, sleep:i * 1000,
@@ -49,7 +73,7 @@ function replay() {
   const timeline = Array.from({length:1441}, (_, i) =>
     [100 + i * 5000 / 240, i * 1000 / 240, 1234 + i * 1000000 / 240]).flat();
   return {samples, warmup:300, fields:1440, polls:1740, hash:123, timeline,
-    headroom:1, mask:0x8270000, fused:1, control:0};
+    headroom:1, mask:0x8270000, fused:1, control:0, dispatch:0};
 }
 
 test('guest profiles verify the active compiler settings and guest input stream', () => {
@@ -76,6 +100,33 @@ test('worker trials reject stale controls and independently check the active reg
   assert.throws(() => guestMetrics({...replay(), control}, control), /JIT configuration/);
   guestMetrics({...replay(), mask:0x18270000, control}, control);
   assert.throws(() => guestMetrics({...replay(), control:undefined}), /Rebuild/);
+});
+
+test('dispatch reports verify the compiled mode and separate warmup from redispatches', () => {
+  const data = replay();
+  const direct = {linked:true, variant:dispatchVariants.get('direct-block')};
+  const counted = {linked:true, variant:dispatchVariants.get('count-transitions')};
+  for (const [i, sample] of data.samples.entries()) {
+    sample.emitted = {modules:0, ops:0, bytes:0, body:0, gprs:0};
+    sample.transitions = {entries:100 + i, linked:2**32 + 2*i, fallback:3*i, misses:i, pairs:4*i};
+  }
+  data.dispatch = 2;
+  const {guest} = guestMetrics(data, 0, counted);
+  assert.deepEqual(guest.transitions, {entries:6, linked:12, fallback:18, misses:6, pairs:24});
+  assert.ok(guest.periods.every(p => p.transitions.pairs === 4));
+  assert.throws(() => guestMetrics(data, 0, direct), /dispatch mismatch/);
+  assert.throws(() => guestMetrics({...data, dispatch:1}, 0, direct), /Unexpected guest transition/);
+  for (const change of [{linked:0}, {entries:undefined}, {misses:2}, {pairs:6}, {fallback:.5}]) {
+    const broken = structuredClone(data);
+    Object.assign(broken.samples[1].transitions, change);
+    assert.throws(() => guestMetrics(broken, 0, counted), /transition/);
+  }
+  for (const s of data.samples) delete s.transitions;
+  assert.throws(() => guestMetrics(data, 0, counted), /transition/);
+  data.dispatch = 1;
+  assert.equal(guestMetrics(data, 0, direct).guest.transitions, undefined);
+  assert.throws(() => guestMetrics(data, 0, {linked:true}), /dispatch mismatch/);
+  assert.throws(() => guestMetrics({...data, dispatch:undefined}), /dispatch mismatch/);
 });
 
 test('linked emission counts exclude warmup and handle periods with no new modules', () => {
