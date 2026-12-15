@@ -2,6 +2,48 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4D floating-point checks on fallback
+
+### What changed
+
+The [Phase 4C eager guard](#guarded-single-precision-arithmetic) tests the floating-point status register and pending faults even when Dolphin's machine-state test already permits exact arithmetic. The [fallback build](emulatorjs/patches/CachedInterpreter.cpp.patch) uses a WASM `if` that returns one integer. A successful machine-state check returns true immediately. Only the `else` arm evaluates the extra conditions. Both arms feed the original arithmetic branch, preserving the existing handling of exceptional operands and results.
+
+This applies to non-recording `fmadds`, `fmuls` and `fsubs` in ordinary blocks. Both guards remain opt-in standalone experiments. The standalone baseline, eager control and production players matched their pre-build checksums.
+
+### Checking execution and results
+
+The [oracle](test/guest-oracle.mjs) inspects the generated instructions around all three operations. This matters because eager and deferred checks should make the same calls to the interpreter. Disassembly of the three-operation probe confirmed that the additional loads are in each `else` arm. Its WASM module grew from 1,830 bytes to 1,845 bytes, five per operation. This measures emitted WASM, before the browser compiles it to machine code.
+
+Both guards and baseline matched the interpreter on 216 fully compiled cases each, first with fusion disabled and then enabled. The tests also counted actual FP imports and checked pending data-storage and program faults. Each guard passed 8,192 randomized programs per fusion mode with 316 exception outcomes per mode. The broader [seeded sweep](test/desktop/README.md) compared 4,828 cases per build and mode without differences. It excluded 1,788 cases per sweep that did not compile.
+
+### Uncapped comparisons against both controls
+
+The [desktop runner](test/desktop/README.md) used the [Phase 4A setup](#phase-4a-desktop-comparison) and the same two checkpoints. A ran forward, B reverse, B forward and A reverse. Forward runs native JIT64, standalone baseline, eager guard and fallback guard. Each cell gives forward / reverse. The browser recorded thread CPU time with sampling off. Idle synchronization was on.
+
+Each run had 300 warmup fields followed by 1,440 measured fields over 24.024 emulated seconds. All 16 trials passed the input, clock, fused arithmetic and fresh-picture checks and produced 1,440 fresh pictures. CPU measures emulation-thread milliseconds per guest second. Slow fields took more than two field intervals.
+
+| Scene | Player | Real time % | CPU ms / guest s | Field p99 ms | Slow fields |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A | Native JIT64 | 1302.07 / 1284.17 | 73.8 / 74.8 | 2.18 / 2.40 | 0 / 0 |
+| A | Standalone | 84.41 / 85.93 | 1160.5 / 1140.2 | 25.35 / 24.37 | 1 / 0 |
+| A | Eager | 84.79 / 84.89 | 1155.3 / 1154.8 | 24.68 / 24.72 | 0 / 0 |
+| A | Fallback | 84.67 / 85.40 | 1157.4 / 1148.0 | 24.91 / 24.12 | 0 / 0 |
+| B | Native JIT64 | 1266.35 / 1280.55 | 75.4 / 74.4 | 3.61 / 3.61 | 0 / 0 |
+| B | Standalone | 102.79 / 103.71 | 964.5 / 956.4 | 23.57 / 23.56 | 4 / 3 |
+| B | Eager | 107.64 / 107.03 | 921.0 / 926.7 | 23.57 / 23.05 | 2 / 1 |
+| B | Fallback | 105.44 / 106.90 | 940.3 / 926.4 | 24.02 / 23.33 | 4 / 3 |
+
+The table below compares the fallback build with each control over both runs. Throughput is total guest time divided by total wall time. CPU uses total thread time divided by total guest time. Positive throughput and negative CPU changes are improvements.
+
+| Scene | Control | Throughput change | CPU change |
+| --- | --- | ---: | ---: |
+| A | Standalone | −0.15% | +0.21% |
+| A | Eager | +0.23% | −0.20% |
+| B | Standalone | +2.83% | −2.82% |
+| B | Eager | −1.08% | +1.03% |
+
+In A, fallback throughput relative to baseline changed from +0.31% forward to −0.61% in reverse. Its advantage over the eager guard also changed sign. Two runs do not establish that deferring the checks recovered the earlier loss. In B, fallback beat baseline in both orders but finished behind the eager guard by 2.04% forward and 0.11% in reverse. Native throughput was 15.2× the fallback build in A and 12.0× in B.
+
 ## Phase 4C generated WASM and floating-point fallbacks
 
 The [guarded arithmetic experiment](#guarded-single-precision-arithmetic) was the most promising. It raised uncapped throughput by 3.49% in B but reduced it by 0.98% in A. All three candidates remain optional standalone builds. The production players and dependency pins are unchanged.
