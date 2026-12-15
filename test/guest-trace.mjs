@@ -1,3 +1,5 @@
+import {guestCpuSampler, summarizeCpu} from './guest-cpu.mjs';
+
 // User Timing instant events carry Chromium's monotonic wall and thread
 // clocks in microseconds. Keep only these test marks in the fresh browser.
 export async function beginGuestTrace(browser) {
@@ -24,7 +26,7 @@ export async function beginGuestTrace(browser) {
 
 // A resume mark comes from RetroArch, on a different thread. Its wall
 // timestamp divides the field. Its CPU clock has no relation to Dolphin's.
-export function guestThreads(marks, intervals, threshold, linked, periodFields = intervals.length) {
+export function guestThreads(marks, intervals, threshold, linked, periodFields = intervals.length, cpu) {
   if (!Number.isSafeInteger(periodFields) || periodFields <= 0 || intervals.length % periodFields)
     throw Error('Incomplete guest trace period');
   const boundaries = new Map(), resumes = new Map(), entries = new Map();
@@ -42,6 +44,7 @@ export function guestThreads(marks, intervals, threshold, linked, periodFields =
   }
   if (boundaries.size !== intervals.length + 1) throw Error('Missing guest trace boundary');
   const first = boundaries.get(0);
+  const sample = cpu && guestCpuSampler(cpu.profile, cpu.symbols, first, boundaries.get(intervals.length));
   const rows = [];
   let hostTid, nativeMs = 0, maxSkewMs = 0;
   for (const [index, interval] of intervals.entries()) {
@@ -64,6 +67,7 @@ export function guestThreads(marks, intervals, threshold, linked, periodFields =
     nativeMs += interval.wall;
     maxSkewMs = Math.max(maxSkewMs, Math.abs((b.ts - first.ts) / 1000 - nativeMs));
     rows.push({
+      ...(sample && {cpuProfile:sample(a, entry ?? a, b)}),
       wall:(b.ts - a.ts) / 1000, cpu:(b.tts - a.tts) / 1000,
       before:resume ? (resume.ts - a.ts) / 1000 : 0, resumed:!!resume,
       latency:entry ? (entry.ts - resume.ts) / 1000 : 0,
@@ -100,6 +104,7 @@ function summary(rows) {
   // Some CPU work can overlap the span before SetStepping(false). Even
   // assigning all guest CPU to the remaining span leaves this much off CPU.
   return {fields:rows.length, resumed:delays.length, restart, wallMs, cpuMs,
+    ...(rows[0]?.cpuProfile && {cpuProfile:summarizeCpu(rows)}),
     offCpuMs:wallMs - cpuMs, beforeResumeMs:sum(r => r.before),
     outsideResumeMinMs:sum(r => Math.max(0, r.wall - r.cpu - r.before))};
 }

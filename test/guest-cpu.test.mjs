@@ -11,27 +11,27 @@ const map = `1:CachedInterpreter::Run()
 7:CachedInterpreter::Jit(unsigned int)
 8:CoreTiming::CoreTimingManager::Advance()
 9:Other()
+10:DolphinWeb_CachedInterpreterFpOp
 `;
 const symbols = parseGuestSymbols(map);
 const first = {pid:2, tid:3, ts:1000, tts:100};
 const last = {pid:2, tid:3, ts:3000, tts:1100};
-const node = (id, parent, index = id, scriptId = 40) => ({
-  id, parent, callFrame:{functionName:'wasm-function[' + index + ']', scriptId, codeType:'wasm'}
+const node = (id, children = [], index = id, scriptId = '40') => ({
+  id, children, callFrame:{functionName:'wasm-function[' + index + ']', scriptId}
 });
 
 function profile() {
-  const nodes = [node(1), node(2,1), node(3,2), node(4,2), node(5,2), node(6,3), node(7,2),
-    node(8,1), node(9,1), node(10,3,2,41), node(11,2,2,42), node(12,7,9), node(13,8,6),
-    node(14,4,9), {id:15, callFrame:{codeType:'other', functionName:'(program)'}}];
-  const header = {pid:2, tid:3, id:'a', name:'Profile', ts:0, args:{data:{startTime:0}}};
-  const chunk = (ts, ids, deltas, nodes) => ({pid:2, tid:77, id:'a', name:'ProfileChunk', ts,
-    args:{data:{cpuProfile:{nodes, samples:ids}, timeDeltas:deltas}}});
-  // Chunks can arrive in reverse order, on a separate thread. The profile
-  // ID can also be reused in another process.
-  return [header, chunk(3100, [3,10,11,12,13,14,5,6,9,15,2], [600,-100,200,100,100,100,100,100,100,100,100]),
-    chunk(1500, [3,2,2], [500,500,500], nodes),
-    {...header, pid:4}, {...chunk(2000, [999], [2000]), pid:4},
-    {...chunk(2500, [999], [2500]), id:'b'}];
+  // Child nodes can precede their parents. Generated modules can reuse
+  // core function indices, including when the runner is inlined.
+  const nodes = [node(1,[2,8,9]), node(2,[3,4,5,7,11,17]), node(3,[6,10]), node(4,[14]),
+    node(5), node(6), node(7,[12]), node(8,[13]), node(9), node(10,[],2,'41'), node(11,[],2,'42'),
+    node(12,[],9), node(13,[],6), node(14,[],9),
+    {id:15, callFrame:{functionName:'(program)', scriptId:'0'}},
+    {id:16, children:[1,15,19], callFrame:{functionName:'(root)', scriptId:'0'}},
+    node(17,[18],10), node(18,[],9), {id:19, callFrame:{functionName:'mark', scriptId:'0'}}];
+  return {startTime:0, endTime:3100, nodes,
+    samples:[3,2,19,3,2,10,11,12,13,14,5,6,9,15,2],
+    timeDeltas:[500,500,350,750,-600,500,200,100,100,100,100,100,100,100,100]};
 }
 
 test('CPU estimation splits measured time per field and counts each sample only once', () => {
@@ -44,7 +44,7 @@ test('CPU estimation splits measured time per field and counts each sample only 
   assert.equal(b.count, 10);
   // A module may reuse core function indices. Its runner may be inlined.
   assert.deepEqual(b.estimatedMs, {generated:.1, runner:.05, dispatch:0, lookup:.05, interpreter:.05,
-    memory:.05, jit:.05, timing:.05, other:.05, unknown:.05});
+    memory:.05, floatingPoint:0, jit:.05, timing:.05, other:.05, unknown:.05});
   const total = summarizeCpu([a,b].map(cpuProfile => ({cpuProfile})));
   assert.equal(total.samples, 11);
   assert.equal(total.unsampledFields, 0);
@@ -62,21 +62,29 @@ test('a field with no active sample keeps its measured CPU as unknown', () => {
   assert.equal(summary.beforeEntryCpuMs, .05);
 });
 
-test('rejects stale symbols, ambiguous thread profiles and incomplete samples', () => {
+test('floating point helpers include work in nested functions', () => {
+  const data = {...profile(), samples:[17,18], timeDeltas:[1000,200]};
+  const take = guestCpuSampler(data, symbols, first, last);
+  assert.equal(take(first, first, last).estimatedMs.floatingPoint, 1);
+});
+
+test('rejects stale symbols, ambiguous guest modules and incomplete samples', () => {
   for (const text of ['', '1:Only()', map + '1:Repeated()', map + 'bad'])
     assert.throws(() => parseGuestSymbols(text), /symbol/);
   for (const corrupt of [
-    e => e.shift(), e => e.push(e[0]), e => {e[0].args.data.startTime = 1001;},
-    e => {e[1].id = 'wrong profile';}, e => e[1].args.data.timeDeltas.pop(),
-    e => {e[1].args.data.timeDeltas[0] = NaN;}, e => {e[1].args.data.cpuProfile.samples[3] = 400;},
-    e => {e[2].args.data.cpuProfile.nodes[1].parent = 555;},
-    e => {e[2].args.data.cpuProfile.nodes[1].callFrame.scriptId = 18;},
-    e => e[2].args.data.cpuProfile.nodes.push(node(2,1)),
-    e => e.slice(1,3).forEach(c => c.args.data.cpuProfile.samples.fill(15)),
-    e => e[2].args.data.cpuProfile.nodes.push(node(16,undefined,1,44), node(17,16,2,44))
+    p => {p.startTime = 1001;}, p => {p.endTime = 2999;}, p => p.timeDeltas.pop(),
+    p => {p.timeDeltas[0] = NaN;}, p => {p.samples[3] = 400;},
+    p => p.nodes[1].children.push(555), p => p.nodes[1].children.push(8),
+    p => p.nodes[0].children.pop(), p => p.nodes.push(node(20,[20])),
+    p => {p.nodes[1].callFrame.scriptId = '18';},
+    p => p.nodes.push(node(2)), p => p.samples.fill(15),
+    p => {
+      p.nodes[15].children.push(20);
+      p.nodes.push(node(20,[21],1,'44'), node(21,[],2,'44'));
+    }
   ]) {
-    const events = profile();
-    corrupt(events);
-    assert.throws(() => guestCpuSampler(events, symbols, first, last), /CPU|guest/);
+    const data = profile();
+    corrupt(data);
+    assert.throws(() => guestCpuSampler(data, symbols, first, last), /CPU|guest/);
   }
 });

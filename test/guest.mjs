@@ -1,21 +1,26 @@
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {guestThreads} from './guest-trace.mjs';
+import {parseGuestSymbols} from './guest-cpu.mjs';
 
 // Only installed on a fresh, loopback-only Playwright context. Neither demo
 // server serves the instrumented binaries or accepts request paths as files.
-export function guestAssets(linked, trace) {
+export function guestAssets(linked, trace, cpu) {
   const dir = 'emulatorjs-build/guest/';
-  return loadGuestAssets(linked, name => readFileSync(dir + name), trace);
+  return loadGuestAssets(linked, name => readFileSync(dir + name), trace, cpu);
 }
 
-export function loadGuestAssets(linked, read, trace = false) {
+export function loadGuestAssets(linked, read, trace = false, cpu) {
   const digests = JSON.parse(read('digests.json'));
   const assets = new Map();
-  function stage(prefix, name, contentType) {
-    let body = read(name);
+  function verified(name) {
+    const body = read(name);
     if (createHash('sha256').update(body).digest('hex') !== digests[name])
       throw Error('Guest profile build mismatch for ' + name);
+    return body;
+  }
+  function stage(prefix, name, contentType) {
+    let body = verified(name);
     // Standalone boots inside a worker, outside page.addInitScript. Enable
     // marks on its verified test module only, without changing the file.
     if (trace && !linked && name.endsWith('.js'))
@@ -35,7 +40,8 @@ export function loadGuestAssets(linked, read, trace = false) {
     stage(prefix, 'dolphin-core-upstream.wasm', 'application/wasm');
     assets.set(prefix + 'core.lock.json', {json:{schemaVersion:1, sha256:digests['dolphin-core-upstream.wasm']}});
   }
-  return assets;
+  const symbols = cpu && parseGuestSymbols(verified('dolphin_libretro.js.symbols').toString());
+  return {assets, symbols};
 }
 
 // The boot flags are read back from the profiling binary. Avoid changing
@@ -101,7 +107,7 @@ function emissionDelta(first, last, maxGprs) {
 }
 
 export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused,
-  control:active}, control = 0, {marks, linked = false} = {}) {
+  control:active}, control = 0, {marks, linked = false, cpu} = {}) {
   const expectedMask = control & 1 ? 0 : (0x8270000 | (control & 4 ? 1 << 28 : 0));
   if (mask !== expectedMask || ![0, 1].includes(fused) || ((control & 2) && fused))
     throw Error('Guest JIT configuration mismatch');
@@ -134,7 +140,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   const guestSeconds = totals.ticks / 486000000;
   const intervals = fieldIntervals(timeline, samples, fields);
   const slowThresholdMs = 2 * guestSeconds * 1000 / fields;
-  const thread = marks && guestThreads(marks, intervals, slowThresholdMs, linked, periodFields);
+  const thread = marks && guestThreads(marks, intervals, slowThresholdMs, linked, periodFields, cpu);
   const maxGprs = control & 4 ? 4 : 32;
   for (const [i, row] of periods.entries()) {
     const start = i * periodFields;
@@ -159,7 +165,7 @@ export function compareGuest(first, next) {
   if (first.fused !== next.fused) throw Error('Different fused arithmetic capability');
 }
 
-export async function measureGuest(page, result, control, {linked, finishTrace}) {
+export async function measureGuest(page, result, control, {linked, finishTrace, finishCpu}) {
   await page.evaluate(() => {
     if (!window.scene.audioRunning()) throw Error('Audio is suspended');
     window.probe = window.scene.startProfile();
@@ -170,7 +176,8 @@ export async function measureGuest(page, result, control, {linked, finishTrace})
     return window.probe.stop();
   });
   const marks = finishTrace && await finishTrace();
-  const metrics = guestMetrics(JSON.parse(raw), control, {marks, linked});
+  const cpu = finishCpu && await finishCpu();
+  const metrics = guestMetrics(JSON.parse(raw), control, {marks, linked, cpu});
   // The browser probe surrounds the native window. Its counters include
   // warmup and IPC latency, so never use them to calculate guest rates.
   return {...metrics, profile:{captureVideo:false, includesWarmup:true, ...profile}};

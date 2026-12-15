@@ -23,7 +23,8 @@ try {
 }
 writeFileSync(resolve(out,'report.json'),JSON.stringify({...core,buildStart:Date.now()}));
 if (guest) {
-  const artifacts = [archive, 'dolphin-core-upstream.js', 'dolphin-core-upstream.wasm'];
+  // The guest runner reads the linker's map locally. Never ship it to the browser.
+  const artifacts = [archive, 'dolphin_libretro.js.symbols', 'dolphin-core-upstream.js', 'dolphin-core-upstream.wasm'];
   writeFileSync(resolve(out, 'digests.json'), JSON.stringify(Object.fromEntries(artifacts.map(name =>
     [name, createHash('sha256').update(readFileSync(resolve(out, name))).digest('hex')]))));
 }

@@ -8,6 +8,7 @@ import { measureCanvas } from './measure-canvas.mjs';
 import { observeAudioSchedule } from './audio-schedule.mjs';
 import { measureSegments, segmentCount, summarizeStability } from './stability.mjs';
 import { guestAssets, guestControls, compareGuest, measureGuest } from './guest.mjs';
+import { beginGuestCpu } from './guest-worker.mjs';
 import { beginGuestTrace } from './guest-trace.mjs';
 import { beginReplayBudget, installReplayBudget } from './replay-budget.mjs';
 import { beginBrowserProfile, gpuBudgets, installProfile, observeStandalone, setGpuBudget } from './profile.mjs';
@@ -24,6 +25,10 @@ const targets = process.argv.length > 2 ? process.argv.slice(2) : ['emulatorjs',
 const profile = process.env.BENCH_PROFILE;
 const guest = profile === 'guest';
 const traceGuest = process.env.BENCH_TRACE === '1';
+const sampleCpu = process.env.BENCH_CPU === '1';
+if (process.env.BENCH_CPU !== undefined &&
+    (!sampleCpu || !guest || !traceGuest || targets.some(t => t !== 'emulatorjs-worker')))
+  throw Error('Use BENCH_CPU=1 with BENCH_PROFILE=guest BENCH_TRACE=1 and emulatorjs-worker only');
 if (process.env.BENCH_TRACE !== undefined && (!guest || !traceGuest))
   throw Error('Use BENCH_TRACE=1 with BENCH_PROFILE=guest only');
 const stability = profile === 'stability';
@@ -134,7 +139,7 @@ async function trial(target, url, browser) {
   const linked = renderers.has(target);
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   const errors = [];
-  const assets = guest && guestAssets(linked, traceGuest);
+  const {assets, symbols} = guest ? guestAssets(linked, traceGuest, sampleCpu) : {};
   if (control === 'replay-4') installReplayBudget(assets);
   const result = Promise.withResolvers();
   let optionalCacheAbsent = false;
@@ -204,7 +209,7 @@ async function trial(target, url, browser) {
   if (gpuBudgets.has(control)) await page.evaluate(setGpuBudget, gpuBudgets.get(control));
   await page.locator('#state').setInputFiles(state);
   const metrics = await measureSegments(segments, async () => {
-    const sample = await measureSegment(target, page, browser, cdp, result);
+    const sample = await measureSegment(target, page, browser, cdp, result, symbols);
     if (errors.length) throw Error(errors[0]);
     return sample;
   });
@@ -222,9 +227,10 @@ async function trial(target, url, browser) {
   };
 }
 
-async function measureSegment(target, page, browser, cdp, result) {
+async function measureSegment(target, page, browser, cdp, result, symbols) {
   const linked = renderers.has(target);
   const gpuMode = linked && renderers.get(target) !== 'software';
+  const finishCpu = symbols && await beginGuestCpu(browser, cdp, symbols);
   const finishTrace = traceGuest && await beginGuestTrace(browser);
   await page.evaluate(async () => {
     const bytes = await document.querySelector('#state').files[0].arrayBuffer();
@@ -238,7 +244,7 @@ async function measureSegment(target, page, browser, cdp, result) {
   const replay = control === 'replay-4' && await beginReplayBudget(page);
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
-  const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control), {linked, finishTrace})
+  const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control), {linked, finishTrace, finishCpu})
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
   if (stability) Object.assign(metrics, summarizeStability(metrics.audio, metrics.presentation, seconds));

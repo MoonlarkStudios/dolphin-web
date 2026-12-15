@@ -30,6 +30,22 @@ test('guest thread timing separates continuous execution from intervals spanning
   assert.equal(timing.slowContinuous.offCpuMs, 20);
 });
 
+test('CPU samples follow the guest entry mark and reconcile across periods and slow fields', () => {
+  const symbols = new Map([[1,'CachedInterpreter::Run()'], [2,'CachedInterpreter::ExecuteOneBlock(bool)']]);
+  const nodes = [1,2].map(id => ({id, children:id === 1 ? [2] : [],
+    callFrame:{scriptId:'1', functionName:'wasm-function[' + id + ']'}}));
+  const profile = {startTime:0, endTime:101000, nodes,
+    samples:[1,2,1], timeDeltas:[26000,2000,13000]};
+  const t = guestThreads(marks(), intervals, 33, true, 1, {symbols, profile});
+  assert.equal(t.all.cpuProfile.samples, 2);
+  assert.equal(t.slowResumed.cpuProfile.beforeEntryCpuMs, 1);
+  assert.equal(t.slowResumed.cpuProfile.estimatedMs.dispatch, 9);
+  assert.equal(t.slowContinuous.cpuProfile.estimatedMs.other, 30);
+  assert.equal(t.all.cpuProfile.unsampledFields, 1);
+  assert.equal(t.all.cpuProfile.estimatedMs.unknown, 10);
+  assert.deepEqual(t.periods.map(p => p.slow.cpuProfile?.samples), [1, 1, undefined]);
+});
+
 test('restart latency uses only restarted fields and accepts unordered events', () => {
   const data = marks();
   data[1].name = 'dolphin.break.1';
