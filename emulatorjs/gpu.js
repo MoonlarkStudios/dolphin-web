@@ -18,6 +18,7 @@ export function startDolphinGPU(runtime, onFailure, {display = null, WorkerClass
   const worker = new WorkerClass(new URL('./replay.js', import.meta.url), {type:'module'});
   const stats = runtime.dolphinGPU = {direct, frames:0, readbacks:0, draws:0, presents:0, epoch:0, active:false};
   let address, serial = 0, closed = false;
+  let barrier, barrierId = 0;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => fail('WebGPU initialization timed out'), 15000);
     function relay({data}) {
@@ -28,6 +29,7 @@ export function startDolphinGPU(runtime, onFailure, {display = null, WorkerClass
       closed = true;
       clearTimeout(timer);
       stats.active = false;
+      barrier?.reject(Error('Dolphin replay stopped'));
       for (const thread of pool) thread.removeEventListener('message', relay);
       worker.terminate();
     }
@@ -40,6 +42,20 @@ export function startDolphinGPU(runtime, onFailure, {display = null, WorkerClass
       else reject(error);
     }
     runtime.stopDolphinGPU = stop;
+    // Only the timing probe waits for this acknowledgment. The last
+    // synchronous guest drain can delay delivery of earlier submissions.
+    if (direct) runtime.flushDolphinPresent = async () => {
+      if (!stats.active || barrier) throw Error('Presentation barrier unavailable');
+      barrier = Promise.withResolvers();
+      const timeout = setTimeout(() => barrier.reject(Error('Presentation barrier timed out')), 2000);
+      try {
+        worker.postMessage({type:'presentation-barrier', id:++barrierId});
+        await barrier.promise;
+      } finally {
+        clearTimeout(timeout);
+        barrier = undefined;
+      }
+    };
     runtime.resetDolphinGPU = () => {
       if (stats.active) worker.postMessage({type:'restore', epoch:++stats.epoch});
     };
@@ -51,6 +67,9 @@ export function startDolphinGPU(runtime, onFailure, {display = null, WorkerClass
         case 'failed':
         case 'wgpu-device-lost':
           return fail(data.detail || data.reason);
+        case 'presentation-barrier':
+          if (data.id === barrierId) barrier?.resolve();
+          break;
         case 'ready':
           if (data.direct !== direct) return fail('Presentation mode mismatch');
           address = runtime._DolphinWeb_EnableWebGPU(data.features, Number(direct)) >>> 0;
@@ -77,6 +96,10 @@ export function startDolphinGPU(runtime, onFailure, {display = null, WorkerClass
             stats.missPipe = data.missPipe;
             stats.missBg = data.missBg;
             stats.skipDraw = data.skipDraw;
+            if (direct) {
+              for (const key of ['dropped', 'byTimer', 'byLate', 'byNoBeginFrame']) stats[key] = data[key];
+              runtime.onDolphinPresent?.(data.kind, data.at);
+            }
           }
           if (!direct) worker.postMessage({type:'recycle', slot:data.slot, pixels:data.pixels}, [data.pixels]);
           break;

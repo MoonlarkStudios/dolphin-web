@@ -68,6 +68,26 @@ test('standalone probe checks the requested compiler mode and counts through a J
   });
 });
 
+test('live guest and stability profiles never sample the unsynchronized block counter', () => {
+  for (const mode of ['guest', 'stability']) {
+    const core = {
+      _GetPpcWasmBlockRunCount() { throw Error('live CPU counter'); },
+      _DolphinWeb_Profile:begin => begin || '{"calls":1}', UTF8ToString:value => value
+    };
+    const scene = {stick() {}};
+    let pulse;
+    runInNewContext('(' + installProfile + ')(mode)', {
+      mode, window:{scene, EJS_emulator:{Module:core}}, document:{querySelector:() => null},
+      performance:{now:() => 0}, requestAnimationFrame(fn) { pulse = fn; }, cancelAnimationFrame() {}
+    });
+    const probe = scene.startProfile();
+    pulse();
+    pulse();
+    probe.stick(0);
+    assert.equal('blocks' in probe.stop(), false);
+  }
+});
+
 test('no-capture control retains timed inputs and guest progress checks, omitting image metrics', async () => {
   let now = 0;
   const moves = [];

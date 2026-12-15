@@ -48,6 +48,10 @@ self.onmessage = async ({data}) => {
         handleWebGpuCmdRing({data});
         if (!webGpuCmdRing) throw Error('Dolphin WebGPU command ring did not attach');
         break;
+      case 'presentation-barrier':
+        // Use the same FIFO as the presentation messages.
+        self.postMessage({type:'presentation-barrier', id:data.id});
+        break;
       case 'recycle':
         slots[data.slot].pixels = data.pixels;
         break;

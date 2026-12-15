@@ -33,10 +33,14 @@ export function observeStandalone(inline) {
 
 // Installed via Playwright. Neither this probe nor the native timers run
 // during normal gameplay. Sample the JIT counter only at drained boundaries.
-export function installProfile() {
+export function installProfile(mode) {
   const core = window.EJS_emulator?.Module;
   const player = document.querySelector('#view iframe')?.contentWindow;
-  const sample = () => core ? {blocks:core._GetPpcWasmBlockRunCount()} : player.workerSample;
+  // Guest-timed and sustained trials do not drain the CPU at input changes.
+  // Never sample its plain block counter there. Guest mode has its own
+  // on-thread block measurements and stability measures the output instead.
+  const readBlocks = !core || (mode !== 'guest' && mode !== 'stability');
+  const sample = () => core ? {blocks:readBlocks ? core._GetPpcWasmBlockRunCount() : 0} : player.workerSample;
   window.scene.startProfile = () => {
     const first = sample();
     if (!first || (core ? !core._DolphinWeb_Profile(1) : typeof player.jitOffThread !== 'boolean'))
@@ -63,7 +67,7 @@ export function installProfile() {
         inputMs += performance.now() - start;
         // Returning to neutral follows a held direction, so the linked
         // benchmark has already fenced the guest for input verification.
-        if (x === 0) count(sample().blocks);
+        if (readBlocks && x === 0) count(sample().blocks);
       },
       stop() {
         cancelAnimationFrame(request);
@@ -71,11 +75,11 @@ export function installProfile() {
         count(end.blocks);
         const run = core && JSON.parse(core.UTF8ToString(core._DolphinWeb_Profile(0)));
         const presentations = end.presentations - first.presentations;
-        if (!gaps.length || !blocks || !(core ? run?.calls > 0 : presentations > 0))
+        if (!gaps.length || (readBlocks && !blocks) || !(core ? run?.calls > 0 : presentations > 0))
           throw Error('Missing profiling samples');
         gaps.sort((a, b) => a - b);
         return {
-          blocks, inputMs, animationCallbacks:gaps.length + 1,
+          ...(readBlocks && {blocks}), inputMs, animationCallbacks:gaps.length + 1,
           animationGapP95Ms:gaps[Math.ceil(gaps.length * 0.95) - 1],
           animationGapsOver25Ms:gaps.filter(ms => ms > 25).length,
           ...(core ? {run} : {presentations, jitOffThread:player.jitOffThread})

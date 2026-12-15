@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { capturePNG, startDolphinGPU } from '../emulatorjs/gpu.js';
+import { summarizePresentation } from './presentation.mjs';
 
 const bytes = 640 * 480 * 4;
 function fixture(enable = () => 16, display = null) {
@@ -30,7 +31,10 @@ test('direct mode transfers the canvas once and receives only counters across st
   assert.equal(f.messages[0].canvas.byteLength, 8);
   f.send({type:'ready', features:1});
   await f.ready;
-  const show = (epoch, serial) => f.send({type:'presented', epoch, serial, draws:serial * 12});
+  const samples = [];
+  f.runtime.onDolphinPresent = (kind, at) => samples.push([kind, at]);
+  const show = (epoch, serial) => f.send({type:'presented', epoch, serial, draws:serial * 12,
+    kind:'new', at:serial * 10, dropped:serial});
   show(0, 1);
   f.runtime.resetDolphinGPU();
   show(0, 2);
@@ -39,10 +43,34 @@ test('direct mode transfers the canvas once and receives only counters across st
   assert.equal(f.runtime.dolphinGPU.frames, 2);
   assert.equal(f.runtime.dolphinGPU.readbacks, 0);
   assert.equal(f.runtime.dolphinGPU.draws, 48);
+  assert.equal(f.runtime.dolphinGPU.dropped, 4);
+  assert.deepEqual(samples, [['new', 10], ['new', 40]]);
   assert.deepEqual(f.messages.map(m => m.type), ['init', 'restore']);
   f.send({type:'frame', pixels:new ArrayBuffer(bytes)});
   assert.equal(f.stops(), 1);
   assert.match(f.errors[0].message, /Unexpected presentation mode/);
+});
+
+test('a delayed in-window submission arrives before the barrier, later timestamps stay excluded', async () => {
+  const f = fixture(() => 16, {transferControlToOffscreen:() => new ArrayBuffer(8)});
+  f.send({type:'ready', features:1});
+  await f.ready;
+  const frames = [];
+  f.runtime.onDolphinPresent = (kind, at) => frames.push({kind, at});
+  const completion = f.runtime.flushDolphinPresent().then(() => summarizePresentation({from:0, to:100, frames}));
+  const barrier = f.messages.at(-1);
+  assert.equal(barrier.type, 'presentation-barrier');
+  f.send({...barrier, id:0});
+  await new Promise(resolve => setImmediate(resolve));
+  for (const [serial, at] of [[1, 50], [2, 92], [3, 101]])
+    f.send({type:'presented', kind:'new', epoch:0, serial, at});
+  f.send(barrier);
+  const result = await completion;
+  assert.equal(result.new, 2);
+  assert.equal(result.longestMs, 50);
+  const stopped = f.runtime.flushDolphinPresent();
+  f.runtime.stopDolphinGPU();
+  await assert.rejects(stopped, /replay stopped/);
 });
 
 test('the GPU worker must confirm the requested mode before enabling the core', async () => {

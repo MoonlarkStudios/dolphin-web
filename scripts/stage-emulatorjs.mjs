@@ -65,8 +65,9 @@ const replay = adapt(worker, read(worker).toString(), [
   ['self.addEventListener("message", (event) => workerBusy.run(handleWorkerMessage, event));', ''],
   [`queueWgpuVsyncFrame(api?.getFrame?.() ?? 0, wgpuExactCapture.currentBoot(), !hardwareInputMarkerApplied,
               presentFrameTag, presentFrameTagEpoch);`, 'presentLibretro(presentFrameTag, presentFrameTagEpoch);'],
-  ['wgpuNewFrames.shown(f.tag, f.tagEpoch);', `wgpuNewFrames.shown(f.tag, f.tagEpoch);
-  self.postMessage({type:'presented', ...frameStats()});`]
+  ['wgpuNewFrames.shown(f.tag, f.tagEpoch);', `const kind = wgpuNewFrames.shown(f.tag, f.tagEpoch);
+  self.postMessage({type:'presented', ...frameStats(), kind, at:performance.timeOrigin + performance.now(),
+    dropped:wgpuVsync.stats.dropped, ...wgpuPresentVsyncStats});`]
 ]);
 writeFileSync(out + 'replay.js', replay + '\n' + readFileSync('emulatorjs/gpu-worker.js', 'utf8'));
 writeFileSync(out + 'host.js', readFileSync('emulatorjs/gpu.js'));

@@ -5,6 +5,8 @@ import { statSync } from 'node:fs';
 import { serve } from '../scripts/serve.mjs';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { measureCanvas } from './measure-canvas.mjs';
+import { observeAudioSchedule, summarizeAudio } from './audio-schedule.mjs';
+import { summarizePresentation } from './presentation.mjs';
 import { guestAssets, guestControls, compareGuest, measureGuest } from './guest.mjs';
 import { beginBrowserProfile, installProfile, observeStandalone } from './profile.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
@@ -19,6 +21,9 @@ if (!disc || !state) throw Error('Set GAMECUBE_DISC and GAMECUBE_STATE to a matc
 const targets = process.argv.length > 2 ? process.argv.slice(2) : ['emulatorjs', 'webgpu'];
 const profile = process.env.BENCH_PROFILE;
 const guest = profile === 'guest';
+const stability = profile === 'stability';
+if (stability && targets.some(t => t !== 'emulatorjs-worker' && t !== 'emulatorjs-webgpu'))
+  throw Error('Stability measurements require a direct EmulatorJS target');
 if (guest && (!holdA || process.env.BENCH_SECONDS))
   throw Error('Guest replay requires BENCH_HOLD_A=1 and a fixed field count. Unset BENCH_SECONDS.');
 const control = process.env.BENCH_CONTROL;
@@ -26,9 +31,9 @@ const controls = new Map([['inline-jit', 'webgpu'], ['gpu-spin', 'emulatorjs-web
 if (guest) for (const key of guestControls.keys()) controls.set(key, 'emulatorjs-worker');
 if (control !== undefined && (!profile || targets.some(t => t !== controls.get(control))))
   throw Error('Invalid BENCH_CONTROL for this profile and target. See BENCHMARK.md.');
-if (profile !== undefined && (!['on', 'no-capture', 'guest'].includes(profile) ||
+if (profile !== undefined && (!['on', 'no-capture', 'guest', 'stability'].includes(profile) ||
     targets.some(target => !['webgpu', 'emulatorjs-webgpu', 'emulatorjs-worker'].includes(target))))
-  throw Error('BENCH_PROFILE requires on, no-capture or guest and direct WebGPU targets only');
+  throw Error('BENCH_PROFILE requires on, no-capture, guest or stability and direct WebGPU targets only');
 const renderers = new Map([
   ['emulatorjs', 'software'],
   ['emulatorjs-webgpu', 'webgpu'],
@@ -61,7 +66,7 @@ async function startStandalone({renderer, holdA}) {
   };
 }
 
-async function startRetroArch(holdA) {
+async function startRetroArch({holdA, stability}) {
   const e = window.EJS_emulator;
   if (!e?.started || e.getCore() !== 'dolphin') throw Error('EmulatorJS failed to boot');
   const {Module:c, gameManager:m} = e;
@@ -91,7 +96,7 @@ async function startRetroArch(holdA) {
       return (c._GetCoreTicksHigh() >>> 0) * 2**32 + (c._GetCoreTicksLow() >>> 0);
     },
     stick(x) {
-      if (expectedStick) {
+      if (!stability && expectedStick) {
         if (!c._DolphinWeb_SyncField()) throw Error('Guest failed to finish field');
         const stats = c.UTF8ToString(c._GetVideoStats());
         if (holdA && !(parseInt(stats.match(/ buttons:([0-9a-f]+)/)?.[1], 16) & 0x0100))
@@ -149,6 +154,7 @@ async function trial(target, url, browser) {
   });
   if (linked) await page.addInitScript(observeDiscWrite);
   else if (profile) await page.addInitScript(observeStandalone, control === 'inline-jit');
+  if (stability) await page.addInitScript(observeAudioSchedule);
   await page.goto(url);
   await page.evaluate(() => {
     document.querySelector('#view').style.cssText = 'width:640px;height:480px';
@@ -166,7 +172,7 @@ async function trial(target, url, browser) {
     await page.selectOption('#renderer', renderers.get(target));
     await page.locator('footer input[type=file]').setInputFiles(disc);
     await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent));
-    await page.evaluate(startRetroArch, holdA);
+    await page.evaluate(startRetroArch, {holdA, stability});
   } else {
     await page.locator('#disc').setInputFiles(disc);
     await page.evaluate(startStandalone, {renderer:target, holdA});
@@ -192,11 +198,15 @@ async function trial(target, url, browser) {
   if (!guest) await page.waitForTimeout(5000);
   const gpuStats = () => page.evaluate(() => window.EJS_emulator.Module.dolphinGPU);
   const before = gpuMode && await gpuStats();
-  if (profile) await page.evaluate(installProfile);
+  if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
   const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control))
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
+  if (stability) {
+    metrics.audio = summarizeAudio(metrics.audio);
+    metrics.presentation = summarizePresentation(metrics.presentation);
+  }
   if (profile && linked) {
     const {calls, workerCalls} = metrics.profile.run;
     if (workerCalls !== (target === 'emulatorjs-worker' ? calls : 0))
@@ -209,6 +219,12 @@ async function trial(target, url, browser) {
     const direct = target === 'emulatorjs-webgpu' || target === 'emulatorjs-worker';
     if (before.direct !== direct || after.direct !== direct) throw Error('Wrong presentation path');
     const gpu = {direct};
+    if (stability) {
+      for (const key of ['dropped', 'byTimer', 'byLate', 'byNoBeginFrame']) {
+        gpu[key] = after[key] - before[key];
+        if (!Number.isSafeInteger(gpu[key]) || gpu[key] < 0) throw Error('Invalid presentation counter ' + key);
+      }
+    }
     for (const key of ['draws', 'presents', 'frames', 'readbacks', 'missPipe', 'missBg', 'skipDraw'])
       gpu[key] = after[key] - before[key];
     if (!(gpu.draws > 0 && gpu.presents > 0 && gpu.frames > 0)) throw Error('No WebGPU progress');
