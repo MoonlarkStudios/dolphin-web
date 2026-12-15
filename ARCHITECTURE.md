@@ -6,9 +6,9 @@
 without changing their disc, controls, storage or error handling.
 
 Today [the standalone player](src/frame.ts) uses the pinned port's
-`EmulatorHost`. [The Libretro core](libretro/core.cpp) already drives Dolphin
-itself. It can run in a Libretro host or link into EmulatorJS's RetroArch
-build. Keep both paths working while extracting the parts they can share.
+`EmulatorHost`. [The Libretro core](libretro/core.cpp) drives Dolphin through
+the [engine contract](engine/engine.h) in both a plain Libretro host and
+EmulatorJS's RetroArch build. The direct browser host is still planned.
 
 Keep the port as an engine dependency for now. Its [pinned snapshot](scripts/check-dolphin.mjs)
 includes 151 Dolphin patches. Replacing the standalone host leaves the
@@ -22,7 +22,7 @@ the new host with an explicit dependency list and test it against a clean build.
 [`FieldControl`](engine/field-control.h) owns admission and CPU stop
 acknowledgements in the Libretro builds. It has no Dolphin, Emscripten,
 Libretro or browser dependencies. The frontend still chooses when to ask
-for work. The [Dolphin adapter](libretro/core.cpp) supplies the concrete
+for work. The [Dolphin port](engine/dolphin.cpp) supplies the concrete
 CPU break, wait and resume operations and pumps host jobs while waiting.
 
 An empty queue can still have a running CPU. If the next request arrives
@@ -63,31 +63,32 @@ engine implementation. A session loads only one of those builds.
 | Browser devices | Own the audio output and WebGPU device. Keep command replay on the GPU worker and exchange bulk data through shared memory. | Check zero GPU readbacks in direct mode, audio continuity, device loss and stale output after restore. |
 | Pinned Dolphin port | Execute guest code, emulate hardware, produce GPU commands and translate shaders. | Verify source provenance and replay fixed guest inputs before changing the engine pin. |
 
-## Proposed engine contract
+## Phase 4B engine contract
 
-Move the remaining Dolphin callbacks and lifetime management out of
-[`libretro/core.cpp`](libretro/core.cpp). Keep CPU and video event APIs behind
-the C++ adapter. Expose a small versioned C interface with fixed-width
-values and explicit status codes. Keep browser, Libretro and Dolphin types
-out of that header.
+[ABI 1](engine/engine.h) is an internal, statically linked C interface.
+Each WASM module owns one engine. A host serializes commands, including
+synchronous calls it delegates to the frontend thread. The
+[engine](engine/engine.cpp) reserves a command before it can pump jobs,
+yield or touch a scratch file. Reentry returns busy. The reservation assumes
+a single caller and provides no locking for concurrent hosts.
 
-- **Boot and run.** One control worker issues requests. Boot acknowledges a
-  stopped guest ready for input. Each accepted request authorizes one field
-  with a copied pad snapshot. Direct video allows one running and one queued
-  field. A full queue returns busy. The clock discards excess credit. The
-  software path waits for the requested picture.
-- **Pause and save.** Stop admitting work and wait for the CPU to acknowledge
-  the last field before copying state. The caller owns audio and state
-  buffers. Pass capacities in stereo frames and bytes respectively, return
-  the count written and retain no borrowed pointers after the call.
-- **Restore.** Validate game, format and length before touching the guest.
-  Keep raw Dolphin states separate from the Libretro envelope and memory
-  card saves. On success advance the timeline ID, discard old output and
-  reset pacing before reporting completion. Reject stale worker replies.
-  Preserve the running timeline on a validation failure. Retire the session
-  if the CPU's state becomes uncertain.
-- **Close.** Reject new work, drain and stop once. On timeout retire the
-  isolated instance. Never release resources a live CPU can still access.
+| Operation | Engine guarantee | Frontend responsibility |
+| --- | --- | --- |
+| Boot | Install the video hook and wait for the first acknowledged stop. Stop an accepted boot if the guest exits early. | Choose the renderer before initialization and supply a mounted path. |
+| Run | Admit one field and optionally one continuation. If the CPU already committed to stopping, acknowledge it before returning idle. | Poll controllers after waiting for a slot. Start an idle guest. Choose pacing and when to drain. |
+| Output | Lend a software picture while drained. Copy available stereo frames to caller storage. | Convert pixels, fill short audio pulls, drive callbacks and own WebGPU presentation. |
+| Save and restore | Drain first, then transfer raw state bytes. Wait for the CPU job's final result, including a late success. | Validate the game, version and length of the Libretro envelope. Discard stale output on successful restore. |
+| Stop | Detach the video hook only after an acknowledged stop. A clean stop allows another boot. | On a field timeout, issue stop. Discard an instance after a failed stop or stuck control. |
+
+The [port](engine/port.h) is resolved at link time. The [production binding](engine/dolphin.cpp)
+owns Dolphin types, Emscripten waits and renderer configuration. The
+[native fixture](test/engine.cpp) substitutes a controlled CPU and clock to
+exercise failures without a disc. If a control never completes, the engine
+retires and retains its temporary file and callbacks. The owning worker
+can then dispose of the whole module without reusing live resources.
+
+The future direct host will need its own exports, per-field input snapshots
+and a protocol for rejecting replies from an earlier timeline.
 
 Keep the guest loop inside WASM. Use JavaScript for browser APIs and coarse
 commands. Avoid a JavaScript call per guest instruction, block or sample.

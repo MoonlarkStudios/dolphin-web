@@ -33,6 +33,17 @@ The first test inspects all 25 entry points and boots the module in isolated Chr
 
 The probe verifies one video callback and input poll per run, controller connection changes, aggregate audio cadence, pause by withholding calls, save and load, invalid state headers, reset followed by another field, clean unload, and a second boot using per-sample audio. It reads the fork's guest clock and connected pad mask only for assertions. It also drives the interactive demo. The unpaced test loop runs as fast as possible. Its field count includes repeated images and does not measure gameplay FPS.
 
+## Engine boundary
+
+Both builds link the same [engine](../engine/engine.h) into the module.
+The adapter keeps the Libretro state header, input mapping, frame conversion
+and callback ordering. The [command layer](../engine/engine.cpp) owns
+execution, shutdown and raw state operations. Only the [Dolphin binding](../engine/dolphin.cpp)
+registers the video hook and calls the upstream CPU and mixer interfaces.
+The C contract is internal to the module. No new JavaScript imports or
+exports are needed. Run `node --test test/native.mjs` to exercise it with a
+controlled guest, including boot failure and commands that finish late.
+
 ## Optional linked frontend
 
 The browser package attaches [host callbacks](frontend.h) before initialization. The adapter borrows a synchronous dispatch context for the duration of a call. Its host can request a variable audio batch, handle a reset or successful restore, and retire the renderer on unload. These are local extensions for a statically linked build. A regular Libretro frontend supplies only the standard callbacks. It receives the rational sample count per field, with input, video and audio on the calling thread. The [browser platform](../emulatorjs/README.md#ownership-and-extension-points) owns all browser queues and presentation resources.

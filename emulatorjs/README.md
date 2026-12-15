@@ -84,7 +84,8 @@ A silent opening alone does not establish an audio failure. Booting a second dis
 
 | Owner | Contract |
 | --- | --- |
-| [Dolphin adapter](../libretro/core.cpp) | Owns guest fields, pad mapping, mixing, disc lifecycle and state validation. A plain Libretro host gets the standard callbacks on its calling thread. |
+| [Dolphin engine](../engine/engine.h) | Owns disc lifecycle, field execution, mixer access and raw state transfers. The [port](../engine/dolphin.cpp) binds these operations to Dolphin. |
+| [Libretro adapter](../libretro/core.cpp) | Maps controllers, validates state headers, budgets audio and delivers frontend callbacks. A plain Libretro host gets the standard callbacks on its calling thread. |
 | [Linked frontend](dolphin.c) | Connects the [optional host callbacks](../libretro/frontend.h) to browser dispatch, variable audio, reset, restore and unload. It supplies the worker eligibility predicate. |
 | [Browser platform](platform/browser.h) | Owns the RetroArch pthread, proxy queue, bounded scheduler, browser exit and OpenAL output. It reads field and source audio rates from Libretro after load. |
 | [Presentation session](gpu.js) | Owns GPU initialization, restore epochs, timing subscriptions and shutdown. The browser observes only accepted submissions. The replay worker owns the direct canvas. |
