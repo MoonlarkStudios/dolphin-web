@@ -16,30 +16,41 @@ export function parseGuestSymbols(text) {
   return symbols;
 }
 
-function classify(nodes, symbols) {
-  // The linked core and generated Wasm modules have independent function
-  // indices. Identify the core from the loop and its dispatch frame together.
-  const name = node => {
-    const frame = node.callFrame;
-    const index = /^wasm-function\[(\d+)\]$/.exec(frame.functionName)?.[1];
-    return index !== undefined ? symbols.get(Number(index)) : undefined;
-  };
+function symbol(node, symbols) {
+  const index = /^wasm-function\[(\d+)\]$/.exec(node.callFrame.functionName)?.[1];
+  return index !== undefined ? symbols.get(Number(index)) : undefined;
+}
+
+// Each generated Wasm module can reuse the core's function indices.
+// Require the same loop and dispatch frame in discovery and measurement.
+function loopScript(nodes, symbols) {
   const scripts = new Set();
   for (const node of nodes.values()) {
-    if (name(node) !== 'CachedInterpreter::ExecuteOneBlock(bool)') continue;
+    if (symbol(node, symbols) !== 'CachedInterpreter::ExecuteOneBlock(bool)') continue;
     const parent = nodes.get(node.parent);
-    if (parent && name(parent) === 'CachedInterpreter::Run()' &&
+    if (parent && symbol(parent, symbols) === 'CachedInterpreter::Run()' &&
         parent.callFrame.scriptId === node.callFrame.scriptId)
       scripts.add(node.callFrame.scriptId);
   }
   const [core] = scripts;
-  if (scripts.size !== 1 || !core) throw Error('Cannot identify the guest execution loop');
+  if (scripts.size > 1) throw Error('Ambiguous guest execution loop');
+  return core;
+}
+
+export function guestWorkerScript(profile, symbols) {
+  return loopScript(callTree(profile.nodes), symbols);
+}
+
+function classify(nodes, symbols, expectedScript) {
+  const core = loopScript(nodes, symbols);
+  if (!core || (expectedScript !== undefined && core !== expectedScript))
+    throw Error('Cannot identify the guest execution loop');
 
   const paths = new Map();
   for (const [id, node] of nodes) {
     const parent = paths.get(node.parent);
     const frame = node.callFrame;
-    const fn = frame.scriptId === core ? name(node) : undefined;
+    const fn = frame.scriptId === core ? symbol(node, symbols) : undefined;
     const loop = parent?.loop || fn === 'CachedInterpreter::Run()';
     // Timing, JIT, cache lookup and floating point helpers include callees.
     // Other buckets use the leaf, including anything inlined into it.
@@ -96,13 +107,13 @@ function callTree(list) {
   return ordered;
 }
 
-export function guestCpuSampler(profile, symbols, first, last) {
+export function guestCpuSampler(profile, symbols, first, last, expectedScript) {
   const {startTime, endTime, timeDeltas, samples:ids} = profile;
   if (!Number.isSafeInteger(startTime) || !Number.isSafeInteger(endTime) ||
       startTime > first.ts || endTime < last.ts || !ids?.length || ids.length !== timeDeltas?.length)
     throw Error('Incomplete guest CPU profile');
   const nodes = callTree(profile.nodes);
-  const paths = classify(nodes, symbols);
+  const paths = classify(nodes, symbols, expectedScript);
   const samples = [];
   let time = startTime;
   for (const [i, id] of ids.entries()) {

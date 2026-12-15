@@ -69,6 +69,7 @@ test('floating point helpers include work in nested functions', () => {
 });
 
 test('rejects stale symbols, ambiguous guest modules and incomplete samples', () => {
+  assert.throws(() => guestCpuSampler(profile(), symbols, first, last, '41'), /guest execution loop/);
   for (const text of ['', '1:Only()', map + '1:Repeated()', map + 'bad'])
     assert.throws(() => parseGuestSymbols(text), /symbol/);
   for (const corrupt of [

@@ -27,8 +27,8 @@ const guest = profile === 'guest';
 const traceGuest = process.env.BENCH_TRACE === '1';
 const sampleCpu = process.env.BENCH_CPU === '1';
 if (process.env.BENCH_CPU !== undefined &&
-    (!sampleCpu || !guest || !traceGuest || targets.some(t => t !== 'emulatorjs-worker')))
-  throw Error('Use BENCH_CPU=1 with BENCH_PROFILE=guest BENCH_TRACE=1 and emulatorjs-worker only');
+    (!sampleCpu || !guest || !traceGuest || targets.some(t => !['emulatorjs-worker', 'webgpu'].includes(t))))
+  throw Error('Use BENCH_CPU=1 with BENCH_PROFILE=guest BENCH_TRACE=1 and emulatorjs-worker or webgpu');
 if (process.env.BENCH_TRACE !== undefined && (!guest || !traceGuest))
   throw Error('Use BENCH_TRACE=1 with BENCH_PROFILE=guest only');
 const stability = profile === 'stability';
@@ -234,7 +234,7 @@ async function trial(target, url, browser) {
 async function measureSegment(target, page, browser, cdp, result, symbols) {
   const linked = renderers.has(target);
   const gpuMode = linked && renderers.get(target) !== 'software';
-  const finishCpu = symbols && await beginGuestCpu(browser, cdp, symbols);
+  const finishCpu = symbols && await beginGuestCpu(browser, cdp, symbols, {linked});
   const finishTrace = traceGuest && await beginGuestTrace(browser);
   await page.evaluate(async () => {
     const bytes = await document.querySelector('#state').files[0].arrayBuffer();

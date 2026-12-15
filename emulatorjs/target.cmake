@@ -81,3 +81,4 @@ target_compile_definitions(dolphin_guest_transitions PRIVATE DOLPHIN_GUEST_TRANS
 add_web_executable(dolphin_guest_standalone "${probe}")
 set_target_properties(dolphin_guest_standalone PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${guest}" OUTPUT_NAME dolphin-core-upstream LINK_OPTIONS "${standalone_options}")
+target_link_options(dolphin_guest_standalone PRIVATE --emit-symbol-map)

@@ -1,6 +1,9 @@
+import {guestWorkerScript} from './guest-cpu.mjs';
+import {standaloneEntry} from './guest.mjs';
+
 // Playwright exposes a CDP session for the page but not for its pthreads.
 // Route profiler commands on a dedicated browser session. Only attach to
-// the linked player's local pthreads in this fresh benchmark context.
+// the player's local pthreads in this fresh benchmark context.
 function workerCommands(cdp) {
   const pending = new Map();
   let sequence = 0;
@@ -31,17 +34,18 @@ function workerCommands(cdp) {
   };
 }
 
-export async function beginGuestCpu(browser, pageSession, symbols) {
+export async function beginGuestCpu(browser, pageSession, symbols, {linked}) {
   const {targetInfo:page} = await pageSession.send('Target.getTargetInfo');
   const cdp = await browser.newBrowserCDPSession();
   const send = workerCommands(cdp);
   try {
     const {targetInfos} = await cdp.send('Target.getTargets');
+    const blobPrefix = 'blob:' + new URL(page.url).origin + '/';
+    const entry = new URL(standaloneEntry, page.url).href;
     const workers = targetInfos.filter(t => t.type === 'worker' && t.title === 'em-pthread' &&
-      t.browserContextId === page.browserContextId && t.url.startsWith('blob:' + new URL(page.url).origin + '/'));
+      t.browserContextId === page.browserContextId && (linked ? t.url.startsWith(blobPrefix) : t.url === entry));
     // All pthreads have the same name. Identify the guest from a short
     // pre-restore profile, then release all other workers before warmup.
-    const loop = [...symbols].find(([, name]) => name === 'CachedInterpreter::Run()')[0];
     const matches = await Promise.all(workers.map(async ({targetId}) => {
       const {sessionId} = await cdp.send('Target.attachToTarget', {targetId});
       await send(sessionId, 'Profiler.enable');
@@ -49,19 +53,19 @@ export async function beginGuestCpu(browser, pageSession, symbols) {
       await send(sessionId, 'Profiler.start');
       await new Promise(resolve => setTimeout(resolve, 400));
       const {profile} = await send(sessionId, 'Profiler.stop');
-      if (profile.nodes.some(n => n.callFrame.functionName === 'wasm-function[' + loop + ']'))
-        return sessionId;
+      const scriptId = guestWorkerScript(profile, symbols);
+      if (scriptId) return {sessionId, scriptId};
       await cdp.send('Target.detachFromTarget', {sessionId});
     }));
     const selected = matches.filter(Boolean);
     if (selected.length !== 1) throw Error('Expected one active guest CPU worker');
-    const [sessionId] = selected;
+    const [{sessionId, scriptId}] = selected;
     await send(sessionId, 'Profiler.start');
     return async () => {
       try {
         const {profile} = await send(sessionId, 'Profiler.stop');
         await cdp.send('Target.detachFromTarget', {sessionId});
-        return {symbols, profile};
+        return {symbols, profile, scriptId};
       } finally {
         await cdp.detach();
       }

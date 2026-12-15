@@ -32,7 +32,7 @@ const folders = dispatch ? ['', 'direct/', 'transitions/'] : [''];
 for (const folder of folders) await packageCore(resolve(root, folder));
 if (guest) {
   // The guest runner reads the linker's map locally. Never ship it to the browser.
-  const artifacts = ['dolphin-core-upstream.js', 'dolphin-core-upstream.wasm'];
+  const artifacts = ['dolphin-core-upstream.js', 'dolphin-core-upstream.wasm', 'dolphin-core-upstream.js.symbols'];
   for (const folder of folders) artifacts.push(folder + archive, folder + 'dolphin_libretro.js.symbols');
   writeFileSync(resolve(root, 'digests.json'), JSON.stringify(Object.fromEntries(artifacts.map(name =>
     [name, createHash('sha256').update(readFileSync(resolve(root, name))).digest('hex')]))));

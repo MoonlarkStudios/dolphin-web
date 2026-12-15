@@ -3,6 +3,10 @@ import {readFileSync} from 'node:fs';
 import {guestThreads} from './guest-trace.mjs';
 import {parseGuestSymbols} from './guest-cpu.mjs';
 
+const standalonePath = '/player/cores/dolphin/';
+const standaloneGlue = 'dolphin-core-upstream.js';
+export const standaloneEntry = standalonePath + standaloneGlue;
+
 // These controls select distinct binaries. Never send them to the guest
 // as runtime flags. Verify the compiled mode again after each replay.
 export const dispatchVariants = new Map([
@@ -46,12 +50,12 @@ export function loadGuestAssets(read, {linked, trace = false, sampleCpu = false,
   if (linked) {
     stage('/data/cores/', 'dolphin-thread-wasm.data', 'application/octet-stream');
   } else {
-    const prefix = '/player/cores/dolphin/';
-    stage(prefix, 'dolphin-core-upstream.js', 'text/javascript');
-    stage(prefix, 'dolphin-core-upstream.wasm', 'application/wasm');
-    assets.set(prefix + 'core.lock.json', {json:{schemaVersion:1, sha256:digests['dolphin-core-upstream.wasm']}});
+    stage(standalonePath, standaloneGlue, 'text/javascript');
+    stage(standalonePath, 'dolphin-core-upstream.wasm', 'application/wasm');
+    assets.set(standalonePath + 'core.lock.json', {json:{schemaVersion:1, sha256:digests['dolphin-core-upstream.wasm']}});
   }
-  const symbols = sampleCpu && parseGuestSymbols(verified('dolphin_libretro.js.symbols').toString());
+  const map = (linked ? 'dolphin_libretro.js' : standaloneGlue) + '.symbols';
+  const symbols = sampleCpu && parseGuestSymbols(verified(map).toString());
   return {assets, symbols};
 }
 

@@ -25,19 +25,23 @@ test('profile assets keep worker isolation and reject a stale binary or archive'
   }
 });
 
-test('the linker map is verified locally and never served to the benchmark page', () => {
-  const map = 'dolphin_libretro.js.symbols';
-  const data = {[map]:'1:CachedInterpreter::Run()\n2:CachedInterpreter::ExecuteOneBlock(bool)',
-    'dolphin-thread-wasm.data':'archive'};
+test('each player verifies its own linker map locally without serving it to the benchmark page', () => {
+  const standalone = 'dolphin-core-upstream.js.symbols', linkedMap = 'dolphin_libretro.js.symbols';
+  const data = {[linkedMap]:'1:CachedInterpreter::Run()\n2:CachedInterpreter::ExecuteOneBlock(bool)',
+    [standalone]:'3:CachedInterpreter::Run()\n4:CachedInterpreter::ExecuteOneBlock(bool)',
+    'dolphin-thread-wasm.data':'archive', 'dolphin-core-upstream.js':'js', 'dolphin-core-upstream.wasm':'wasm'};
   const hashes = Object.fromEntries(Object.entries(data).map(([name, body]) =>
     [name, createHash('sha256').update(body).digest('hex')]));
   const read = name => name === 'digests.json' ? JSON.stringify(hashes) : Buffer.from(data[name]);
-  const {assets, symbols} = loadGuestAssets(read, {linked:true, trace:true, sampleCpu:true});
-  assert.equal(symbols.get(1), 'CachedInterpreter::Run()');
-  assert.deepEqual([...assets.keys()], ['/data/cores/dolphin-thread-wasm.data']);
-  data[map] += '\n3:WrongBuild()';
-  assert.throws(() => loadGuestAssets(read, {linked:true, trace:true, sampleCpu:true}), /build mismatch/);
-  assert.deepEqual(loadGuestAssets(read, {linked:true, trace:true}).assets, assets);
+  for (const linked of [true, false]) {
+    const options = {linked, trace:true, sampleCpu:true};
+    const {assets, symbols} = loadGuestAssets(read, options);
+    assert.equal(symbols.get(linked ? 1 : 3), 'CachedInterpreter::Run()');
+    assert.ok([...assets.keys()].every(name => !name.endsWith('.symbols')));
+    data[linked ? linkedMap : standalone] += '\n5:WrongBuild()';
+    assert.throws(() => loadGuestAssets(read, options), /build mismatch/);
+    assert.deepEqual(loadGuestAssets(read, {linked, trace:true}).assets, assets);
+  }
 });
 
 test('dispatch variants keep the verified archive and symbols together on the normal player route', () => {

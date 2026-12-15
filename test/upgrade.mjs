@@ -46,7 +46,7 @@ test('direct replay paces early frames on a faster display and forgets cadence o
 });
 
 test('each instrumented binary has a verified package and stays out of the regular player', async () => {
-  guestAssets({linked:false});
+  guestAssets({linked:false, trace:true, sampleCpu:true});
   guestAssets({linked:true, trace:true, sampleCpu:true});
   const guest = out + 'guest/';
   await inspectRetroArch(guest + 'dolphin-thread-wasm.data', guest);
