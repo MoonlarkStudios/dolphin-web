@@ -23,6 +23,51 @@ The [paired runner](test/desktop/README.md) used the [Phase 4A setup](#phase-4a-
 
 The candidate used **2.0% less guest CPU time in A and 5.9% less in B** across equal amounts of emulated time. It finished faster in both orders. In A the p99 moved in opposite directions. In B the two baseline speeds differed by six percentage points. Two pairs do not establish the size of a repeatable win. Native throughput was still 14.9–15.0× and 12.0–12.1× the candidate's.
 
+### Where the guest CPU time went
+
+[V8 profiles](#sampling-cpu-time-inside-dolphin) used the same uncapped settings in separate processes. Each scene had an initial standalone profile, then a comparison including native Dolphin, baseline and the candidate. A ran the comparison in reverse order and B forward. Every browser field had at least one retained sample. All runs produced all 1,440 fresh pictures.
+
+| Scene | Build | Samples | Generated WASM | Runner | Dispatcher | FP helpers | Dispatcher CPU s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | Initial baseline | 27,257 | 51.8% | 12.7% | 17.3% | 0.3% | 4.88 |
+| A | Paired baseline | 26,984 | 52.5% | 12.6% | 17.3% | 0.3% | 4.83 |
+| A | Direct exit | 26,439 | 52.4% | 13.2% | 16.8% | 0.3% | 4.59 |
+| B | Initial baseline | 22,195 | 30.9% | 11.1% | 21.8% | 13.7% | 5.06 |
+| B | Paired baseline | 22,026 | 31.1% | 10.8% | 21.6% | 13.9% | 4.98 |
+| B | Direct exit | 21,540 | 31.3% | 10.6% | 21.9% | 13.7% | 4.93 |
+
+These columns estimate selected shares of emulation-thread CPU time. They include inlined work. The dispatcher estimate fell more in A than in B, so the samples cannot explain B's entire throughput change. Generated WASM dominates A. B also spends about 3.2 CPU seconds in floating-point helpers per baseline run. The next useful comparison would separate hot generated blocks from helper calls and verify arithmetic against reference outputs before changing either path.
+
+### Normal playback
+
+One trace-only run per player and scene used the normal speed limits with idle synchronization off. The worker ran A then B before the extraction. After the rebuild, the full comparison ran B in reverse order and A forward. Both standalone binaries and their symbol maps matched their pre-rebuild hashes. Every row matched the uncapped reference for input, emulated time and fused arithmetic. Each period also passed the [paced picture check](test/desktop/metrics.mjs).
+
+| Scene | Player | Real time % | Fresh pictures | Field p99 ms | Slow fields |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A | Native JIT64 | 100.00 | 1440 | 16.71 | 0 |
+| A | Standalone | 94.06 | 1362 | 25.21 | 2 |
+| A | Direct exit | 92.98 | 1366 | 23.46 | 2 |
+| A | EmulatorJS before | 94.12 | 1364 | 22.97 | 2 |
+| A | EmulatorJS after | 95.77 | 1361 | 23.07 | 3 |
+| B | Native JIT64 | 100.00 | 1439 | 16.70 | 0 |
+| B | Standalone | 100.14 | 1440 | 22.59 | 1 |
+| B | Direct exit | 99.95 | 1440 | 22.08 | 1 |
+| B | EmulatorJS before | 96.30 | 1440 | 25.08 | 3 |
+| B | EmulatorJS after | 99.75 | 1440 | 23.94 | 3 |
+
+**Keep the shortcut experimental.** In A it reduced p99 field time but delivered 52.9 fresh pictures per wall second against 53.3 for baseline. In B both standalone runs reached the cap. The worker's before and after measurements are single observations. They support functional replay across the extraction and cannot establish a speedup. A still misses pictures. These counts measure emulated XFB presentations, which can differ from what reaches the screen.
+
+### Plain Libretro software video
+
+The [Libretro smoke test](libretro/README.md#verify) starts from disc boot, independently of the save replays. Its 960-field unpaced loop sometimes completed A in about two seconds with only two distinct nonblank pictures. The test requires at least three. I rebuilt the pre-extraction core at `2c1969a` and verified its JavaScript and WASM against the original hashes.
+
+| Three runs per build | Previous core passes | Extracted core passes |
+| --- | ---: | ---: |
+| During other build and browser checks | 3/3 | 0/3 |
+| Without competing builds or browser checks | 0/3 | 1/3 |
+
+The failure reproduces on both builds. The unpaced test remains enabled and timing-sensitive. With the demo's pacing the extracted core passed on both discs, showing 73 distinct pictures in A and 36 in B. With GPU synchronization on idle skips, A passed with 736 distinct pictures in about 64 seconds. B also passed unpaced. These controls change the work completed between video interrupts. They help diagnose the failure and cannot establish renderer equivalence.
+
 ## Phase 4A desktop comparison
 
 **Desktop Dolphin completed the matched uncapped replay 15.0–15.2 times faster in scene A and 12.2–12.3 times faster in B.** During normal playback the EmulatorJS worker reached 93–94% of real time in A and 99% in B. In A the standalone browser and the worker both repeated pictures. Changing the frontend alone is unlikely to close the throughput gap.
