@@ -90,25 +90,45 @@ function* cases() {
   }
 }
 
-// The synchronous oracle compiles the first memory program into one module.
-// Measure only that compilation, outside all timed browser runs. Keep the
-// original constructor and its static methods intact even on an exception.
-function measureBlock(run) {
+// Inspect one synchronous compilation outside the timed browser runs.
+function captureBlock(run) {
   const original = WebAssembly.Module;
-  const sizes = [];
+  const modules = [];
   try {
     WebAssembly.Module = new Proxy(original, {
       construct(target, args) {
-        sizes.push(args[0].byteLength);
+        modules.push(Buffer.from(args[0]));
         return Reflect.construct(target, args);
       }
     });
     const result = run();
-    assert.equal(sizes.length, 1, 'Expected one generated memory block');
-    return {result, bytes:sizes[0]};
+    assert.equal(modules.length, 1, 'Expected one generated block');
+    return {result, bytes:modules[0]};
   } finally {
     WebAssembly.Module = original;
   }
+}
+
+// The two guards intentionally have the same results and FP import counts.
+// Check the pinned emitter's branch placement for each of the three ops.
+// Match instructions around the checks without pinning state offsets.
+function checkGuardBranches(bytes, deferred, label) {
+  const msr = [0x41, 0x80, 0xd2, 0, 0x71, 0x41, 0x80, 0xc0, 0, 0x46]; // (MSR & 0x2900) == FP
+  const lazy = [0x04, 0x7f, 0x41, 1, 0x05]; // if (result i32), const 1, else
+  const load = [0x20, 0, 0x28, 2]; // local.get 0, i32.load
+  const start = Buffer.from([...msr, ...(deferred ? lazy : []), ...load]);
+  const end = Buffer.from([0x71, 0x72, 0x45, 0x71, deferred ? 0x0b : 0x72]); // end or i32.or
+  const arithmeticIf = Buffer.from([0x04, 0x40]); // if void
+  let cursor = 0;
+  for (const op of arithmetic) {
+    const first = bytes.indexOf(start, cursor);
+    assert.ok(first >= 0, label + ' missing guard for ' + op.toString(16));
+    const branch = bytes.indexOf(arithmeticIf, first + start.length);
+    assert.ok(branch >= first + start.length + end.length, label + ' missing arithmetic branch');
+    assert.deepEqual(bytes.subarray(branch - end.length, branch), end, label + ' incorrect guard ending');
+    cursor = branch + arithmeticIf.length;
+  }
+  assert.equal(bytes.indexOf(start, cursor), -1, label);
 }
 
 // A state match alone would also pass if the candidate always fell back.
@@ -152,7 +172,7 @@ function checkRecordForms(core) {
 
 // Bias the seeded sweep towards the new path. Retain random status flags
 // and operands, then interleave individual trap enables and pending faults.
-function sweepGuard(core, fused) {
+function sweepGuard(core, fused, name) {
   const rng = makeRng(2060);
   const modes = [0x2932, 0x2832, 0x2132];
   let compared = 0, exceptions = 0;
@@ -169,7 +189,7 @@ function sweepGuard(core, fused) {
       const program = [...arithmetic.slice(first), ...arithmetic.slice(0, first), blr];
       const mask = PRODUCTION_DISABLE_MASK | (i % 2 ? REGALLOC_OFF : 0);
       const result = core.run(program, state, mask);
-      const label = 'guard seed=2060 i=' + i + ' fused=' + fused + ' fprf=' + fprf;
+      const label = name + ' seed=2060 i=' + i + ' fused=' + fused + ' fprf=' + fprf;
       assert.equal(result.code, 0, label + ': ' + result.message);
       assert.equal(result.compiledBlocks, 1, label);
       assert.equal(result.compiledOps, program.length, label);
@@ -178,7 +198,7 @@ function sweepGuard(core, fused) {
     }
   }
   assert.ok(exceptions > 0, 'Expected exception coverage');
-  console.log('guard', compared, 'random programs matched, fused=' + fused, 'exceptions', exceptions);
+  console.log(name, compared, 'random programs matched, fused=' + fused, 'exceptions', exceptions);
 }
 
 async function check(name, fused, variant, reference) {
@@ -189,7 +209,9 @@ async function check(name, fused, variant, reference) {
   core.setFusedMadd(fused);
   checkRecordForms(core);
   const states = [];
+  const guarded = variant?.build === 'guard';
   let memoryBytes;
+  let branchesChecked = false;
   for (const fprf of [false, true]) {
     core.setFprf(fprf);
     for (const {name:probe, program, state, vector, baselineCalls = 3, guardedCalls} of cases()) {
@@ -197,11 +219,18 @@ async function check(name, fused, variant, reference) {
       core.compileWithFp(vector === 0x800);
       const run = () => core.run(program, state);
       let result;
-      if (program === memory && memoryBytes === undefined)
-        ({result, bytes:memoryBytes} = measureBlock(run));
-      else if (guardedCalls !== undefined)
-        result = countFallbacks(run, name === 'guard' ? guardedCalls : baselineCalls, label);
-      else result = run();
+      if (program === memory && memoryBytes === undefined) {
+        const block = captureBlock(run);
+        memoryBytes = block.bytes.length;
+        result = block.result;
+      } else if (guarded && !branchesChecked && guardedCalls === 0) {
+        const block = captureBlock(() => countFallbacks(run, guardedCalls, label));
+        checkGuardBranches(block.bytes, name === 'fallback', label);
+        branchesChecked = true;
+        result = block.result;
+      } else if (guardedCalls !== undefined) {
+        result = countFallbacks(run, guarded ? guardedCalls : baselineCalls, label);
+      } else result = run();
       // Code 0 checks the interpreter against generated code, including the
       // 4 KiB memory window. Also require the entire straight line to compile.
       assert.equal(result.code, 0, label + ': ' + result.message);
@@ -216,7 +245,10 @@ async function check(name, fused, variant, reference) {
   if (name === 'swap')
     assert.ok(memoryBytes < reference.memoryBytes, 'Expected a smaller generated memory block');
   console.log(name, states.length, 'compiled programs matched, fused=' + fused, 'memory bytes', memoryBytes);
-  if (name === 'guard') sweepGuard(core, fused);
+  if (guarded) {
+    assert.ok(branchesChecked, 'Missing masked arithmetic probe');
+    sweepGuard(core, fused, name);
+  }
   return {states, memoryBytes};
 }
 

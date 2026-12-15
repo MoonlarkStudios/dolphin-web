@@ -157,3 +157,17 @@ test('codegen comparisons validate every variant and reject swapped or duplicate
   swap.guest.dispatch = 5;
   assert.throws(() => comparePlayers(results, true, {variants}), /binary/);
 });
+
+test('guard comparison checks the reported modes independently of run order', () => {
+  const variants = ['guard', 'fallback'];
+  const desktop = desktopMetrics(line(capture()), true);
+  const browser = (target, dispatch) => ({target, guest:{...desktop.guest, dispatch}});
+  const guard = browser('webgpu-guard', 6);
+  const fallback = browser('webgpu-fallback', 7);
+  const results = [desktop, browser('webgpu', 0), guard, fallback];
+  assert.deepEqual(players(true, variants), results.map(row => row.target));
+  comparePlayers(results, true, {variants});
+  comparePlayers(results.reverse(), true, {variants});
+  fallback.guest.dispatch = guard.guest.dispatch;
+  assert.throws(() => comparePlayers(results, true, {variants}), /binary/);
+});
