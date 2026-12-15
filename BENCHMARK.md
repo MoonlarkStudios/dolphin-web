@@ -4,6 +4,8 @@ Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to pr
 
 ## Phase 4C generated WASM and floating-point fallbacks
 
+The [guarded arithmetic experiment](#guarded-single-precision-arithmetic) was the most promising. It raised uncapped throughput by 3.49% in B but reduced it by 0.98% in A. All three candidates remain optional standalone builds. The production players and dependency pins are unchanged.
+
 ### What the profiles show
 
 Each scene used one additional [sampled](#sampling-cpu-time-inside-dolphin) uncapped standalone run on the [Phase 4A machine](#phase-4a-desktop-comparison). Both runs presented 1,440 fresh pictures and had samples in every field. The top columns measure shares of the generated-code estimate, excluding time in called helpers.
@@ -84,7 +86,43 @@ The fallback map indexes the low 16 bits of the word address. Blocks 256 KiB apa
 
 In A the shortcut would have handled zero calls. In B it would have handled 49.99% of entries. Every one of those calls had the record bit clear and at least one machine-state floating-point exception bit set. This fails the guard in `EmitFpFastPathMsrCondition`. Direct dispatch still crosses the WASM import boundary and runs the interpreter's arithmetic.
 
-A second diagnostic in B repeated those checks and examined the floating-point status and control register (FPSCR). All 105,195,520 matching calls had both MSR exception bits set, **no individual exception enabled** (`FPSCR_ANY_E` clear) and no enabled exception summary (`FPSCR_FEX` clear). The two counts differ slightly across runs even with matched input, clocks and 1,440 fresh pictures. A useful next test is whether Dolphin's existing exact arithmetic can handle this case safely. It must preserve status bits and take the interpreter path for enabled exceptions and exceptional operands.
+A second diagnostic in B repeated those checks and examined the floating-point status and control register (FPSCR). All 105,195,520 matching calls had both MSR exception bits set, **no individual exception enabled** (`FPSCR_ANY_E` clear) and no enabled exception summary (`FPSCR_FEX` clear). The two counts differ slightly across runs even with matched input, clocks and 1,440 fresh pictures.
+
+### Guarded single-precision arithmetic
+
+The [guard build](test/desktop/README.md) allows Dolphin's existing exact arithmetic to run in that specific case. It changes only ordinary blocks for non-recording `fmadds`, `fmuls` and `fsubs`. It requires the FPU to be available, no individual trap enabled, no enabled exception summary and no pending data-storage or program fault. It keeps the original checks for exceptional operands and results, including the interpreter fallback. The usual path with both FE bits clear remains available. This build includes none of the other experiments.
+
+The [expanded oracle suite](test/guest-oracle.mjs) tested baseline and guard with fusion disabled and enabled. In each mode, 216 fully compiled cases per build matched interpreter state and memory. The tests counted real calls to the general FP import on selected cases. They required eligible arithmetic to skip the import, checked the original path with FE clear and verified that individual trap enables still forced fallback with FE set. Three recording forms were checked separately for interpreter fallback and excluded from the compiled totals.
+
+The guard also matched the interpreter on 8,192 seeded four-instruction programs per fusion mode, including 316 exception outcomes per mode. This sweep varied the MSR exception bits, individual FP enables, pending faults, register allocation and FPRF handling. The broader 4,828-case sweep above also passed in both modes with the same exclusions.
+
+The uncapped comparisons below used fresh baselines. B ran reverse first, then A forward and reverse, then B forward. Columns show forward / reverse. All twelve runs passed the controller, clock, fused arithmetic and picture checks. The counter builds were excluded.
+
+| Scene | Player | Real time % | CPU ms / guest s | Field p99 ms | Slow fields |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A | Native JIT64 | 1275.82 / 1275.30 | 75.2 / 75.2 | 2.63 / 2.40 | 0 / 0 |
+| A | Standalone | 85.25 / 85.92 | 1149.3 / 1140.3 | 25.12 / 24.68 | 0 / 1 |
+| A | Guard | 84.77 / 84.72 | 1155.7 / 1156.9 | 24.94 / 24.45 | 0 / 0 |
+| B | Native JIT64 | 1269.91 / 1255.99 | 74.7 / 75.7 | 3.67 / 3.76 | 0 / 0 |
+| B | Standalone | 103.21 / 103.12 | 960.7 / 961.2 | 23.87 / 23.86 | 3 / 4 |
+| B | Guard | 107.11 / 106.43 | 925.7 / 931.2 | 23.79 / 23.41 | 4 / 4 |
+
+In B the guard used **3.38% less guest CPU time** and improved throughput by 3.49%. In A it used **1.00% more guest CPU time** and reduced throughput by 0.98%. The direction held in both orders for both scenes. Field p99 improved slightly in all four comparisons, though B had an extra slow field in forward order. Two pairs give limited evidence about the magnitude of either effect.
+
+At normal speed, B ran forward and A ran in reverse. Each comparison included the unmodified EmulatorJS worker. All eight runs passed the paced replay checks.
+
+| Scene | Player | Real time % | Fresh pictures | Fresh / wall s | Field p99 ms | Slow fields |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| A | Native JIT64 | 100.00 | 1440 | 59.9 | 16.71 | 0 |
+| A | Standalone | 93.68 | 1362 | 53.1 | 23.46 | 1 |
+| A | Guard | 92.17 | 1366 | 52.4 | 23.95 | 3 |
+| A | EmulatorJS worker | 93.84 | 1358 | 53.0 | 24.03 | 3 |
+| B | Native JIT64 | 100.00 | 1440 | 59.9 | 16.70 | 0 |
+| B | Standalone | 99.92 | 1440 | 59.9 | 22.05 | 1 |
+| B | Guard | 100.13 | 1440 | 60.0 | 22.00 | 1 |
+| B | EmulatorJS worker | 99.97 | 1440 | 59.9 | 23.09 | 3 |
+
+**Keep the guard off by default.** In A it produced four more pictures but took longer, reducing delivery from 53.1 to 52.4 fresh pictures per wall second. In B both standalone builds reached the cap with one slow field and all 1,440 pictures. The guard used 2.53% less guest CPU time there. These are single paced comparisons. The next test should evaluate the extra conditions only when the existing fast path would fall back. This could reduce overhead in A while preserving B's gain. Any new branch must still pass the fault, import-count and state comparisons.
 
 ## Phase 4B engine and block exits
 

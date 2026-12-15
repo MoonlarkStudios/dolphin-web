@@ -103,12 +103,12 @@ npm run --silent bench:desktop -- unlimited reverse trace guard
 npm run --silent bench:desktop -- paced reverse trace guard
 ```
 
-Each build command writes a fresh manifest. To package multiple experiments
+Each build command writes a fresh manifest. To package all experiments
 together, pass the same flags to the builder and packager in sequence.
 
 ```sh
-python3 -B scripts/build-emulatorjs.py --guest-profile --codegen --guard
-node scripts/package-emulatorjs.mjs --guest-profile --codegen --guard
+python3 -B scripts/build-emulatorjs.py --guest-profile --fast --codegen --guard --dispatch
+node scripts/package-emulatorjs.mjs --guest-profile --fast --codegen --guard --dispatch
 ```
 
 The upgrade check runs the [differential tests](../guest-oracle.mjs) on
@@ -141,11 +141,6 @@ do
     --regalloc both --fused "$fused" --fprf || exit 1
 done
 ```
-
-The last guest build determines which optional binaries are available.
-To build all experiments, pass `--guest-profile --fast --codegen --dispatch`
-to both `python3 -B scripts/build-emulatorjs.py` and
-`node scripts/package-emulatorjs.mjs` in that order.
 
 | Mode | What runs | Question |
 | --- | --- | --- |
