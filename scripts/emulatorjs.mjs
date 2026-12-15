@@ -33,10 +33,10 @@ export function inspectBindings(wasm, glue, gameManager) {
   };
 }
 
-export async function inspectRetroArch(archive) {
+export async function inspectRetroArch(archive, build = 'emulatorjs-build') {
   function entry(name) {
     const bytes = execFileSync('7z', ['x', '-so', archive, name], {maxBuffer:64 * 1024 * 1024});
-    if (!bytes.equals(readFileSync('emulatorjs-build/' + name))) {
+    if (!bytes.equals(readFileSync(build + '/' + name))) {
       throw Error('Archive does not match the current build of ' + name);
     }
     return bytes;

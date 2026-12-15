@@ -2,6 +2,27 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 3K guest CPU profile
+
+The Libretro adapter now applies the pinned standalone player's compiler settings. Its previous zero mask allowed experimental block merging and compilation of shorter PowerPC sequences. EmulatorJS WebGPU now runs the fork's rounding probe before enabling fused multiply-add.
+
+| Saved scene | Configuration | Guest speed | Speed range | M block entries / guest s | JIT time | P95 field interval |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| A | Worker, previous JIT | 64.98% | 60.22–73.60% | 20.30 | 495 ms | 42.37 ms |
+| A | Worker, updated JIT | 93.21% | 77.87–94.92% | 13.92 | 260 ms | 21.10 ms |
+| A | Standalone | 91.88% | 72.83–94.09% | 13.83 | 268 ms | 21.17 ms |
+| B | Worker, previous JIT | 85.52% | 74.89–89.69% | 24.76 | 475 ms | 23.88 ms |
+| B | Worker, updated JIT | 99.60% | 87.35–99.85% | 13.92 | 246 ms | 19.92 ms |
+| B | Standalone | 99.82% | 79.22–100.10% | 13.61 | 238 ms | 19.32 ms |
+
+Each row summarizes three runs on the Phase 3I machine. Values are medians except for the ranges. The previous and updated settings used the same instrumented worker binary, including the lifecycle fixes. The standalone player used its own instrumented link. Both players kept direct WebGPU and audio active. The first round used the worker first for A and standalone first for B. Round two reversed that order and round three repeated round one. Host load varied during the trials. Keep the full ranges in view when comparing speeds.
+
+Median guest speed increased by 28.23 percentage points in A and 14.08 in B. The [guest profile](#profiling-by-emulated-field) matched controller polls and tick spans in all 22 trials of the final build. Each measurement covered 24.024 emulated seconds after warmup. The input check covered 3,480 controller polls per run including warmup. All 27,846 profiled RetroArch calls ran on the dedicated worker. No linked trial recorded a readback, missing pipeline, missing bind group or skipped draw.
+
+Four additional single-switch trials separated compiler policy from arithmetic mode. With standalone policy and scalar arithmetic, A and B executed 14.06 and 13.22 million compiled block entries per emulated second. With a zero mask and fused arithmetic the counts rose to 21.04 and 24.76 million. The entry counts follow the policy. A change in which blocks get compiled also changes the counter's meaning. These trials cannot assign a speed gain to an individual flag or establish a separate arithmetic speedup.
+
+The comparison excludes exploratory runs made before the test build could verify the active compiler settings. One early standalone launch failed when the test route omitted the worker isolation headers. The corrected route has regression coverage. The historical Phase 3J samples below used wall-clock input changes and synchronous input checks. Their workloads differ from these trials.
+
 ## Phase 3J worker results
 
 Running RetroArch on a [dedicated worker](emulatorjs/README.md#retroarch-worker) freed most of the browser thread. Guest speed improved by 1.89 and 3.51 percentage points in the two scenes. Both remained below real time.
@@ -142,6 +163,33 @@ Compare each optional control to the corresponding player's regular no-capture s
 - The animation callback probe runs independently of the video stream. `inputMs` includes any guest synchronization used to verify input. `blocks` counts compiled PowerPC block entries, which can differ in cost and instruction count. The standalone player supplies periodic worker snapshots, including its own presentation count. The linked player drains pending fields before reading the counters. Use the canvas sampler for comparisons of visible changes.
 
 The browser counters, core timers and guest execution overlap. A full queue shows the host waiting for the guest. It cannot identify which guest thread or device limited throughput.
+
+### Profiling by emulated field
+
+Use the [Linux source builds](emulatorjs/README.md#build-and-play) of both players and the same local disc and raw checkpoint. Rebuild the normal targets when the adapter or pinned sources change. Then run the following from the project root.
+
+```sh
+npm run build
+npm run build:emulatorjs
+npm run build:guest-profile
+unset BENCH_SECONDS
+export BENCH_PROFILE=guest BENCH_HOLD_A=1
+npm run bench:gamecube -- emulatorjs-worker webgpu
+npm run bench:gamecube -- webgpu emulatorjs-worker
+BENCH_CONTROL=legacy npm run bench:gamecube -- emulatorjs-worker
+BENCH_CONTROL=zero-mask npm run bench:gamecube -- emulatorjs-worker
+BENCH_CONTROL=scalar npm run bench:gamecube -- emulatorjs-worker
+```
+
+The [profiling build](scripts/guest_profile.py) substitutes one instrumented Dolphin object in each link. Only the test runner serves those artifacts, using verified digests under ignored `emulatorjs-build/guest/`. Ordinary demo routes, production archives, the standalone lock and both source trees stay intact. The profiling binaries override input after a restore. Keep them out of player packages.
+
+The [CPU-thread probe](test/guest-profile.h) starts on a successful state load. It supplies neutral input for 300 video fields, then replays six 240-field periods. On the first period's field 18 it holds A. Each period steers right at field 18, left at 57, right at 135 and straight at 174. The probe replaces controller 1 at the serial interface and disconnects ports 2–4. This bypasses keyboard and GameManager input latency. Verify those paths separately with the browser test.
+
+The probe measures wall time and guest ticks at the same field boundaries. The driver compares the number and rolling hash of controller 1 polls (field index, button mask and steering), including warmup, and checks each period's tick span within 81,000 ticks. Run both targets in one command for these checks. Across invocations compare the same fields in the JSON. Matching inputs and clock spans cannot guarantee identical game behavior in a dual-threaded emulator.
+
+Use `guest` for measured counters. It includes compiled block entries, compilation time, throttle sleep, waits in FlushGpu and disc completion waits. These cover specific parts of execution. Zero FlushGpu wait leaves other GPU stalls possible. The 95th percentile is the interval between guest fields on the host clock. Browser, RetroArch and presentation diagnostics include warmup and message delivery, so their totals cover a longer window. This mode does not sample the canvas or establish displayed FPS.
+
+The controls share the same instrumented worker binary. `legacy` restores a zero interpreter mask and scalar multiply-add. `zero-mask` retains the machine's probed multiply-add path. `scalar` retains the standalone interpreter policy. Every run reads back both settings from the core. On machines without verified fused rounding the scalar control already matches the default.
 
 ## Reading the results
 

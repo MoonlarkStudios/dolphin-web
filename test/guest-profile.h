@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Included only in staged copies of the pinned core. The restore callback,
+// VI end and serial controller queries all execute on the guest CPU thread.
+#pragma once
+#include "Core/WasmHeadroom.h"
+#include "VideoCommon/VideoEvents.h"
+
+extern "C" {
+u32 GetPpcWasmBlockRunCount();
+u32 SetCachedInterpreterDisableMask(u32);
+u32 GetCachedInterpreterDisableMask();
+int DolphinWeb_SetFusedMadd(int);
+int DolphinWeb_FusedMadd();
+void DolphinWeb_SetJitTimeStatsEnabled(int);
+void DolphinWeb_JitTimeStats(u32*);
+void DolphinWeb_SetDiscReadStatsEnabled(int);
+void DolphinWeb_DiscReadStats(u32*);
+}
+
+namespace guest_profile {
+constexpr unsigned warmup = 300, period = 240, periods = 6;
+struct Sample {
+  double wall, ticks, sleep, gpuWait, gpuWaits;
+  u32 blocks, compiles;
+  double compile, discWait;
+};
+struct Replay {
+  bool active = false;
+  unsigned field = 0, polls = 0;
+  u32 hash = 2166136261u;
+  std::array<Sample, periods + 1> samples{};
+  std::array<double, periods * period> gaps{};
+  double previous = 0;
+};
+static Replay replay;
+static void end_field();
+
+// Control runs change a single feature or restore the original linked
+// defaults before the first block compiles. Only the test build has this.
+static void boot() {
+  const int control = EM_ASM_INT({ return globalThis.dolphinGuestControl | 0; });
+  if (control & 1) SetCachedInterpreterDisableMask(0);
+  if (control & 2) DolphinWeb_SetFusedMadd(0);
+  static auto hook = Core::System::GetInstance().GetVideoEvents().vi_end_field_event.Register(end_field);
+}
+
+static void restore() {
+  replay = {};
+  replay.active = true;
+  DolphinWeb_SetJitTimeStatsEnabled(1);
+  DolphinWeb_SetDiscReadStatsEnabled(1);
+  DolphinWeb::Headroom::g_request.store(1);
+}
+
+static void apply(int port, PadPoll& poll) {
+  if (!replay.active) return;
+  poll = {};
+  poll.connected = port == 0;
+  if (port) return;
+  // Quantize the 4 s movement in measure-canvas.mjs to NTSC VI fields.
+  if (replay.field >= warmup + 18) {
+    const auto phase = (replay.field - warmup) % period;
+    const int x = phase < 18 || phase >= 174 ? 0 : phase < 57 || phase >= 135 ? 1 : -1;
+    poll.input.mask = INPUT_A;
+    poll.input.analog_a = 255;
+    poll.input.stick_x = 128 + x * 101;
+  }
+  ++replay.polls;
+  for (u32 word : {replay.field, poll.input.mask, u32(poll.input.stick_x)})
+    replay.hash = (replay.hash ^ word) * 16777619u;
+}
+
+static Sample snapshot(double now) {
+  u32 jit[4], dvd[10];
+  DolphinWeb_JitTimeStats(jit);
+  DolphinWeb_DiscReadStats(dvd);
+  const auto& h = DolphinWeb::Headroom::g_stats;
+  // Read only the CPU-owned fields. GPU-owned doubles can tear.
+  return {now, double(Core::System::GetInstance().GetCoreTiming().GetTicks()),
+          h.cpu_sleep_us, h.flush_gpu_wait_us, h.flush_gpu_waits,
+          GetPpcWasmBlockRunCount(), jit[0], jit[1] + jit[2] * 4294967296.,
+          dvd[7] + dvd[8] * 4294967296.};
+}
+
+static void end_field() {
+  if (!replay.active || ++replay.field < warmup) return;
+  const double now = emscripten_get_now();
+  const unsigned index = replay.field - warmup;
+  if (index) replay.gaps[index - 1] = now - replay.previous;
+  replay.previous = now;
+  if (index % period) return;
+  replay.samples[index / period] = snapshot(now);
+  if (index != periods * period) return;
+  replay.active = false;
+  std::sort(replay.gaps.begin(), replay.gaps.end());
+  // No IPC or logging inside the window. No addresses, IDs or game data.
+  EM_ASM({ globalThis.dolphinSamples = []; });
+  for (auto& s : replay.samples) {
+    EM_ASM({
+      globalThis.dolphinSamples.push({wall:$0, ticks:$1, sleep:$2, gpuWait:$3,
+        gpuWaits:$4, blocks:$5 >>> 0, compiles:$6 >>> 0, compile:$7, discWait:$8});
+    }, s.wall, s.ticks, s.sleep, s.gpuWait, s.gpuWaits, s.blocks, s.compiles, s.compile, s.discWait);
+  }
+  EM_ASM({
+    console.log('[guest-profile]' + JSON.stringify({samples:globalThis.dolphinSamples,
+      warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, fieldP95Ms:$4, headroom:$5,
+      mask:$6, fused:$7}));
+  }, warmup, index, replay.polls, replay.hash, replay.gaps[index * 95 / 100 - 1],
+     DolphinWeb::Headroom::g_stats.on, GetCachedInterpreterDisableMask(), DolphinWeb_FusedMadd());
+}
+}  // namespace guest_profile

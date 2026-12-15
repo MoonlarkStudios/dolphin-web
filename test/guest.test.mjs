@@ -1,0 +1,69 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {compareGuest, guestMetrics, loadGuestAssets} from './guest.mjs';
+
+test('profile assets keep worker isolation and reject a stale binary or archive', () => {
+  const names = ['dolphin-core-upstream.js', 'dolphin-core-upstream.wasm', 'dolphin-thread-wasm.data'];
+  const hashes = Object.fromEntries(names.map(name => [name, createHash('sha256').update(name).digest('hex')]));
+  const read = name => name === 'digests.json' ? JSON.stringify(hashes) : Buffer.from(name);
+  const assets = loadGuestAssets(false, read);
+  const prefix = '/player/cores/dolphin/';
+  assert.equal(assets.get(prefix + names[0]).headers['Cross-Origin-Embedder-Policy'], 'require-corp');
+  assert.equal(assets.get(prefix + 'core.lock.json').json.sha256, hashes[names[1]]);
+  assert.deepEqual([...loadGuestAssets(true, read).keys()], ['/data/cores/' + names[2]]);
+  for (const stale of names) {
+    assert.throws(() => loadGuestAssets(stale === names[2], name => name === stale ? 'stale' : read(name)),
+      /build mismatch/);
+  }
+});
+
+function replay() {
+  const samples = Array.from({length:7}, (_, i) => ({
+    wall:100 + 5000 * i, ticks:400 + 486000000 * 4 * i, sleep:i * 1000,
+    blocks:(0xffffff00 + i * 100000000) >>> 0, compiles:10 + i * 5, compile:i * 500,
+    gpuWait:1234 + i * 1000000, gpuWaits:50 + i * 2, discWait:i * 250
+  }));
+  return {samples, warmup:300, fields:1440, polls:1740, hash:123, fieldP95Ms:25,
+    headroom:1, mask:0x8270000, fused:1};
+}
+
+test('guest profiles verify the active compiler settings and guest input stream', () => {
+  const original = guestMetrics(replay()).guest;
+  const other = guestMetrics(replay()).guest;
+  compareGuest(original, other);
+  assert.throws(() => guestMetrics(replay(), 1), /JIT configuration/);
+  assert.throws(() => guestMetrics(replay(), 2), /JIT configuration/);
+  guestMetrics({...replay(), mask:0, fused:0}, 3);
+  assert.throws(() => compareGuest(original, {...other, hash:124}), /replay mismatch/);
+  assert.throws(() => compareGuest(original, {...other, fused:0}), /arithmetic/);
+  other.periods[2].ticks += 81001;
+  assert.throws(() => compareGuest(original, other), /clock mismatch/);
+});
+
+test('guest rates use matched field boundaries, subtract warmup and unwrap JIT counters', () => {
+  const {guest, seconds, speedPercent} = guestMetrics(replay());
+  assert.equal(seconds, 30);
+  assert.equal(speedPercent, 80);
+  assert.equal(guest.guestSeconds, 24);
+  assert.equal(guest.blocks, 600000000);
+  assert.equal(guest.gpuWaits, 12);
+  assert.equal(guest.gpuWaitMs, 6000);
+  assert.equal(guest.discWaitMs, 1.5);
+  assert.equal(guest.compileMs, 3);
+  assert.equal(guest.compiles, 30);
+  assert.equal(guest.periods.length, 6);
+});
+
+test('guest measurement rejects missing input, stalled execution and incomplete counters', () => {
+  for (const change of [{polls:0}, {fields:1439}, {headroom:0}, {hash:-1}, {samples:[]}])
+    assert.throws(() => guestMetrics({...replay(), ...change}), /Incomplete guest profile/);
+  for (const key of ['ticks', 'wall', 'blocks', 'compiles', 'sleep', 'gpuWait', 'discWait']) {
+    const data = replay();
+    delete data.samples[3][key];
+    assert.throws(() => guestMetrics(data), /Invalid guest counter/);
+  }
+  const data = replay();
+  data.samples[1].ticks = data.samples[0].ticks;
+  assert.throws(() => guestMetrics(data), /Missing CPU progress/);
+});

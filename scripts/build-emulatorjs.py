@@ -8,6 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--guest-profile', action='store_true', help='Build isolated guest-timed test binaries')
 parser.add_argument('--fetch', action='store_true', help='Fetch missing pinned EmulatorJS sources and exit')
 options = parser.parse_args()
 
@@ -143,4 +144,11 @@ args += ['@' + str(out / 'frontend.rsp'), '-sEXPORT_NAME=EJS_Runtime', '-sENVIRO
          '--extern-post-js', str(root / 'emulatorjs/startup.js')]
 for name in ['library_rwebcam.js', 'library_platform_emscripten.js']:
     args += ['--js-library', str(ra / 'emscripten' / name)]
-run(em / 'em++', *args, cwd=cmake)
+if options.guest_profile:
+    from guest_profile import instrument
+    folder = out / 'guest'
+    folder.mkdir(exist_ok=True)
+    (folder / 'digests.json').unlink(missing_ok=True)
+    instrument(root, source, em, folder, cmake, args)
+else:
+    run(em / 'em++', *args, cwd=cmake)

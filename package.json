@@ -12,6 +12,7 @@
     "build": "npm run compile && node scripts/stage.mjs",
     "test": "npm run compile && node --test test/*.test.mjs",
     "build:libretro": "node scripts/build-libretro.mjs",
+    "build:guest-profile": "python3 -B scripts/build-emulatorjs.py --guest-profile && node scripts/package-emulatorjs.mjs --guest-profile",
     "demo:libretro": "node scripts/serve-libretro.mjs",
     "inspect:libretro": "node scripts/emulatorjs.mjs --libretro",
     "test:libretro": "npm run inspect:libretro && node test/libretro-browser.mjs",

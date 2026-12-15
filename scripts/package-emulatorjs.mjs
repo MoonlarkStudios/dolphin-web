@@ -2,8 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, readFileSync, writeFileSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { inspectRetroArch } from './emulatorjs.mjs';
+import { createHash } from 'node:crypto';
 
-const out = resolve('emulatorjs-build');
+const guest = process.argv.includes('--guest-profile');
+const out = resolve('emulatorjs-build', guest ? 'guest' : '.');
 const files = ['dolphin_libretro.js', 'dolphin_libretro.wasm', 'core.json', 'build.json', 'license.txt'];
 copyFileSync('emulatorjs/core.json', resolve(out,'core.json'));
 copyFileSync('vendor/ejs-build/build.json', resolve(out,'build.json'));
@@ -14,9 +16,14 @@ const archive = 'dolphin-thread-wasm.data';
 try {
   const staged = resolve(temp, archive);
   execFileSync('7z', ['a','-t7z','-mx=1',staged, ...files], {cwd:out,stdio:'inherit'});
-  await inspectRetroArch(staged);
+  await inspectRetroArch(staged, out);
   renameSync(staged,resolve(out,archive));
 } finally {
   rmSync(temp, {recursive:true, force:true});
 }
 writeFileSync(resolve(out,'report.json'),JSON.stringify({...core,buildStart:Date.now()}));
+if (guest) {
+  const artifacts = [archive, 'dolphin-core-upstream.js', 'dolphin-core-upstream.wasm'];
+  writeFileSync(resolve(out, 'digests.json'), JSON.stringify(Object.fromEntries(artifacts.map(name =>
+    [name, createHash('sha256').update(readFileSync(resolve(out, name))).digest('hex')]))));
+}

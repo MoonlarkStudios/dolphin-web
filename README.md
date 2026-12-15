@@ -2,6 +2,8 @@
 
 An experimental TypeScript library for running local GameCube discs in the browser. It wraps a pinned [wasm-dolphin revision](https://github.com/Remenby31/wasm-dolphin/tree/aff2fd53b0a5d28c6615c83607978d6e80bcd54f). It has no catalog, user account, backend or ROMD dependency.
 
+**Phase 3K** — The Libretro adapter follows the standalone compiler policy. EmulatorJS WebGPU also uses the fork's rounding probe before enabling fused multiply-add. The [guest profiler](BENCHMARK.md#profiling-by-emulated-field) replays input inside Dolphin and compares CPU work over the same number of emulated video fields.
+
 **Phase 3J** — Choose **WebGPU · Direct (worker)** in the [EmulatorJS player](emulatorjs/README.md#retroarch-worker) to run RetroArch's loop on a dedicated thread. The [profiler](BENCHMARK.md#profiling-direct-webgpu) checks which thread ran each field and compares guest speed, browser load and visible changes against the original direct mode.
 
 **Phase 3H** — The [local disc survey](emulatorjs/README.md#check-a-directory-of-discs) checks direct WebGPU startup across a directory of games. The [gameplay benchmark](BENCHMARK.md) also supports longer samples and a held A button.

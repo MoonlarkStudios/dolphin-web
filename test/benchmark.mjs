@@ -5,6 +5,7 @@ import { statSync } from 'node:fs';
 import { serve } from '../scripts/serve.mjs';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { measureCanvas } from './measure-canvas.mjs';
+import { guestAssets, guestControls, compareGuest, measureGuest } from './guest.mjs';
 import { beginBrowserProfile, installProfile, observeStandalone } from './profile.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
 import { chromiumOptions, requireHardware } from './chromium.mjs';
@@ -17,13 +18,17 @@ const holdA = process.env.BENCH_HOLD_A === '1';
 if (!disc || !state) throw Error('Set GAMECUBE_DISC and GAMECUBE_STATE to a matching disc and raw Dolphin save');
 const targets = process.argv.length > 2 ? process.argv.slice(2) : ['emulatorjs', 'webgpu'];
 const profile = process.env.BENCH_PROFILE;
+const guest = profile === 'guest';
+if (guest && (!holdA || process.env.BENCH_SECONDS))
+  throw Error('Guest replay requires BENCH_HOLD_A=1 and a fixed field count. Unset BENCH_SECONDS.');
 const control = process.env.BENCH_CONTROL;
 const controls = new Map([['inline-jit', 'webgpu'], ['gpu-spin', 'emulatorjs-webgpu']]);
+if (guest) for (const key of guestControls.keys()) controls.set(key, 'emulatorjs-worker');
 if (control !== undefined && (!profile || targets.some(t => t !== controls.get(control))))
-  throw Error('BENCH_CONTROL requires a profile of webgpu (inline-jit) or emulatorjs-webgpu (gpu-spin)');
-if (profile !== undefined && (!['on', 'no-capture'].includes(profile) ||
+  throw Error('Invalid BENCH_CONTROL for this profile and target. See BENCHMARK.md.');
+if (profile !== undefined && (!['on', 'no-capture', 'guest'].includes(profile) ||
     targets.some(target => !['webgpu', 'emulatorjs-webgpu', 'emulatorjs-worker'].includes(target))))
-  throw Error('BENCH_PROFILE requires on or no-capture and direct WebGPU targets only');
+  throw Error('BENCH_PROFILE requires on, no-capture or guest and direct WebGPU targets only');
 const renderers = new Map([
   ['emulatorjs', 'software'],
   ['emulatorjs-webgpu', 'webgpu'],
@@ -112,14 +117,21 @@ async function trial(target, url, browser) {
   const gpuMode = linked && renderers.get(target) !== 'software';
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   const errors = [];
+  const assets = guest && guestAssets(linked);
+  const result = Promise.withResolvers();
   let optionalCacheAbsent = false;
   await ctx.route('**/*', route => {
     const request = route.request();
-    if (request.url().startsWith(url) && ['GET','HEAD'].includes(request.method())) return route.continue();
+    if (request.url().startsWith(url) && ['GET','HEAD'].includes(request.method())) {
+      const asset = guest && assets.get(new URL(request.url()).pathname);
+      return asset ? route.fulfill(asset) : route.continue();
+    }
     errors.push('Unexpected external request');
     return route.abort();
   });
   const page = await ctx.newPage();
+  if (guest && guestControls.has(control))
+    await page.addInitScript(value => { window.dolphinGuestControl = value; }, guestControls.get(control));
   page.on('pageerror', error => errors.push(error.message));
   page.on('response', response => {
     // The standalone worker probes for a prewarmed JIT cache. The pinned
@@ -131,6 +143,7 @@ async function trial(target, url, browser) {
     if (response.status() >= 400) errors.push('HTTP ' + response.status() + ' ' + new URL(response.url()).pathname);
   });
   page.on('console', msg => {
+    if (guest && msg.text().startsWith('[guest-profile]')) result.resolve(msg.text().slice(15));
     if (process.env.VERBOSE && !msg.text().startsWith('[s27-')) console.log(msg.text().slice(0,220));
     if (/Dolphin Libretro:|block not installed|Aborted\(|Failed to start game/.test(msg.text())) errors.push(msg.text());
   });
@@ -176,12 +189,13 @@ async function trial(target, url, browser) {
       throw Error('Checkpoint is for another game');
     await window.scene.restore(bytes);
   });
-  await page.waitForTimeout(5000);
+  if (!guest) await page.waitForTimeout(5000);
   const gpuStats = () => page.evaluate(() => window.EJS_emulator.Module.dolphinGPU);
   const before = gpuMode && await gpuStats();
   if (profile) await page.evaluate(installProfile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
-  const metrics = await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
+  const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control))
+    : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
   if (profile && linked) {
     const {calls, workerCalls} = metrics.profile.run;
@@ -224,9 +238,9 @@ async function run(target) {
     browser = await chromium.launch(chromiumOptions());
     await requireHardware(browser, !['emulatorjs', 'software'].includes(target));
     const deadline = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Error(target + ' benchmark timed out')), (seconds + 88) * 1000);
+      timer = setTimeout(() => reject(Error(target + ' benchmark timed out')), (guest ? 150 : seconds + 88) * 1000);
     });
-    console.log(JSON.stringify(await Promise.race([trial(target, server.url, browser), deadline])));
+    return await Promise.race([trial(target, server.url, browser), deadline]);
   } finally {
     clearTimeout(timer);
     await browser?.close();
@@ -234,4 +248,10 @@ async function run(target) {
   }
 }
 
-for (const target of targets) await run(target);
+let reference;
+for (const target of targets) {
+  const metrics = await run(target);
+  console.log(JSON.stringify(metrics));
+  if (guest && reference) compareGuest(reference, metrics.guest);
+  reference ??= metrics.guest;
+}

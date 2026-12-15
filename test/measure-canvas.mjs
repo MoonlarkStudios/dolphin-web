@@ -51,8 +51,8 @@ export async function measureCanvas({seconds, clockHz, captureVideo = true}) {
       }
     }
     await until(seconds * 1000);
-    const wall = (performance.now() - start) / 1000;
     const elapsed = (ticks() - startTicks) / clockHz;
+    const wall = (performance.now() - start) / 1000;
     const profile = probe?.stop();
     if (!(elapsed > 0) || (captureVideo && !gaps.length) || !audioRunning())
       throw Error('No gameplay progress, audio or changing video');
