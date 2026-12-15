@@ -2,6 +2,27 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4B engine and block exits
+
+The [engine extraction](ARCHITECTURE.md#phase-4b-engine-contract) affects Libretro and EmulatorJS. The CPU experiment changes only a separate standalone guest build. No production compiler, arithmetic, synchronization or pacing defaults changed.
+
+### Uncapped throughput
+
+The [candidate](emulatorjs/patches/CachedInterpreter.cpp.patch) recognizes `EndBlock<false>` before twelve other callback comparisons and calls Dolphin's implementation directly. This preserves cycle accounting and exit links. The [Phase 3T compiled-block shortcut](#phase-3t-compiled-block-dispatch) stays off. The candidate reports its mode from the staged interpreter. Both standalone builds omit linked resume markers and transition counters.
+
+The [paired runner](test/desktop/README.md) used the [Phase 4A setup](#phase-4a-desktop-comparison) with idle synchronization enabled and no speed cap. Each cell gives forward / reverse order. A ran forward first and B ran reverse first. All 12 runs produced exactly 240 fresh pictures in every measured period and matched controller input, guest time and arithmetic checks. CPU is emulation-thread milliseconds per emulated second. Browser thread tracing was on and V8 sampling was off.
+
+| Scene | Player | Real time % | CPU ms / guest s | Field p99 ms | Slow fields |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A | Native JIT64 | 1299.67 / 1300.65 | 73.7 / 73.8 | 2.31 / 2.21 | 0 / 0 |
+| A | Standalone | 85.45 / 85.10 | 1147.0 / 1152.0 | 24.03 / 24.57 | 0 / 0 |
+| A | Direct exit | 86.56 / 87.29 | 1131.3 / 1121.9 | 24.86 / 24.09 | 0 / 0 |
+| B | Native JIT64 | 1267.91 / 1272.46 | 74.9 / 74.8 | 3.62 / 3.93 | 0 / 0 |
+| B | Standalone | 102.27 / 96.26 | 969.0 / 1030.5 | 25.05 / 24.85 | 4 / 5 |
+| B | Direct exit | 105.74 / 105.09 | 937.7 / 943.7 | 24.08 / 23.21 | 3 / 3 |
+
+The candidate used **2.0% less guest CPU time in A and 5.9% less in B** across equal amounts of emulated time. It finished faster in both orders. In A the p99 moved in opposite directions. In B the two baseline speeds differed by six percentage points. Two pairs do not establish the size of a repeatable win. Native throughput was still 14.9–15.0× and 12.0–12.1× the candidate's.
+
 ## Phase 4A desktop comparison
 
 **Desktop Dolphin completed the matched uncapped replay 15.0–15.2 times faster in scene A and 12.2–12.3 times faster in B.** During normal playback the EmulatorJS worker reached 93–94% of real time in A and 99% in B. In A the standalone browser and the worker both repeated pictures. Changing the frontend alone is unlikely to close the throughput gap.
@@ -49,7 +70,7 @@ One additional uncapped pair per scene traced [Chromium thread timestamps](test/
 
 During this workload the browser guest thread spent 98.0% and 99.2% of elapsed time on CPU. GPU flush duration overlaps the other columns. These readings include any spinning and host work on that thread. They do not identify which functions consumed the time.
 
-**Next experiment.** Profile block dispatch and generated code with the same uncapped settings. [Phase 3S](#phase-3s-cpu-time-inside-dolphin) found substantial dispatch cost under different scheduling conditions. Preserve the arithmetic and input checks, compare CPU time per guest second, then retest paced playback for fresh pictures and slow fields before promoting a change.
+The [Phase 4B follow-up](#phase-4b-engine-and-block-exits) profiles block dispatch and generated code with these uncapped settings. [Phase 3S](#phase-3s-cpu-time-inside-dolphin) measured dispatch under different scheduling conditions.
 
 ## Phase 3T compiled block dispatch
 
@@ -827,7 +848,7 @@ The trace cannot distinguish a thread waiting to be scheduled from one waiting o
 
 ### Sampling CPU time inside Dolphin
 
-Use the [guest build](#profiling-by-emulated-field) and the same local disc and checkpoint for both commands. Rebuild older guest packages once to include the digest of the linked core’s symbol map. Keep the trace-only run as a control and repeat in reverse order.
+Use the [guest build](#profiling-by-emulated-field) and the same local disc and checkpoint for both commands. Rebuild older guest packages to include the digests of both symbol maps. Keep the trace-only run as a control and repeat in reverse order.
 
 ```sh
 unset BENCH_CPU BENCH_CONTROL BENCH_SEGMENTS BENCH_SECONDS
@@ -836,7 +857,16 @@ taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker
 BENCH_CPU=1 taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker
 ```
 
-The [worker selector](test/guest-worker.mjs) uses Chromium’s DevTools Protocol to sample the local player’s Emscripten pthreads for 400 ms before restore. It requires one worker with `CachedInterpreter::Run` on the stack. Only that worker is sampled during replay, at a requested interval of 1 ms. The [reader](test/guest-cpu.mjs) verifies the core by finding `Run` and its child `ExecuteOneBlock` in the same WebAssembly module. Generated modules can reuse core function indices. The linker map stays on the test host and the report contains no raw stacks.
+To measure standalone WebGPU without a speed cap, keep the same exports and run the following commands without CPU affinity restrictions.
+
+```sh
+BENCH_CONTROL=unlimited npm run bench:gamecube -- webgpu
+BENCH_CONTROL=unlimited BENCH_CPU=1 npm run bench:gamecube -- webgpu
+```
+
+Build with `npm run build:guest-fast` before adding `BENCH_VARIANT=fast` to either standalone command. For a matched native comparison, use the [desktop runner](test/desktop/README.md).
+
+The [worker selector](test/guest-worker.mjs) uses Chromium’s DevTools Protocol to sample the local player’s Emscripten pthreads for 400 ms before restore. It checks the browser context and the standalone script URL or linked player's blob origin. Exactly one worker must show `CachedInterpreter::Run` with child `ExecuteOneBlock` in the same WebAssembly module. Only that worker is sampled during replay, at a requested interval of 1 ms. The [reader](test/guest-cpu.mjs) checks that the same script owns the loop during replay because generated modules can reuse core function indices. The linker map stays on the test host and the report contains no raw stacks.
 
 Each nonempty [thread summary](#tracing-slow-guest-fields) gains a `cpuProfile`. The reader aligns V8 sample times with field marks on Chromium’s monotonic wall clock. It excludes warmup, forced `mark` samples and samples before interpreter re-entry. A sample on a field boundary belongs to the following field.
 
