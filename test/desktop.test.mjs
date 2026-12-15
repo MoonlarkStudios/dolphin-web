@@ -4,7 +4,7 @@ import {execFileSync, spawnSync} from 'node:child_process';
 import {cpSync, mkdirSync, unlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fixture} from './build-fixture.mjs';
-import {browserPlayer, desktopMetrics, comparePlayers, players} from './desktop/metrics.mjs';
+import {browserPlayer, checkPictures, desktopMetrics, comparePlayers, players} from './desktop/metrics.mjs';
 
 test('desktop build verification binds the executable, probe and exact system data', t => {
   const cwd = fixture(t);
@@ -125,6 +125,18 @@ test('paired replays require matching inputs, clock spans, arithmetic, speed and
   assert.throws(() => comparePlayers([paced, standalone, partial], false), /fresh pictures/);
   partial.guest.periods[5].newPresents = 216;
   comparePlayers([paced, standalone, partial], false);
+});
+
+test('reject an incomplete native interval immediately and retain the paired picture check', () => {
+  const desktop = desktopMetrics(line(capture(false)), false);
+  const direct = {...structuredClone(desktop), target:'direct'};
+  desktop.guest.periods[2].newPresents = 238;
+  assert.throws(() => checkPictures(desktop, false), /desktop in period 3 \(238 of 240, reference 240, tolerance 1\)/);
+  desktop.guest.periods[2].newPresents = 241;
+  direct.guest.periods[2].newPresents = 216;
+  checkPictures(desktop, false);
+  checkPictures(direct, false);
+  assert.throws(() => checkPictures(direct, false, desktop), /direct in period 3 .*reference 241, tolerance 24/);
 });
 
 test('direct dispatch comparisons require every requested build with its own reported mode', () => {

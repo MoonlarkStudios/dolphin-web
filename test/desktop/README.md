@@ -90,6 +90,7 @@ configurations against the same three reference players.
 ```sh
 npm run build:browser-dispatch
 npm run test:dispatch
+node test/guest-oracle.mjs --direct
 npm run --silent bench:desktop -- paced forward trace --direct block exit both
 npm run --silent bench:desktop -- paced reverse trace --direct block exit both
 ```
@@ -113,9 +114,11 @@ callback, compiled block callback and exit code with the real static link
 resolver. The [fixture](../dispatch/scan.cpp) supplies deterministic instruction
 bodies, CPU, cache and performance counters. It checks indirect call counts
 separately, then compares architectural state, cycle accounting, profiling
-and cache activity with the baseline. No counters are added to timed builds.
-The [instruction oracle](../guest-oracle.mjs) covers generated PowerPC code
-separately.
+and cache activity with the baseline. This includes a compiled prefix followed
+by an instruction that faults before the normal exit. The call counters stay
+out of timed builds. The [instruction oracle](../guest-oracle.mjs) loads the
+four linked engines under Node with JSPI enabled. It compares generated
+code with the PowerPC interpreter separately because it bypasses the scanner.
 
 ### Sample CPU time or compare compiler variants
 
@@ -242,8 +245,11 @@ BENCH_PROFILE=guest BENCH_HOLD_A=1 BENCH_CONTROL=sync-idle npm run --silent benc
 - `newPresents` counts nonduplicate Dolphin XFB presentations. A guest can
   finish every field and controller poll while rendering only duplicates.
   [Comparison checks](metrics.mjs) allow one picture of boundary variation
-  in each uncapped period. Paced playback reports repeated pictures and rejects
-  a shortfall above 10% in any period. These checks are specific to 60 Hz
+  for the native reference and for every uncapped player. A paced browser
+  period must stay within 24 pictures of both 240 and the corresponding
+  native count. The runner checks each capture before starting another
+  player and compares all periods with native before reporting a batch.
+  These checks are specific to 60 Hz
   scenes. Use [the stability measurements](../../BENCHMARK.md#measuring-audio-and-presentation)
   to measure browser delivery and scheduled audio.
 - Speed is emulated time divided by elapsed wall time. Each field interval

@@ -18,11 +18,17 @@ using u8 = std::uint8_t;
 using u32 = std::uint32_t;
 using s32 = std::int32_t;
 using UGeckoInstruction = u32;
+constexpr u32 EXCEPTION_DSI = 0x08, EXCEPTION_PROGRAM = 0x80;
 namespace PowerPC {
 struct PowerPCState {
   u32 pc = 100, npc = 104, feature_flags = 1, value = 1;
+  u32 Exceptions = 0;
   s32 downcount = 10;
   u32 cycles = 0, loads = 0, fp = 0;
+};
+struct PowerPCManager {
+  u32 checks = 0;
+  void CheckExceptions() { ++checks; }
 };
 }
 using State = PowerPC::PowerPCState;
@@ -92,9 +98,11 @@ struct CachedInterpreter {
   #include "callbacks.inc"
   template<bool> struct EndBlockOperands;
   struct InterpretOperands;
+  struct InterpretAndCheckExceptionsOperands;
   struct WasmBlockOperands;
   template<bool P> static s32 EndBlock(State&, const EndBlockOperands<P>&);
   template<bool> static s32 Interpret(State&, const InterpretOperands&);
+  template<bool> static s32 InterpretAndCheckExceptions(State&, const InterpretAndCheckExceptionsOperands&);
   static s32 RunWasmBlock(State&, const WasmBlockOperands&);
 
   // No fixture emits these instructions. Any accidental call fails the test.
@@ -171,7 +179,8 @@ void check(Body first, Body second) {
   if (gate == Gate::Budget) state.downcount = 5;
   Block a, b;
   b.build(second);
-  auto links = StaticExitLinks::Fallthrough(gate == Gate::WrongPC ? 108 : 104);
+  // On halt the old PC still matches. Publishing a link would spuriously run b.
+  auto links = StaticExitLinks::Fallthrough(gate == Gate::Halt ? 100 : gate == Gate::WrongPC ? 108 : 104);
   if (gate != Gate::NoLink && gate != Gate::Miss)
     StaticExitLinks::WriteEntry(&links.cells[0], b.code);
   machine.m_block_cache = {a.code, gate == Gate::Miss || gate == Gate::Halt ? nullptr : b.code};
@@ -210,6 +219,32 @@ void check(Body first, Body second) {
               profile.spent, s_wasm_block_run_count, unsigned(machine.m_system.status));
 }
 
+// A checked tail can end the block before EndBlock. Its partial charge must
+// survive and the exit callback must run exactly once on the successful path.
+template<bool write_pc>
+void checkTail(u32 fault) {
+  gate = Gate::Linked;
+  machine = {};
+  s_wasm_block_run_count = indirect = 0;
+  s_ppc_block_profile_enabled = false;
+  PowerPC::PowerPCManager manager;
+  Block block;
+  block.emit(CI::RunWasmBlock, CI::WasmBlockOperands{reinterpret_cast<s32>(compiled), 0, 99, 0, 0, 0, {}});
+  block.emit(CI::InterpretAndCheckExceptions<write_pc>, CI::InterpretAndCheckExceptionsOperands{
+      {interpreter, [](Interpreter& cpu, u32 bits) { cpu.state.Exceptions = bits; }, 104, fault}, manager, 3});
+  block.emit(CI::EndBlock<false>, CI::EndBlockOperands<false>{5, 2, 3, {}});
+  machine.m_block_cache = {block.code, nullptr};
+  machine.ExecuteOneBlock(false);
+  const auto& state = machine.m_ppc_state;
+  assert(s_wasm_block_run_count == 1 && state.value == 38);
+  assert(state.pc == (fault || !write_pc ? 104u : 108u) && state.npc == (write_pc ? 108u : 104u));
+  assert(manager.checks == (fault != 0) && state.Exceptions == fault);
+  assert(state.downcount == (fault ? 7 : 5) && state.cycles == (fault ? 0u : 5u));
+  assert(indirect == 1u + !DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH + (!fault && !DOLPHIN_GUEST_FAST_EXIT));
+  std::printf("%u %u %d %u %u %u %u %u\n", state.pc, state.npc, state.downcount, state.cycles,
+              state.loads, state.fp, state.Exceptions, manager.checks);
+}
+
 int main() {
   for (unsigned g = 0; g <= unsigned(Gate::Halt); ++g) {
     gate = Gate(g);
@@ -220,5 +255,9 @@ int main() {
         if (gate >= Gate::Budget) break; // No second block can execute.
       }
     }
+  }
+  for (u32 fault : {0u, EXCEPTION_PROGRAM, EXCEPTION_DSI}) {
+    checkTail<false>(fault);
+    checkTail<true>(fault);
   }
 }

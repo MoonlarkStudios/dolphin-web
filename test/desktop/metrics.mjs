@@ -73,6 +73,19 @@ export function browserPlayer(target) {
 // straddle a sample boundary. Throughput needs matched work. During paced
 // playback missed pictures are a result in their own right, so report them
 // but reject a sustained shortfall of more than 10% in any four-second span.
+export function checkPictures({target, guest}, unlimited, reference) {
+  const tolerance = unlimited || target === 'desktop' ? 1 : period / 10;
+  if (guest.periods?.length !== fields / period)
+    throw Error('Missing fresh pictures for ' + target);
+  for (const [i, {newPresents}] of guest.periods.entries()) {
+    const native = reference ? reference.guest.periods[i]?.newPresents : period;
+    if (!Number.isSafeInteger(newPresents) || !Number.isSafeInteger(native) ||
+        Math.abs(newPresents - period) > tolerance || Math.abs(newPresents - native) > tolerance)
+      throw Error(`Mismatched fresh pictures for ${target} in period ${i + 1} (${newPresents} of ${period}, ` +
+        `reference ${native}, tolerance ${tolerance})`);
+  }
+}
+
 export function comparePlayers(results, unlimited, {variants = [], sampleCpu = false, direct = false} = {}) {
   const targets = players(unlimited, variants, direct);
   const reference = results.find(row => row.target === 'desktop');
@@ -84,12 +97,7 @@ export function comparePlayers(results, unlimited, {variants = [], sampleCpu = f
       if (guest.dispatch !== mode || !!guest.thread?.all?.cpuProfile !== sampleCpu)
         throw Error('Mismatched browser binary or CPU sampling');
     }
-    const tolerance = unlimited || target === 'desktop' ? 1 : period / 10;
-    if (guest.periods?.length !== fields / period ||
-        !guest.periods.every((p, i) => Number.isSafeInteger(p.newPresents) &&
-            Math.abs(p.newPresents - period) <= tolerance &&
-            Math.abs(p.newPresents - reference.guest.periods[i].newPresents) <= tolerance))
-      throw Error('Mismatched fresh pictures for the 60 Hz replay in ' + target);
+    checkPictures({target, guest}, unlimited, reference);
     const hostPaced = player === 'emulatorjs-worker' || player === 'direct';
     if (guest.syncOnIdle !== unlimited || guest.speed !== (unlimited || hostPaced ? 0 : 1))
       throw Error('Mismatched playback settings');

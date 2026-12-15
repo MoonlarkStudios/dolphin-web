@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Local build check: node test/guest-oracle.mjs swap fp
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, symlinkSync} from 'node:fs';
+import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {guestAssets} from './guest.mjs';
 import {packagedVariants} from '../scripts/guest-variants.mjs';
+import {browserDirectory, browserEngine, browserVariants} from '../scripts/browser-engine.mjs';
 
+const args = process.argv.slice(2);
+const direct = args.length === 1 && args[0] === '--direct';
 const manifest = 'emulatorjs-build/guest/digests.json';
-const build = readFileSync(manifest);
-const available = new Map(packagedVariants(JSON.parse(build)));
-const names = process.argv.slice(2);
+const build = direct ? undefined : readFileSync(manifest);
+const available = direct ? browserVariants : new Map(packagedVariants(JSON.parse(build)));
+const names = direct ? [...available.keys()] : args;
 if (!names.length || names.some(name => !available.has(name)) || new Set(names).size !== names.length)
-  throw Error('Expected distinct packaged variants from ' + [...available.keys()].join(', '));
+  throw Error('Expected --direct or distinct packaged variants from ' + [...available.keys()].join(', '));
 
 const source = process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin';
 const {loadOracleCore, makeRng, randomState, PRODUCTION_DISABLE_MASK, REGALLOC_OFF} =
@@ -201,10 +205,28 @@ function sweepGuard(core, fused, name) {
   console.log(name, compared, 'random programs matched, fused=' + fused, 'exceptions', exceptions);
 }
 
+async function loadCore(name, variant) {
+  if (!direct) {
+    guestAssets({linked:false, variant});
+    return loadOracleCore(pathToFileURL('emulatorjs-build/guest/' + (variant?.folder ?? '')));
+  }
+  // The oracle requires standalone filenames. Resolve the real JS module
+  // so Emscripten pthreads can still find engine.js beside it.
+  const candidate = variant ? name : undefined;
+  browserEngine(true, candidate);
+  const sourceDir = browserDirectory(true, candidate);
+  const dir = mkdtempSync('libretro-build/oracle-');
+  try {
+    for (const ext of ['js', 'wasm'])
+      symlinkSync(resolve(sourceDir, 'engine.' + ext), dir + '/dolphin-core-upstream.' + ext);
+    return await loadOracleCore(pathToFileURL(dir + '/'));
+  } finally {
+    rmSync(dir, {recursive:true, force:true});
+  }
+}
+
 async function check(name, fused, variant, reference) {
-  guestAssets({linked:false, variant});
-  const dir = pathToFileURL('emulatorjs-build/guest/' + (variant?.folder ?? ''));
-  const core = await loadOracleCore(dir);
+  const core = await loadCore(name, variant);
   assert.ok(core, 'Missing pinned oracle in ' + name);
   core.setFusedMadd(fused);
   checkRecordForms(core);
@@ -256,4 +278,4 @@ for (const fused of canFuse ? [false, true] : [false]) {
   const reference = await check('baseline', fused);
   for (const name of names) await check(name, fused, available.get(name), reference);
 }
-assert.ok(build.equals(readFileSync(manifest)), 'Guest build changed during comparison');
+if (build) assert.ok(build.equals(readFileSync(manifest)), 'Guest build changed during comparison');

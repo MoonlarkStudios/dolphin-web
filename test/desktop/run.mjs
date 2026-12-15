@@ -3,7 +3,7 @@
 import {spawnSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {browserPlayer, comparePlayers, desktopMetrics, players} from './metrics.mjs';
+import {browserPlayer, checkPictures, comparePlayers, desktopMetrics, players} from './metrics.mjs';
 import {browserDirectory} from '../../scripts/browser-engine.mjs';
 
 const [mode, order = 'forward', ...variants] = process.argv.slice(2);
@@ -121,7 +121,9 @@ const results = [];
 for (const target of targets) {
   for (const check of sources) check();
   console.error('Measuring', mode, target);
-  results.push(target === 'desktop' ? desktop() : browser(target));
+  const result = target === 'desktop' ? desktop() : browser(target);
+  checkPictures(result, unlimited);
+  results.push(result);
 }
 for (const check of sources) check();
 verify();

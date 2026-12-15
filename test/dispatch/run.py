@@ -30,10 +30,10 @@ def prepare(tmp):
     (tmp / 'callbacks.inc').write_text(extract(emitter, '  template <class Operands>\n  using Callback =',
                                                '  // Disassemble callbacks'))
     operands = extract(header, 'template <>\nstruct CachedInterpreter::EndBlockOperands<false>',
-                       'struct CachedInterpreter::InterpretAndCheckExceptionsOperands')
+                       'struct CachedInterpreter::FastInstructionOperands')
     operands += extract(header, 'struct CachedInterpreter::WasmBlockOperands', '\n};') + '\n};\n'
     methods = extract(cpp, 'template <bool profiled>\ns32 CachedInterpreter::EndBlock(PowerPC::',
-                      '\ntemplate <bool write_pc>\ns32 CachedInterpreter::InterpretAndCheckExceptions')
+                      '\ns32 CachedInterpreter::HLEFunction(PowerPC::')
     methods += extract(cpp, 'DOLPHIN_WEB_DIRECT_WASM_BLOCK_INLINE s32 CachedInterpreter::RunWasmBlock(',
                        '\nbool CachedInterpreter::TryWriteWasmBlock')
     scan = extract(cpp, 'void CachedInterpreter::ExecuteOneBlock(', '\nvoid CachedInterpreter::Run()')
@@ -60,8 +60,8 @@ with TemporaryDirectory() as directory:
     tmp = Path(directory)
     prepare(tmp)
     reference = replay(tmp, 0, 0)
-    if not reference:
-        raise ValueError('No reference cases')
+    if len(reference) != 132:
+        raise ValueError(f'Incomplete dispatch matrix ({len(reference)} cases)')
     for block, fast in [(1, 0), (0, 1), (1, 1)]:
         actual = replay(tmp, block, fast)
         for i, (expected, observed) in enumerate(zip(reference, actual, strict=True)):
