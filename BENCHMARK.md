@@ -2,6 +2,63 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 3O playback under CPU contention
+
+Average guest speed can hide short stalls. Scene A ran near 96% speed with either CPU allocation in the linked player. Restricting the benchmark to two physical cores raised its count of slow fields from 3 to 82. Scene B showed a smaller change.
+
+### Matched guest fields
+
+| Scene | Player | CPUs | Speed | P99 field | Longest | Slow fields | Time in slow fields |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| A | Worker | All | 95.86% | 23.41 ms | 39.41 ms | 3 | 116.00 ms |
+| A | Worker | Two | 96.09% | 46.71 ms | 74.97 ms | 82 | 3,377.93 ms |
+| A | Standalone | All | 87.76% | 46.97 ms | 107.61 ms | 33 | 1,603.09 ms |
+| A | Standalone | Two | 98.16% | 38.23 ms | 55.08 ms | 31 | 1,207.90 ms |
+| B | Worker | All | 97.32% | 24.32 ms | 41.57 ms | 2 | 75.06 ms |
+| B | Worker | Two | 96.82% | 30.14 ms | 59.59 ms | 7 | 296.88 ms |
+| B | Standalone | All | 100.02% | 22.03 ms | 36.74 ms | 1 | 36.74 ms |
+| B | Standalone | Two | 95.78% | 28.03 ms | 49.46 ms | 4 | 179.10 ms |
+
+The [guest profiler](#profiling-by-emulated-field) measured 1,440 fields after 300 warmup fields. Slow means longer than two emulated field intervals, about 33.37 ms. The controller hash, poll count and fused arithmetic mode matched across the four trials of each scene. The six guest tick spans agreed within the profiler’s tolerance. The worker recorded zero throttle sleep and zero FlushGpu waits during its slow fields. These counters cannot distinguish other waits, thread scheduling delays or time executing guest code.
+
+All tests used the Phase 3I Linux machine and Chromium 145 with hardware WebGPU. The benchmark and browser processes could run on all 24 logical CPUs or on two logical CPUs on distinct physical cores. Affinity neither reserves those cores nor controls other host activity. The linked player ran A all, B two, B all and A two. Standalone ran the reverse order. Each row represents one fresh browser run. In the unrestricted standalone trial of A, all 33 slow fields fell in the first two periods. More runs would be needed to rank the players.
+
+### GPU idle policy
+
+These separate [stability trials](#measuring-audio-and-presentation) used the production worker, two cores and 24 seconds of timed steering with A held after five seconds of warmup. The browser sampled the canvas and Web Audio schedule, adding work absent from the guest profiler.
+
+| Scene | GPU idle policy | Guest speed | Sampled changes/s | Uncovered audio |
+| --- | --- | ---: | ---: | ---: |
+| A | Default | 96.15% | 35.48 | 61.17 ms |
+| A | Sleep immediately | 95.98% | 38.13 | 104.42 ms |
+| A | Spin up to 200 µs | 98.28% | 30.93 | 74.01 ms |
+| B | Default | 88.49% | 37.41 | 7.04 ms |
+| B | Sleep immediately | 90.67% | 47.24 | 2.18 ms |
+| B | Spin up to 200 µs | 91.84% | 42.46 | 6.68 ms |
+
+The controls ran once each, in order A/B for the default, B/A for immediate sleep and A/B for the 200 µs cap. Immediate sleep reduced audio gaps for B and increased them for A. Neither alternative consistently improved both measures across scenes. The production policy stays unchanged.
+
+### Repeated active playback
+
+The production worker ran [five 24-second segments](#repeating-an-active-section) per scene with all CPUs available, A then B. Each browser reused the player for all five restores. The benchmark verified a new presentation epoch for every segment and excluded loading and warmup.
+
+| Scene | Speed | New tags/s | Sampled changes/s | Segment range of changes/s | Longest image gap | Uncovered audio | Rejected frames | Restarts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 95.46% | 53.24 | 53.00 | 50.74–54.28 | 79.54 ms | 0.00 ms | 0 | 1 |
+| B | 97.39% | 57.43 | 54.33 | 38.64–59.21 | 207.62 ms | 601.10 ms | 0 | 39 |
+
+In A, the OpenAL source restarted in the first segment even though Web Audio had a scheduled buffer throughout. In B, 579.19 ms of uncovered audio came from the fourth segment, which also recorded the longest sampled image gap. The longest individual audio gap was 61.17 ms.
+
+| B segment | Speed | Sampled changes/s | Uncovered audio | Restarts |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 99.26% | 57.79 | 0.00 ms | 0 |
+| 2 | 99.89% | 59.21 | 0.00 ms | 0 |
+| 3 | 97.26% | 57.01 | 21.91 ms | 4 |
+| 4 | 90.48% | 38.64 | 579.19 ms | 34 |
+| 5 | 100.10% | 59.09 | 0.00 ms | 1 |
+
+Both scenes stayed above 38 sampled changes/s in every segment. Replaying the same section avoids the extended low-motion interval of B in Phase 3N. Use the [uninterrupted results](#phase-3n-sustained-playback) for longer-term behavior. Neither test measures sound at the speakers.
+
 ## Phase 3N sustained playback
 
 The [browser platform](emulatorjs/README.md#retroarch-worker) now adjusts the audio reserve when the scheduled queue runs low. It checks driver space before mixing, smooths field requests near the display rate and uses the fork’s game pacer for faster displays.
@@ -228,7 +285,7 @@ BENCH_PROFILE=stability BENCH_SECONDS=24 BENCH_SEGMENTS=5 BENCH_HOLD_A=1 npm run
 
 Each segment starts from the original checkpoint with neutral controls and a fresh five-second warmup. The test verifies the load generation and presentation reset, restarts the same timed input pattern and checks audio and GPU progress separately for each segment. The browser, compiled code and render resources stay warm. The limit is ten segments and 600 measured seconds in total.
 
-Repeated runs report time-weighted speed and image changes, new tags per second, total uncovered audio, rejected stereo frames and the longest sampled image gap. `segments` retains each sample, including slow or low-motion periods. Loading and warming up are excluded. Use a single uninterrupted run to check long-term drift or the [guest profiler](#profiling-by-emulated-field) to compare matching controller polls.
+Repeated runs report time-weighted speed and image changes, new tags per second, total uncovered audio, rejected stereo frames, source restarts and the longest sampled image gap. `segments` retains each sample, including slow or low-motion periods. Loading and warming up are excluded. Use a single uninterrupted run to check long-term drift or the [guest profiler](#profiling-by-emulated-field) to compare matching controller polls.
 
 ### Profiling direct WebGPU
 
@@ -295,6 +352,36 @@ The test build records the wall clock and two CPU-thread counters at every field
 Each period and the whole replay report the 95th percentile, 99th percentile and longest wall interval between fields. A slow field exceeds twice the mean emulated field duration, about 33.37 ms for NTSC. `slowWallMs` sums the entire duration of these fields. `slowSleepMs` and `slowGpuWaitMs` count only throttle sleep and FlushGpu waits within those fields. The remaining time can include guest execution, scheduling delays and other waits. Zero FlushGpu wait leaves other GPU stalls possible.
 
 The controls share the same instrumented worker binary. `legacy` restores a zero interpreter mask and scalar multiply-add. `zero-mask` retains the machine's probed multiply-add path. `scalar` retains the standalone interpreter policy. Every run reads back both settings from the core. On machines without verified fused rounding the scalar control already matches the default.
+
+<details>
+<summary>Compare guest recordings across CPU limits</summary>
+
+For separate Linux runs with different CPU limits, compare all four records for **one** checkpoint together. Select logical CPUs on distinct physical cores as described [above](#profiling-direct-webgpu). After building and verifying both packages, run the driver directly for JSON-only output.
+
+```sh
+unset BENCH_SECONDS BENCH_SEGMENTS BENCH_CONTROL VERBOSE
+export BENCH_PROFILE=guest BENCH_HOLD_A=1
+mkdir -p test-results
+node test/benchmark.mjs emulatorjs-worker webgpu > test-results/all.jsonl &&
+taskset -c 2,3 node test/benchmark.mjs webgpu emulatorjs-worker > test-results/two.jsonl &&
+node --input-type=module <<'JS'
+import {readFileSync} from 'node:fs';
+import {compareGuest} from './test/guest.mjs';
+let first;
+for (const limit of ['all', 'two']) {
+  const records = readFileSync('test-results/' + limit + '.jsonl', 'utf8').trim().split('\n');
+  if (records.length !== 2) throw Error('Incomplete benchmark');
+  for (const record of records) {
+    const {target, guest} = JSON.parse(record);
+    if (first) compareGuest(first, guest);
+    first ??= guest;
+    console.log(limit, target, guest.slowFields, guest.fieldP99Ms);
+  }
+}
+JS
+```
+
+</details>
 
 ## Reading the results
 
