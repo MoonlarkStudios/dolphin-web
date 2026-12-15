@@ -4,11 +4,24 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixture } from './build-fixture.mjs';
 
-function runFixture(t, name, flags = []) {
+function buildFixture(t, name, flags = []) {
   const exe = join(fixture(t), name);
   execFileSync('c++', ['-std=c++17', '-Wall', '-Wextra', '-Werror', ...flags, 'test/' + name + '.cpp', '-o', exe]);
-  execFileSync(exe);
+  return exe;
 }
+
+function runFixture(t, name, flags) {
+  execFileSync(buildFixture(t, name, flags));
+}
+
+test('C frontend drives real engine commands against a fake guest', async t => {
+  const client = join(fixture(t), 'engine-client.o');
+  execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', '-c', 'test/engine-client.c', '-o', client]);
+  const exe = buildFixture(t, 'engine', ['engine/engine.cpp', client]);
+  for (const mode of ['timeout', 'failed-stop']) {
+    await t.test(mode, child => execFileSync(exe, [join(fixture(child), 'state.sav'), mode]));
+  }
+});
 
 test('adapter handles late control and both GameCube gates', t => runFixture(t, 'adapter'));
 test('field control drains both slots and fences guest stops before resuming',

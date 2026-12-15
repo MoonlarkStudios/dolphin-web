@@ -53,10 +53,14 @@ dolphin_status dolphin_engine_wait_slot(uint32_t* was_full);
 dolphin_status dolphin_engine_continue(void);
 dolphin_status dolphin_engine_start(void);
 dolphin_status dolphin_engine_drain(void);
+
+// Publish the latest locked pad snapshot. A field already running may see
+// this update. The sequence identifies the input sample, not a queued VI.
 dolphin_status dolphin_engine_pad(uint32_t port, const dolphin_pad* pad, uint32_t sequence);
 
-// Borrow the software image only while drained. Audio goes to caller-owned
-// storage in interleaved stereo frames. The frontend handles short pulls.
+// Reading the software image drains the CPU. Its borrowed pixels expire on
+// the next start, reset, load or stop. Audio goes to caller-owned storage in
+// interleaved stereo frames. The frontend handles short pulls.
 dolphin_status dolphin_engine_frame(dolphin_frame* frame);
 dolphin_status dolphin_engine_mix(int16_t* pcm, uint32_t frames, uint32_t* written);
 
