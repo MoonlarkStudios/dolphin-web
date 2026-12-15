@@ -2,6 +2,68 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 3P guest execution stalls
+
+The worker showed two patterns. In scene A under lighter host load, slow fields clustered immediately after the adapter stopped the guest. During high host load, both scenes also had many slow fields with no stop. The production scheduler is unchanged.
+
+| Scene on two cores | Peak host CPU | Slow following a stop | Slow without a stop |
+| --- | ---: | ---: | ---: |
+| A · worker 1 | 11.5% | 63 of 211 | 5 of 1,229 |
+| A · worker 2 | 16.1% | 63 of 215 | 6 of 1,225 |
+| A · worker 3 | 98.6% | 92 of 187 | 204 of 1,253 |
+| B · worker 1 | 11.6% | 3 of 21 | 2 of 1,419 |
+| B · worker 2 | 98.0% | 2 of 17 | 100 of 1,423 |
+| B · worker 3 | 100.0% | 1 of 4 | 448 of 1,436 |
+
+**Scene A.** In the first two runs, 126 of 426 fields after a stop were slow (29.6%), compared with 11 of 2,454 without a stop (0.45%). Across those 126 fields, 1.46 seconds elapsed between the stopped boundary and the request to resume. The guest thread can still be working during part of that time. Short fields can empty the queue just before an expensive field, so the association alone cannot establish the cost of stopping.
+
+**Scene B.** In the third run, the guest thread used 14.54 seconds of CPU over 23.61 seconds of slow fields. Only 14 ms elapsed before a resume request. At least 9.06 seconds of off-CPU time fell outside the resume spans. The fifth 240-field period alone had 158 slow fields, all without a stop. The same pattern appeared in A's last period with 105 of 123 slow fields occurring without a stop.
+
+The linked player recorded zero throttle sleep and zero FlushGpu time during slow fields. The trace separates CPU execution from time off CPU, but cannot separate preemption from blocking. A useful next test would measure the time from a resume request until the guest runs again, alongside waits within continuous fields.
+
+<details>
+<summary>All 18 measurements and controls</summary>
+
+The same two NTSC checkpoints ran in fresh Chromium 145 processes on the Phase 3I Linux host. Each run used 300 warmup fields and 1,440 measured fields. Slow means over twice the emulated field duration, about 33.37 ms. All nine runs per scene matched on controller hash, poll count, arithmetic mode and the six guest clock spans within tolerance.
+
+Each process and its children could use all 24 logical CPUs or one logical CPU on each of two physical cores. Whole-machine CPU use was sampled once per second over each benchmark process, including launch and teardown. Host load varied independently of affinity. Neither the standalone references nor the untraced controls reproduced every load level. These samples cannot rank the players or establish tracing overhead.
+
+The first batch paired the worker and standalone player in alternating order. The second reversed the worker trial order and paired each with an untraced control. The final two-core worker runs checked variability after high load in the second batch. The largest difference between native and trace elapsed time at a field boundary was about 4.355 ms. Native times classify slow fields.
+
+### Guest thread traces
+
+All times in the last four columns are totals over slow fields in milliseconds. Time before a resume can overlap guest CPU time. The final column gives the lower bound on off-CPU time outside those spans. The [trace guide](#tracing-slow-guest-fields) explains the clocks and how to reproduce the comparison.
+
+| Scene | Player | CPUs | Speed | P99 ms | Slow | After stop | Wall | CPU | Before resume | Off CPU outside resume, min |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | Worker 1 | All | 95.93% | 23.07 | 3 | 3 | 107.3 | 84.8 | 22.1 | 0.4 |
+| A | Worker 2 | All | 93.84% | 24.75 | 5 | 1 | 185.8 | 179.9 | 4.5 | 1.4 |
+| A | Standalone | All | 91.90% | 25.04 | 1 | 0 | 35.3 | 35.2 | 0.0 | 0.2 |
+| A | Worker 1 | Two | 98.28% | 43.56 | 68 | 63 | 2673.6 | 1699.2 | 757.7 | 216.7 |
+| A | Worker 2 | Two | 97.53% | 43.43 | 69 | 63 | 2744.0 | 1795.6 | 699.6 | 248.9 |
+| A | Worker 3 | Two | 75.57% | 74.32 | 296 | 92 | 14846.1 | 10549.6 | 770.3 | 3526.2 |
+| A | Standalone | Two | 99.42% | 37.31 | 30 | 0 | 1155.3 | 1025.9 | 0.0 | 129.4 |
+| B | Worker 1 | All | 99.97% | 23.72 | 4 | 4 | 145.2 | 117.4 | 27.0 | 0.8 |
+| B | Worker 2 | All | 99.48% | 24.15 | 2 | 1 | 78.7 | 68.9 | 2.8 | 7.0 |
+| B | Standalone | All | 100.04% | 22.68 | 1 | 0 | 35.6 | 35.3 | 0.0 | 0.3 |
+| B | Worker 1 | Two | 93.42% | 28.33 | 5 | 3 | 189.6 | 129.1 | 23.4 | 37.0 |
+| B | Worker 2 | Two | 79.03% | 55.07 | 102 | 2 | 4587.3 | 3178.4 | 17.0 | 1391.9 |
+| B | Worker 3 | Two | 51.00% | 79.64 | 449 | 1 | 23614.4 | 14540.0 | 14.0 | 9060.3 |
+| B | Standalone | Two | 97.31% | 29.05 | 7 | 0 | 313.0 | 185.8 | 0.0 | 127.2 |
+
+### Untraced worker controls
+
+These four runs used the same profiling binaries with User Timing marks disabled.
+
+| Scene | CPUs | Speed | P99 ms | Slow fields | Peak host CPU |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A | All | 96.11% | 24.51 | 4 | 13.9% |
+| A | Two | 94.78% | 52.51 | 116 | 33.1% |
+| B | All | 99.89% | 24.38 | 2 | 12.9% |
+| B | Two | 71.30% | 70.38 | 151 | 99.5% |
+
+</details>
+
 ## Phase 3O playback under CPU contention
 
 Average guest speed can hide short stalls. Scene A ran near 96% speed with either CPU allocation in the linked player. Restricting the benchmark to two physical cores raised its count of slow fields from 3 to 82. Scene B showed a smaller change.
