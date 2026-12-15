@@ -3,6 +3,24 @@ import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 import {browserDelta, gpuBudgets, installProfile, observeStandalone, setGpuBudget} from './profile.mjs';
 import {measureCanvas} from './measure-canvas.mjs';
+import {beginReplayBudget, installReplayBudget} from './replay-budget.mjs';
+
+test('the guest replay experiment reads the active worker budget and monotonic counter deltas', async () => {
+  const assets = new Map();
+  installReplayBudget(assets, () => 'let wgpuReplayBudgetMs = 0;');
+  const [[path, asset]] = assets;
+  const stats = {replayBudgetYieldCount:2, replayBudgetDeadlineReachedCount:4, replayBudgetAtomicOverrunCount:1};
+  const realm = {webGpuCausalStats:stats};
+  runInNewContext(asset.body, realm);
+  const worker = {url:() => 'http://localhost' + path, evaluate:() => realm.readReplayBudget()};
+  const page = {workers:() => [worker]};
+  const end = await beginReplayBudget(page);
+  stats.replayBudgetYieldCount += 3;
+  assert.deepEqual(await end(), {budgetMs:4, yields:3, deadlines:0, overruns:0});
+  stats.replayBudgetAtomicOverrunCount = 0;
+  await assert.rejects(end, /Invalid replay counter/);
+  await assert.rejects(beginReplayBudget({workers:() => []}), /one WebGPU replay worker/);
+});
 
 const baseline = {
   times:{Timestamp:20, TaskDuration:6, ThreadTime:4},

@@ -9,6 +9,7 @@ import { observeAudioSchedule } from './audio-schedule.mjs';
 import { measureSegments, segmentCount, summarizeStability } from './stability.mjs';
 import { guestAssets, guestControls, compareGuest, measureGuest } from './guest.mjs';
 import { beginGuestTrace } from './guest-trace.mjs';
+import { beginReplayBudget, installReplayBudget } from './replay-budget.mjs';
 import { beginBrowserProfile, gpuBudgets, installProfile, observeStandalone, setGpuBudget } from './profile.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
 import { chromiumOptions, requireHardware } from './chromium.mjs';
@@ -35,7 +36,9 @@ const control = process.env.BENCH_CONTROL;
 const directTargets = ['emulatorjs-webgpu', 'emulatorjs-worker'];
 const controls = new Map([['inline-jit', ['webgpu']]]);
 for (const key of gpuBudgets.keys()) controls.set(key, directTargets);
-if (guest) for (const key of guestControls.keys()) controls.set(key, ['emulatorjs-worker']);
+if (guest) {
+  for (const key of [...guestControls.keys(), 'replay-4']) controls.set(key, ['emulatorjs-worker']);
+}
 if (control !== undefined && (!profile || targets.some(t => !controls.get(control)?.includes(t))))
   throw Error('Invalid BENCH_CONTROL for this profile and target. See BENCHMARK.md.');
 if (profile !== undefined && (!['on', 'no-capture', 'guest', 'stability'].includes(profile) ||
@@ -132,6 +135,7 @@ async function trial(target, url, browser) {
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   const errors = [];
   const assets = guest && guestAssets(linked, traceGuest);
+  if (control === 'replay-4') installReplayBudget(assets);
   const result = Promise.withResolvers();
   let optionalCacheAbsent = false;
   await ctx.route('**/*', route => {
@@ -231,6 +235,7 @@ async function measureSegment(target, page, browser, cdp, result) {
   if (!guest) await page.waitForTimeout(5000);
   const gpuStats = () => page.evaluate(() => window.EJS_emulator.Module.presentation.stats);
   const before = gpuMode && await gpuStats();
+  const replay = control === 'replay-4' && await beginReplayBudget(page);
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
   const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control), trace)
@@ -249,6 +254,7 @@ async function measureSegment(target, page, browser, cdp, result) {
     const direct = target === 'emulatorjs-webgpu' || target === 'emulatorjs-worker';
     if (before.direct !== direct || after.direct !== direct) throw Error('Wrong presentation path');
     const gpu = {direct};
+    if (replay) gpu.replay = await replay();
     if (segments > 1) gpu.epoch = before.epoch;
     if (stability) {
       for (const key of ['dropped', 'byTimer', 'byLate', 'byNoBeginFrame']) {

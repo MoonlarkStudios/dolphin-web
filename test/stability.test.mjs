@@ -45,11 +45,18 @@ test('the Web Audio probe tracks offsets, playback rates, cancelled buffers and 
     start() {}
     stop() {}
   }
-  const core = {AL:{currentCtx:{audioCtx:context}}, _DolphinWeb_AudioStats:() => JSON.stringify(driver),
+  function getSourceParam(api, id) {
+    assert.equal(this, core.AL);
+    return id;
+  }
+  const core = {AL:{currentCtx:{audioCtx:context}, getSourceParam}, _DolphinWeb_AudioStats:() => JSON.stringify(driver),
     UTF8ToString:value => value};
   const window = {EJS_emulator:{Module:core}};
   runInNewContext('(' + observeAudioSchedule + ')()', {window, AudioBufferSourceNode:Source});
   const end = window.beginAudioAudit();
+  assert.equal(core.AL.getSourceParam('alGetSourcei', 2, 0x1010), 2);
+  core.AL.getSourceParam('alGetSourcei', 2, 0x1016);
+  core.AL.getSourceParam('alGetSourcef', 2, 0x1010);
   new Source().start(1, 0.5);
   const cancel = new Source();
   cancel.start(1.25);
@@ -58,11 +65,15 @@ test('the Web Audio probe tracks offsets, playback rates, cancelled buffers and 
   future.start(1.75);
   future.stop();
   context.currentTime = 2;
-  const {intervals} = end();
+  const {intervals, stateQueries} = end();
+  assert.equal(stateQueries, 1);
+  assert.equal(core.AL.getSourceParam, getSourceParam);
+  assert.throws(window.beginAudioAudit(), /No OpenAL source state queries/);
   assert.deepEqual(Array.from(intervals, i => i.end), [1.25, 1.5]);
   const finish = window.beginAudioAudit();
   context.dispatchEvent(new Event('statechange'));
   assert.throws(finish, /context changed/);
+  assert.equal(core.AL.getSourceParam, getSourceParam);
 });
 const audio = {from:1, to:2, before:driver, after:{...driver, submitted:110, rejected:2}, intervals:[
   {at:1.5, end:1.9, queued:1.47, signal:true},

@@ -335,6 +335,7 @@ Compare `windows[].changedHz` with `windows[].newHz` to see how the rate of samp
 - [Audio coverage](test/audio-schedule.mjs) merges scheduled Web Audio buffer intervals, including cancellations and overlaps. `uncoveredMs` counts time with no buffer scheduled on the OpenAL context clock. Lead measures how far ahead a buffer was scheduled. Actual speaker latency, audible glitches and the fidelity of repeated sound require separate checks.
 - `audio.driver` counts stereo frames submitted, rejected and discarded during suspension at the output rate. Added and trimmed frames use the mixer's 48 kHz rate. A restart counts a stopped source that had already started playing. The test rejects a changed or suspended context, resets and an entirely silent sample.
 - `audio.driver.limited` counts pulls reduced to fit the available slots. `refills` counts pulls that exceeded the normal one-third correction during recovery. A pull can satisfy both conditions. Older players omit both counters.
+- `audio.stateQueries` counts calls to `alGetSourcei(AL_SOURCE_STATE)` in the Playwright observation window. The pinned OpenAL driver makes one per successful queue submission. A submission may contain multiple 256-frame packets. Each packet still needs a Web Audio buffer.
 - [Presentation timing](test/presentation.mjs) uses the replay worker's swap timestamps and frame tags. `newHz` counts new tags per wall second. A repeated tag, a dropped swap and an unchanged sampled image represent different events. The browser independently samples canvas changes. Both gap distributions include the time before the first change and after the last. Neither probe measures physical monitor refresh.
 
 ### Repeating an active section
@@ -422,8 +423,11 @@ For a single-variable comparison set `BENCH_CONTROL` on the `emulatorjs-worker` 
 | `early-resume` | After a stop, poll input and confirm that the CPU stopped, then restart it before dispatching video and audio. This overlaps output with the next field, as already happens when the guest keeps running. |
 | `wake-slot` | Signal the waiting RetroArch worker when the guest frees a slot in the two-field queue. The wait still times out after 1 ms to service host jobs and Emscripten proxies. |
 | `regshape-x64` | Set the pinned JIT's x64 register strategy bit (28). Keep the existing interpreter policy and arithmetic mode. |
+| `replay-4` | Apply the pinned GPU decoder's 4 ms soft budget to a Playwright copy of the staged replay worker. Read `gpu.replay` at the edges of the browser profile, including warmup. |
 
 The two scheduling controls retain the limit of one guest field per `retro_run`. Guest playback overrides controller input and skips canvas and audio coverage checks. Qualify those paths separately before promoting a control to the player.
+
+The GPU budget changes how the decoder scans for complete render passes. `deadlines` counts budget deadlines reached, `yields` counts voluntary yields and `overruns` counts work that ran past the deadline without a safe place to yield. Timing differences can also come from scanning or clock reads. This control operates independently of the FIFO idle settings.
 
 <details>
 <summary>Compare guest recordings across CPU limits</summary>

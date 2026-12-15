@@ -30,16 +30,28 @@ export function observeAudioSchedule() {
     const before = snapshot();
     const context = current();
     if (context?.state !== 'running') throw Error('OpenAL is not running');
+    // Emscripten 5.0.7 forwards alGetSourcei here. The pinned driver queries
+    // AL_SOURCE_STATE once per successful queue submission. Count just those
+    // calls, independently of the Web Audio nodes scheduled for each packet.
+    const {AL} = core;
+    const {getSourceParam} = AL;
+    let stateQueries = 0;
+    AL.getSourceParam = function(api, id, param) {
+      if (api === 'alGetSourcei' && param === 0x1010) ++stateQueries;
+      return getSourceParam.apply(this, arguments);
+    };
     const from = context.currentTime;
     let transitions = 0;
     const changed = () => ++transitions;
     context.addEventListener('statechange', changed);
     return () => {
+      AL.getSourceParam = getSourceParam;
       context.removeEventListener('statechange', changed);
       if (current() !== context || context.state !== 'running' || transitions)
         throw Error('OpenAL context changed during measurement');
       const to = context.currentTime;
-      return {from, to, before, after:snapshot(),
+      if (!stateQueries) throw Error('No OpenAL source state queries observed');
+      return {from, to, before, after:snapshot(), stateQueries,
         intervals:intervals.filter(r => r.at < to && r.end > from && r.end > r.at)};
     };
   };
@@ -88,5 +100,5 @@ export function summarizeAudio(sample) {
     driver[name] = value;
   }
   if (!driver.submitted || driver.suspended || driver.resets) throw Error('Interrupted OpenAL output');
-  return {driver, ...coverage};
+  return {driver, stateQueries:sample.stateQueries, ...coverage};
 }
