@@ -1,0 +1,28 @@
+# wasm-dolphin/src/upstream-discio-worker.js
+# SHA256 c0e33bb973494e1dffa22f1f8a01d8be81e0f82e35ec78546eb10c2b5547c5ac
+# Reuse the command decoder and send completed swaps to the display adapter.
+--- a/upstream-discio-worker.js
++++ b/upstream-discio-worker.js
+@@ -1498,5 +1498,5 @@
+
+ // Timed for replayBusy (its synchronous part: src/occupancy-stats.js).
+-self.addEventListener("message", (event) => workerBusy.run(handleWorkerMessage, event));
++
+ async function handleWorkerMessage(event) {
+   const data = event.data ?? {};
+@@ -13687,5 +13687,6 @@
+   // Same queue: the copy runs before any later pass renders into f.tex.
+   wgpuVsync.shown(f);
+-  wgpuNewFrames.shown(f.tag, f.tagEpoch);
++  const kind = wgpuNewFrames.shown(f.tag, f.tagEpoch);
++  reportPresentation(kind);
+   // v3: streamed at queue time (streamWgpuVsyncFrame), not here.
+   recordPresentedFrame(f.coreFrame, f.shownVi, f.tag, f.tagEpoch);
+@@ -16560,6 +16561,5 @@
+             // (v3); shown and counted at the next rAF. A present with no
+             // backbuffer pass since the previous one queues nothing.
+-            queueWgpuVsyncFrame(api?.getFrame?.() ?? 0, wgpuExactCapture.currentBoot(), !hardwareInputMarkerApplied,
+-              presentFrameTag, presentFrameTagEpoch);
++            presentLibretro(presentFrameTag, presentFrameTagEpoch);
+           } else {
+             if (streamCapture.active && !hardwareInputMarkerApplied) streamCapture.offerCanvas(renderCanvas, api?.getFrame?.() ?? 0);

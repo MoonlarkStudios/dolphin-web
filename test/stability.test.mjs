@@ -62,7 +62,11 @@ test('OpenAL schedule counts both window edges, merges overlap and ignores cance
 test('the timing probe waits for delayed swaps without extending audio, guest or video time', async () => {
   let now = 0, index = 0, observe;
   const runtime = {
-    async flushDolphinPresent() {
+    observe(fn) {
+      this.onDolphinPresent = fn;
+      return () => { delete this.onDolphinPresent; };
+    },
+    async flush() {
       assert.equal(observe, undefined);
       await Promise.resolve();
       now += 100;
@@ -80,7 +84,7 @@ test('the timing probe waits for delayed swaps without extending audio, guest or
     ticks:() => now, stick() {}, audioRunning:() => true
   };
   const result = await runInNewContext('(' + measureCanvas + ')({seconds:4,clockHz:1000})', {
-    window:{scene, EJS_emulator:{Module:runtime}, beginAudioAudit:() => () => ({end:now})},
+    window:{scene, EJS_emulator:{Module:{presentation:runtime}}, beginAudioAudit:() => () => ({end:now})},
     performance:{timeOrigin:1000, now:() => now}, document:{createElement:() => video},
     OffscreenCanvas:class {
       getContext() {

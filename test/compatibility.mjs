@@ -38,7 +38,7 @@ function observeAudio() {
 export async function observeOpening(seconds) {
   const e = window.EJS_emulator;
   const {Module:c, gameManager:m} = e;
-  const gpu = c.dolphinGPU;
+  const gpu = c.presentation.stats;
   const ticks = () => {
     if (!c._DolphinWeb_SyncField()) return NaN;
     return (c._GetCoreTicksHigh() >>> 0) * 2**32 + (c._GetCoreTicksLow() >>> 0);
@@ -92,6 +92,7 @@ export async function runDisc(url, file, inspect, timeoutMs) {
     page.on('console', msg => {
       if (/Dolphin Libretro:|block not installed|Aborted\(/.test(msg.text())) track('core-error');
     });
+    await page.addInitScript(() => { window.EJS_dolphinDiagnostics = true; });
     await page.addInitScript(observeDiscWrite);
     await page.addInitScript(observeAudio);
     await page.goto(url);
@@ -104,7 +105,7 @@ export async function runDisc(url, file, inspect, timeoutMs) {
     const bootMs = Math.round(performance.now() - start);
     const loaded = await page.evaluate(() => {
       const e = window.EJS_emulator;
-      const gpu = e?.Module?.dolphinGPU;
+      const gpu = e?.Module?.presentation?.stats;
       return e?.started && e.getCore() === 'dolphin' && gpu?.active && gpu.direct && window.discWrite;
     });
     if (!loaded) return {status:'boot-failed'};

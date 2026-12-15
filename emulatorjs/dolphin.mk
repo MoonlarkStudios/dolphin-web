@@ -12,12 +12,14 @@ frontend: $(RARCH_OBJ)
 	@echo "Built $(words $(RARCH_OBJ)) RetroArch objects"
 
 $(OBJDIR)/runloop.o: $(OUT)/runloop.c
+$(OBJDIR)/retroarch.o: $(OUT)/retroarch.c
+$(OBJDIR)/runloop.o $(OBJDIR)/retroarch.o:
 	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(CFLAGS) $(DEFINES) -c -o $@ $<
+	$(Q)$(CC) $(CFLAGS) $(DEFINES) -c -o $@ $(OUT)/$(notdir $(@:.o=.c))
 
 $(OBJDIR)/frontend/drivers/platform_emulatorjs.o: $(OUT)/platform_emulatorjs.c
 $(OBJDIR)/input/drivers/emulatorjs_input.o: $(OUT)/emulatorjs_input.c
-$(OBJDIR)/audio/drivers/openal.o: $(OUT)/openal.c $(OUT)/../emulatorjs/openal.h $(OUT)/../emulatorjs/pacing.h
+$(OBJDIR)/audio/drivers/openal.o: $(OUT)/openal.c $(OUT)/../emulatorjs/platform/openal.h $(OUT)/../emulatorjs/platform/pacing.h $(OUT)/../emulatorjs/platform/browser.h
 $(OBJDIR)/frontend/drivers/platform_emulatorjs.o $(OBJDIR)/input/drivers/emulatorjs_input.o $(OBJDIR)/audio/drivers/openal.o:
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) $(DEFINES) -iquote $(dir $(patsubst $(OBJDIR)/%,%,$@)) -iquote $(OUT)/../emulatorjs -c -o $@ $(OUT)/$(notdir $(@:.o=.c))

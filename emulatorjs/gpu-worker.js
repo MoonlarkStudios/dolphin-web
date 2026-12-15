@@ -3,6 +3,7 @@
 const frameBytes = 640 * 480 * 4;
 const slots = [];
 let direct = false;
+let reportSwaps = false;
 let epoch = 0;
 let serial = 0;
 let stopped = false;
@@ -30,6 +31,7 @@ self.onmessage = async ({data}) => {
         // The vsync texture pool preserves render passes across command drains.
         wgpuPresentVsync = true;
         direct = data.canvas !== null;
+        reportSwaps = direct && data.diagnostics === true;
         renderCanvas = data.canvas ?? new OffscreenCanvas(640, 480);
         renderGpu = await createWebGpuPresenter(renderCanvas);
         renderBackend = 'webgpu';
@@ -67,6 +69,14 @@ self.onmessage = async ({data}) => {
     gpuError(error);
   }
 };
+
+// The renderer has already presented when this hook runs. Normal direct
+// playback does not allocate, timestamp or send a message for every swap.
+function reportPresentation(kind) {
+  if (!reportSwaps) return;
+  self.postMessage({type:'presented', ...frameStats(), kind, at:performance.timeOrigin + performance.now(),
+    dropped:wgpuVsync.stats.dropped, ...wgpuPresentVsyncStats});
+}
 
 function frameStats(pending = 0) {
   const {drawIdx, draw, present, missPipe, missBg, skipDraw} = webGpuExecStats;

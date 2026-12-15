@@ -4,7 +4,7 @@
 #include <libretro.h>
 #include <emscripten/emscripten.h>
 #include <emscripten/threading.h>
-#include <emscripten/proxying.h>
+#include "frontend.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -79,11 +79,10 @@ retro_audio_sample_batch_t batch;
 std::array<bool, 4> plugged{true, false, false, false};
 bool initialized, loaded, failed, pal;
 bool abandoned;
-em_proxying_queue* frontend_queue;
+core_frontend host{};
 bool webgpu, direct_video, field_pending;
 bool sent_placeholder;
 unsigned sample_remainder, input_sequence;
-unsigned (*audio_demand)(unsigned) = nullptr;
 std::uint32_t last_frame;
 std::array<std::uint32_t, max_width * max_height> pixels;
 unsigned width, height;
@@ -264,7 +263,7 @@ void mix_audio() {
   sample_remainder += sample_rate * (pal ? 1 : 1001);
   const unsigned nominal = sample_remainder / numerator;
   sample_remainder %= numerator;
-  const unsigned frames = audio_demand ? audio_demand(nominal) : nominal;
+  const unsigned frames = host.audio_frames ? host.audio_frames(nominal) : nominal;
   if (frames > static_cast<unsigned>(AudioBufferFrames())) {
     shutdown("Mixer buffer too small");
     return;
@@ -279,14 +278,21 @@ void mix_audio() {
   }
 }
 
-// RetroArch's GL context, OpenAL and DOM input queues belong to the runtime
-// thread. The standalone Libretro host already runs on its runtime thread.
-template<void (*callback)()>
-void frontend() {
-  if (emscripten_is_main_runtime_thread()) return callback();
-  if (!emscripten_proxy_sync(frontend_queue, emscripten_main_runtime_thread_id(),
-                            [](void*) { callback(); }, nullptr))
-    shutdown("Frontend proxy failed");
+// Video and audio always have the same owner. Keep the input poll early,
+// then publish both outputs in order with one synchronous dispatch.
+template<class Callback>
+bool frontend(Callback callback) {
+  if (libretro_host::invoke(host, callback)) return true;
+  shutdown("Frontend proxy failed");
+  return false;
+}
+
+bool output(RunTimer& timer) {
+  return frontend([&] {
+    present();
+    timer.mark(profile.video);
+    mix_audio();
+  });
 }
 
 struct TemporaryFile {
@@ -329,11 +335,6 @@ extern "C" std::uint32_t* DolphinWeb_EnableWebGPU(unsigned features, int direct)
 
 ENTRY void retro_init() {
   if (initialized) return;
-  // Lifetime of the runtime. Only the linked worker uses this queue.
-  if (direct_video && !frontend_queue) {
-    frontend_queue = em_proxying_queue_create();
-    if (!frontend_queue) return shutdown("Cannot allocate frontend queue");
-  }
   if (!webgpu) SetVideoBackend("Software Renderer");
   SetCpuCore("cached");
   // Match the pinned src/core-host.js defaults. A zero mask opts into
@@ -404,14 +405,14 @@ extern "C" int DolphinWeb_CanRunWorker() {
   return direct_video && loaded && !failed;
 }
 
-extern "C" void DolphinWeb_PumpFrontend() {
-  if (frontend_queue) emscripten_proxy_execute_queue(frontend_queue);
+extern "C" int DolphinWeb_Ready() {
+  return loaded && !failed;
 }
 
-// The linked worker can request extra samples to recover a low output queue.
-// Ordinary Libretro hosts always receive the exact rational field cadence.
-extern "C" void DolphinWeb_SetAudioDemand(unsigned (*demand)(unsigned)) {
-  audio_demand = demand;
+extern "C" int DolphinWeb_AttachFrontend(const core_frontend* frontend) {
+  if (initialized || loaded || !frontend) return 0;
+  host = *frontend;
+  return 1;
 }
 
 ENTRY void retro_run() {
@@ -431,16 +432,14 @@ ENTRY void retro_run() {
       return;
     }
     timer.mark(profile.queue);
-    frontend<update_pads>();
+    if (!frontend(update_pads)) return;
     timer.mark(profile.pads);
     unsigned running = 1;
     if (direct_fields.compare_exchange_strong(running, 2)) {
       if (profile.active) ++profile.continued;
       PumpHostJobs();
       timer.mark(profile.sync);
-      frontend<present>();
-      timer.mark(profile.video);
-      frontend<mix_audio>();
+      if (!output(timer)) return;
       timer.mark(profile.audio);
       return;
     }
@@ -462,9 +461,7 @@ ENTRY void retro_run() {
     start_field();
     if (!finish_field()) return;
   }
-  frontend<present>();
-  timer.mark(profile.video);
-  frontend<mix_audio>();
+  if (!output(timer)) return;
   timer.mark(profile.audio);
   if (webgpu && !failed) start_field();
   timer.mark(profile.resume);
@@ -492,7 +489,7 @@ extern "C" const char* DolphinWeb_Profile(int begin) {
 ENTRY void retro_reset() {
   if (!loaded || failed || !finish_field()) return;
   if (!ResetCore()) return shutdown("Reset failed");
-  MAIN_THREAD_EM_ASM({ Module['_DolphinWeb_ClearAudio']?.(); });
+  if (host.timeline_changed) host.timeline_changed(CORE_RESET);
 }
 
 // Fence direct diagnostic reads outside Libretro (ticks and controller state).
@@ -517,22 +514,10 @@ ENTRY void retro_unload_game() {
   // Leave their resources alone until the host discards the entire instance.
   if (stopped) field_hook.reset();
   loaded = false;
-  if (stopped && webgpu) EM_ASM({ if (Module['stopDolphinGPU']) Module['stopDolphinGPU'](); });
-  // RetroArch can switch to its dummy core after a fatal error. Let the host
-  // retire the game UI once the current frame finishes unwinding.
-  if (failed && emscripten_is_main_browser_thread()) {
-    EM_ASM({
-      const retire = !$0;
-      queueMicrotask(() => {
-        if (retire) Module['PThread'].terminateAllThreads();
-        Module['onDolphinStop']?.();
-      });
-    }, stopped);
-  }
+  if (host.unloaded) host.unloaded(stopped, failed);
 }
 ENTRY void retro_deinit() {
   retro_unload_game();
-  audio_demand = nullptr;
   initialized = false;
   plugged = {true, false, false, false};
 }
@@ -571,11 +556,10 @@ ENTRY bool retro_unserialize(const void* data, size_t size) {
   const auto* payload = static_cast<const unsigned char*>(data) + sizeof(header);
   const bool wrote = std::fwrite(payload, 1, header.length, file) == header.length;
   if (std::fclose(file) != 0 || !wrote || !control(Load)) return false;
-  MAIN_THREAD_EM_ASM({ Module['_DolphinWeb_ClearAudio']?.(); });
   // The frontend clock continues across a rewind. Preserve the fractional
   // output sample and discard any duplicate image from the previous timeline.
   pixels.fill(0);
-  if (webgpu) MAIN_THREAD_EM_ASM({ if (Module['resetDolphinGPU']) Module['resetDolphinGPU'](); });
+  if (host.timeline_changed) host.timeline_changed(CORE_RESTORED);
   return true;
 }
 

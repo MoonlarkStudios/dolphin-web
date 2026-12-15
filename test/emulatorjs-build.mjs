@@ -17,6 +17,18 @@ test('adapter handles field rates, audio demand, late control and both GameCube 
   }
 });
 
+test('a 72 Hz core can quit on a worker while the browser ticks or pauses', t => {
+  const dir = fixture(t);
+  mkdirSync(join(dir, 'emscripten'));
+  for (const name of ['atomic', 'emscripten', 'threading', 'proxying'])
+    writeFileSync(join(dir, 'emscripten', name + '.h'), '// Emulated by browser-loop.c\n');
+  const exe = join(dir, 'browser-loop');
+  execFileSync('cc', ['-std=c11', '-pthread', '-Wall', '-Wextra', '-Werror',
+    '-I', dir, '-Ivendor/libretro-common/include', 'test/browser-loop.c', '-o', exe]);
+  execFileSync(exe, [], {timeout:5000});
+  execFileSync(exe, ['tick'], {timeout:5000});
+});
+
 test('only an uncached, whole, local Dolphin response is handed to MEMFS by reference', async () => {
   const window = {};
   runInNewContext(readFileSync('emulatorjs-build/emulator.js', 'utf8'), {window, File});
@@ -90,4 +102,19 @@ test('an older archive cannot qualify a new build', t => {
   copyFileSync('emulatorjs-build/dolphin_libretro.wasm', join(out, 'dolphin_libretro.wasm'));
   writeFileSync(join(out, 'dolphin_libretro.js'), 'different');
   assert.match(inspect().stderr, /Archive does not match .*dolphin_libretro\.js/);
+});
+
+test('even an early checkout failure invalidates the previous guest profile', t => {
+  const cwd = fixture(t);
+  const guest = join(cwd, 'emulatorjs-build/guest');
+  mkdirSync(guest, {recursive:true});
+  mkdirSync(join(cwd, 'scripts'));
+  mkdirSync(join(cwd, 'emulatorjs'));
+  copyFileSync('scripts/build-emulatorjs.py', join(cwd, 'scripts/build-emulatorjs.py'));
+  copyFileSync('emulatorjs/revisions.json', join(cwd, 'emulatorjs/revisions.json'));
+  writeFileSync(join(guest, 'digests.json'), '{}');
+  const result = spawnSync('python3', ['-B', 'scripts/build-emulatorjs.py', '--guest-profile'], {cwd, encoding:'utf8'});
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Expected EmulatorJS/);
+  assert.equal(existsSync(join(guest, 'digests.json')), false);
 });

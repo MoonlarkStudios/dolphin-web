@@ -6,10 +6,11 @@ import { gameManagerBindings } from '../scripts/emulatorjs.mjs';
 
 const post = readFileSync('emulatorjs/startup.js', 'utf8');
 
-function fixture(capacity = 64 * 1024 * 1024, worker = false, drain = true) {
+function fixture(loaded = true, worker = false, drain = true) {
   const events = [];
   const boot = Promise.withResolvers();
   const scope = {
+    clearInterval,
     document: {addEventListener() {}, removeEventListener() {}},
     EJS_dolphinWebGPU: {worker},
     EJS_Runtime: async () => ({
@@ -18,7 +19,9 @@ function fixture(capacity = 64 * 1024 * 1024, worker = false, drain = true) {
       _DolphinWeb_SyncField() { events.push('sync'); return Number(drain); },
       cwrap: name => value => { events.push([name, value]); return value; },
       callMain(args) { events.push(args[0]); return boot.promise; },
-      _retro_serialize_size() { return capacity; },
+      _DolphinWeb_BindFrontend() { return 1; },
+      _DolphinWeb_Ready() { return loaded; },
+      _retro_serialize_size() { return 0; },
       pauseMainLoop() { events.push('pause'); },
       resumeMainLoop() { events.push('resume'); }
     })
@@ -62,8 +65,8 @@ test('a pending pause wins over an early resume, and a rejected boot never resum
 });
 
 test('RetroArch returning without a loaded game keeps the loop stopped', async () => {
-  for (const [exit, capacity] of [[0, 0], [1, 64 * 1024 * 1024]]) {
-    const { events, boot, runtime } = fixture(capacity);
+  for (const [exit, loaded] of [[0, false], [1, true]]) {
+    const { events, boot, runtime } = fixture(loaded);
     const core = await runtime;
     const ready = core.callMain(['/bad.iso']);
     core.resumeMainLoop();
@@ -74,6 +77,19 @@ test('RetroArch returning without a loaded game keeps the loop stopped', async (
   }
 });
 
+test('a lost renderer cancels suspended boot and ignores late completion', async () => {
+  const {events, boot, runtime} = fixture(true, true);
+  const core = await runtime;
+  core.PThread = {terminateAllThreads() { events.push('retire'); }};
+  const ready = core.callMain(['/disc.iso']);
+  core.resumeMainLoop();
+  core.retireDolphin();
+  await assert.rejects(ready, /retired/);
+  boot.resolve(0);
+  core.resumeMainLoop();
+  assert.deepEqual(events, ['/disc.iso', 'pause', 'pause', 'retire']);
+});
+
 test('the Emscripten factory in a pthread worker is left alone', () => {
   const factory = () => {};
   const scope = {EJS_Runtime: factory};
@@ -81,7 +97,7 @@ test('the Emscripten factory in a pthread worker is left alone', () => {
   assert.equal(scope.EJS_Runtime, factory);
 });
 
-test('worker starts after boot and fences GameManager, diagnostics and browser pause', async () => {
+test('worker starts without save support and fences GameManager, diagnostics and browser pause', async () => {
   const {events, boot, runtime} = fixture(undefined, true);
   const core = await runtime;
   const call = core.cwrap('load_state');
@@ -133,11 +149,15 @@ test('worker failures prevent resume and unsafe access to a running core', async
     const {events, boot, runtime} = fixture(undefined, true);
     const core = await runtime;
     core._DolphinWeb_Loop = begin => Number(start && begin);
+    core.PThread = {terminateAllThreads() { events.push('retire'); }};
+    core.presentation = {stop() { events.push('stop'); }};
+    core.AL = {currentCtx:{audioCtx:{async close() { events.push('close'); }}}};
     const ready = core.callMain([]);
     core.resumeMainLoop();
     boot.resolve(0);
     if (!start) {
       await assert.rejects(ready, /Could not start/);
+      assert.deepEqual(events.slice(-3), ['retire', 'stop', 'close']);
       assert.ok(!events.includes('resume'));
     } else {
       await ready;

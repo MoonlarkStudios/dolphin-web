@@ -11,22 +11,24 @@ export async function capturePNG(canvas) {
   return new Uint8Array(await png.arrayBuffer());
 }
 
-export function startDolphinGPU(runtime, onFailure, {display = null, WorkerClass = Worker} = {}) {
+export function startDolphinGPU(runtime, onFailure, {display = null, diagnostics = false, WorkerClass = Worker} = {}) {
   const pool = new Set([...runtime.PThread.runningWorkers, ...runtime.PThread.unusedWorkers]);
   const direct = display !== null;
   const canvas = direct ? display.transferControlToOffscreen() : null;
   const worker = new WorkerClass(new URL('./replay.js', import.meta.url), {type:'module'});
-  const stats = runtime.dolphinGPU = {direct, frames:0, readbacks:0, draws:0, presents:0, epoch:0, active:false};
+  const stats = {direct, frames:0, readbacks:0, draws:0, presents:0, epoch:0, active:false};
   let address, serial = 0, closed = false;
-  let barrier, barrierId = 0;
+  let observer, barrier, barrierId = 0;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => fail('WebGPU initialization timed out'), 15000);
     function relay({data}) {
       if (data?.type === 'webgpu-cmd-ring') worker.postMessage(data);
     }
-    function stop() {
+    function stop(reason) {
       if (closed) return;
+      if (!stats.active) reject(reason ?? Error('Dolphin replay stopped before startup'));
       closed = true;
+      observer = undefined;
       clearTimeout(timer);
       stats.active = false;
       barrier?.reject(Error('Dolphin replay stopped'));
@@ -36,16 +38,14 @@ export function startDolphinGPU(runtime, onFailure, {display = null, WorkerClass
     function fail(detail) {
       if (closed) return;
       const running = stats.active;
-      stop();
       const error = new Error('Dolphin WebGPU: ' + detail);
+      stop(error);
       if (running) onFailure(error);
-      else reject(error);
     }
-    runtime.stopDolphinGPU = stop;
     // Only the timing probe waits for this acknowledgment. The last
     // synchronous guest drain can delay delivery of earlier submissions.
-    if (direct) runtime.flushDolphinPresent = async () => {
-      if (!stats.active || barrier) throw Error('Presentation barrier unavailable');
+    async function flush() {
+      if (!direct || !diagnostics || !stats.active || barrier) throw Error('Presentation barrier unavailable');
       barrier = Promise.withResolvers();
       const timeout = setTimeout(() => barrier.reject(Error('Presentation barrier timed out')), 2000);
       try {
@@ -55,9 +55,19 @@ export function startDolphinGPU(runtime, onFailure, {display = null, WorkerClass
         clearTimeout(timeout);
         barrier = undefined;
       }
-    };
-    runtime.resetDolphinGPU = () => {
-      if (stats.active) worker.postMessage({type:'restore', epoch:++stats.epoch});
+    }
+    // One presentation session owns canvas lifetime, timeline and optional
+    // timing probes. A renderer never needs to know about GameManager.
+    runtime.presentation = {
+      stats, stop, flush,
+      reset() {
+        if (stats.active) worker.postMessage({type:'restore', epoch:++stats.epoch});
+      },
+      observe(listener) {
+        if (!direct || !diagnostics || !stats.active || observer) throw Error('Presentation probe unavailable');
+        observer = listener;
+        return () => { if (observer === listener) observer = undefined; };
+      }
     };
     worker.onerror = e => fail(e.message || 'Worker error');
     worker.onmessageerror = () => fail('Invalid worker message');
@@ -98,7 +108,7 @@ export function startDolphinGPU(runtime, onFailure, {display = null, WorkerClass
             stats.skipDraw = data.skipDraw;
             if (direct) {
               for (const key of ['dropped', 'byTimer', 'byLate', 'byNoBeginFrame']) stats[key] = data[key];
-              runtime.onDolphinPresent?.(data.kind, data.at);
+              observer?.(data.kind, data.at);
             }
           }
           if (!direct) worker.postMessage({type:'recycle', slot:data.slot, pixels:data.pixels}, [data.pixels]);
@@ -109,7 +119,7 @@ export function startDolphinGPU(runtime, onFailure, {display = null, WorkerClass
       try { receive(data); } catch (error) { fail(error.message); }
     };
     try {
-      worker.postMessage({type:'init', memory:runtime.HEAPU8.buffer, canvas}, direct ? [canvas] : []);
+      worker.postMessage({type:'init', diagnostics, memory:runtime.HEAPU8.buffer, canvas}, direct ? [canvas] : []);
     } catch (error) {
       fail(error.message);
     }

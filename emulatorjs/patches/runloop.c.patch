@@ -1,0 +1,65 @@
+# ejs-retroarch/runloop.c
+# SHA256 7a766fc570344f8cd63266dfb7a3e955eed83a7d6c840fe7be65264b62a1c510
+# Guard absent core options and return a lifetime-safe empty string.
+--- a/runloop.c
++++ b/runloop.c
+@@ -8268,4 +8268,5 @@
+    size_t opt_idx;
+    size_t val_idx;
++    if (!runloop_st->core_options) return;
+     if (!core_option_manager_get_idx(runloop_st->core_options, key, &opt_idx)) {
+        printf("invalid core option %s. This is not an error.\n", key);
+@@ -8281,52 +8282,5 @@
+ }
+
+-char* get_core_options(void)
+-{
+-    int size = 10;
+-    runloop_state_t *runloop_st  = &runloop_state;
+-    int o = 0;
+-    for (int i=0; i<runloop_st->core_options->size; i++) {
+-        size_t opt_idx;
+-        struct core_option *option = (struct core_option*)&runloop_st->core_options->opts[i];
+-
+-        if (core_option_manager_get_idx(runloop_st->core_options, option->key, &opt_idx)) {
+-            if (o>0) size++;
+-            o++;
+-            size += 3;
+-            size += strlen(option->key);
+-            size += strlen(core_option_manager_get_val(runloop_st->core_options, opt_idx));
+-            int w = 0;
+-            for (int j=0; j<option->vals->size; j++) {
+-                if (w>0) size++;
+-                size += strlen(option->vals->elems[j].data);
+-                w++;
+-            }
+-        }
+-    }
+-    o = 0;
+-    char rv[size];
+-    memset(rv, '\0', sizeof(rv));
+-
+-    for (int i=0; i<runloop_st->core_options->size; i++) {
+-        size_t opt_idx;
+-        struct core_option *option = (struct core_option*)&runloop_st->core_options->opts[i];
+-
+-        if (core_option_manager_get_idx(runloop_st->core_options, option->key, &opt_idx)) {
+-            if (o>0) strcat(rv, "\n");
+-            o++;
+-            strcat(rv, option->key);
+-            strcat(rv, "|");
+-            strcat(rv, core_option_manager_get_val(runloop_st->core_options, opt_idx));
+-            strcat(rv, "; ");
+-            int w = 0;
+-            for (int j=0; j<option->vals->size; j++) {
+-                if (w>0) strcat(rv, "|");
+-                strcat(rv, option->vals->elems[j].data);
+-                w++;
+-            }
+-        }
+-    }
+-    return rv;
+-}
++char* get_core_options(void) { return ""; }
+
+ void set_video_rotation(int rotation)

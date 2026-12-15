@@ -34,7 +34,7 @@ input.onchange = async () => {
     if (!loading) return;
     loading = false;
     URL.revokeObjectURL(url);
-    window.EJS_emulator?.Module?.stopDolphinGPU?.();
+    window.EJS_emulator?.Module?.presentation?.stop();
     status.textContent = 'Startup failed. Close the player to try another disc.';
     if (webgpu && error instanceof Error) {
       console.error(error);
@@ -49,7 +49,7 @@ input.onchange = async () => {
     status.textContent = message;
     if (lostGPU) return emulator.Module.retireDolphin();
     emulator.Module.pauseMainLoop();
-    emulator.Module.stopDolphinGPU?.();
+    emulator.Module.presentation?.stop();
   };
   if (webgpu) {
     const start = async ({Module:runtime, canvas, gameManager}) => {
@@ -70,12 +70,16 @@ input.onchange = async () => {
           gameManager.screenshot = () => capturePNG(canvas);
         }
         await startDolphinGPU(runtime, error => {
-          if (loading) return fail(error);
+          if (loading) {
+            fail(error);
+            runtime.retireDolphin();
+            return;
+          }
           console.error(error);
           stop('WebGPU stopped. Close and try Software.', true);
-        }, {display:direct ? canvas : null});
+        }, {display:direct ? canvas : null, diagnostics:window.EJS_dolphinDiagnostics === true});
         window.addEventListener('pagehide', event => {
-          if (!event.persisted) runtime.stopDolphinGPU();
+          if (!event.persisted) runtime.presentation.stop();
         }, {once:true});
       } catch (error) {
         fail(error);

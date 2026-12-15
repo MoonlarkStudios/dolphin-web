@@ -55,7 +55,7 @@ async function runBrowser() {
     await unavailable.waitForFunction(() => window.EJS_emulator.failedToStart);
     assert.ok(await unavailable.evaluate(() => {
       const e = window.EJS_emulator;
-      return !e.started && !e.Module.dolphinReady && e.Module.dolphinGPU.active === false;
+      return !e.started && !e.Module.dolphinReady && e.Module.presentation.stats.active === false;
     }));
     await unavailable.close();
   }
@@ -63,17 +63,24 @@ async function runBrowser() {
   await bad.locator('output').filter({hasText:'Startup failed'}).waitFor({timeout:60000});
   assert.ok(await bad.evaluate(() => {
     const e = window.EJS_emulator;
-    return e.failedToStart && !e.started && !!e.Module.dolphinReady && !e.Module.dolphinGPU?.active &&
+    return e.failedToStart && !e.started && !!e.Module.dolphinReady && !e.Module.presentation?.stats.active &&
       e.gameManager.getFrameNum() === 0;
   }));
   await bad.close();
   const page = await ctx.newPage();
+  await page.addInitScript(() => { window.EJS_dolphinDiagnostics = true; });
   await page.addInitScript(observeDiscWrite);
   if (direct) await page.addInitScript(() => {
     window.Worker = class extends Worker {
       constructor(url, options) {
         super(url, options);
-        if (String(url).endsWith('/dolphin-webgpu/replay.js')) window.replay = this;
+        if (String(url).endsWith('/dolphin-webgpu/replay.js')) {
+          window.replay = this;
+          window.swapMessages = 0;
+          this.addEventListener('message', ({data}) => {
+            if (data.type === 'presented') ++window.swapMessages;
+          });
+        }
       }
     };
     // Verify the actual RetroArch WebGL driver as well as worker messages.
@@ -122,12 +129,12 @@ async function runBrowser() {
     await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
       null, {timeout:60000});
     assert.equal(await page.locator('output').textContent(), 'Running');
-    assert.equal(await page.evaluate(() => !!window.EJS_emulator.Module.dolphinGPU?.active), webgpu);
+    assert.equal(await page.evaluate(() => !!window.EJS_emulator.Module.presentation?.stats.active), webgpu);
     assert.equal(await page.evaluate(() => {
       const e = window.EJS_emulator;
       return e.Module.canvas !== e.canvas && getComputedStyle(e.Module.canvas).visibility === 'hidden' &&
         e.canvas.isConnected && getComputedStyle(e.canvas).visibility === 'visible' &&
-        e.canvas.width === 640 && e.canvas.height === 480 && e.Module.dolphinGPU?.direct;
+        e.canvas.width === 640 && e.canvas.height === 480 && e.Module.presentation?.stats.direct;
     }), direct);
     const write = await page.evaluate(() => window.discWrite);
     assert.ok(write?.shared, 'MEMFS did not reuse the local disc buffer');
@@ -159,7 +166,7 @@ async function runBrowser() {
       sync();
       return (c._GetCoreTicksHigh()>>>0)*2**32 + (c._GetCoreTicksLow()>>>0);
     };
-    const gpu = c.dolphinGPU;
+    const gpu = c.presentation?.stats;
     if (gpu) {
       const {probeRelaxedMadd} = await import('/data/cores/dolphin-webgpu/relaxed-madd-probe.js');
       check(c._DolphinWeb_FusedMadd() === Number(probeRelaxedMadd() === 'fused'), 'Unexpected FMA mode');
@@ -314,7 +321,12 @@ async function runBrowser() {
     const sounds = window.outputStats.nonSilent;
     m.toggleMainLoop(1);
     await until(() => ticks() > before + 350000000, 'resume');
-    await until(() => window.outputStats.nonSilent > sounds, 'new audio after resume');
+    try {
+      await until(() => window.outputStats.nonSilent > sounds, 'new audio after resume');
+    } catch (error) {
+      throw Error(error.message + ' ' + JSON.stringify({frame:frame(), state:audio.state,
+        sounds, scheduled:window.outputStats, driver:driver()}));
+    }
     const later = ticks();
     const generation = c._GetLastLoadedCheckpointGeneration();
     const epoch = gpu?.epoch;
@@ -357,14 +369,23 @@ async function runBrowser() {
   }, renderer === 'webgpu-worker');
   await page.waitForFunction(() => {
     const c = window.EJS_emulator.Module;
-    return !window.EJS_emulator.started && !c.dolphinGPU?.active && c._retro_serialize_size() === 0 &&
+    return !window.EJS_emulator.started && !c.presentation?.stats.active && c._retro_serialize_size() === 0 &&
       c.UTF8ToString(c._GetCoreStatus()) === 'Stopped';
   }, null, {timeout:20000});
   await page.locator('output').filter({hasText:'Dolphin stopped'}).waitFor();
   await closeDisc();
   if (renderer === 'webgpu-worker') {
+    // Verify the ordinary presentation path with no benchmark messages.
+    await page.evaluate(() => { window.EJS_dolphinDiagnostics = false; });
     await openDisc();
-    await page.waitForFunction(() => window.EJS_emulator.Module.dolphinGPU.frames > 5);
+    await page.waitForFunction(async () => {
+      const {canvas} = window.EJS_emulator;
+      const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      const prior = window.pngSize;
+      window.pngSize = png?.size;
+      return prior > 0 && png?.size > 0 && prior !== png.size;
+    }, null, {polling:200, timeout:30000});
+    assert.equal(await page.evaluate(() => window.swapMessages), 0);
     // A lost renderer can never finish a pending field. Make any attempt to
     // fence the runtime observable even if the error handler catches it.
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => {
@@ -377,11 +398,45 @@ async function runBrowser() {
     await page.locator('output').filter({hasText:'WebGPU stopped'}).waitFor({timeout:5000});
     assert.ok(await page.evaluate(() => {
       const e = window.EJS_emulator;
-      return !window.fenced && !e.started && !e.Module.dolphinGPU.active &&
+      return !window.fenced && !e.started && !e.Module.presentation.stats.active &&
         document.querySelector('#game').inert && !e.Module.PThread.runningWorkers.length &&
         e.Module.AL.currentCtx.audioCtx.state === 'closed';
     }));
     await closeDisc();
+    // Lose the device after replay initializes, during a new JSPI boot.
+    // Wait for the pending boot promise to reject, without resuming the guest.
+    const loss = await ctx.newPage();
+    await loss.addInitScript(() => {
+      window.Worker = class extends Worker {
+        constructor(url, options) {
+          super(url, options);
+          if (!String(url).endsWith('/dolphin-webgpu/replay.js')) return;
+          this.addEventListener('message', ({data}) => {
+            if (data.type !== 'ready') return;
+            const inject = () => {
+              const core = window.EJS_emulator.Module;
+              if (!core.dolphinReady) return setTimeout(inject, 0);
+              core.dolphinReady.then(() => { window.lateStart = true; },
+                error => { window.rejected = error.message; });
+              this.dispatchEvent(new MessageEvent('message',
+                {data:{type:'wgpu-device-lost', reason:'boot fixture'}}));
+            };
+            setTimeout(inject, 0);
+          });
+        }
+      };
+    });
+    await loss.goto(server.url);
+    await loss.selectOption('#renderer', renderer);
+    await loss.locator('input').setInputFiles(disc);
+    await loss.waitForFunction(() => window.rejected || window.lateStart);
+    assert.ok(await loss.evaluate(() => {
+      const e = window.EJS_emulator;
+      return window.rejected === 'Dolphin instance retired' && !e.started &&
+        !e.Module.presentation.stats.active && !e.Module.PThread.runningWorkers.length &&
+        document.querySelector('output').textContent.startsWith('Startup failed');
+    }));
+    await loss.close();
   }
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, ['Dolphin Libretro: Missing frontend callbacks']);

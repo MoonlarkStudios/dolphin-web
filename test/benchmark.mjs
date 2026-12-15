@@ -152,7 +152,10 @@ async function trial(target, url, browser) {
     if (process.env.VERBOSE && !msg.text().startsWith('[s27-')) console.log(msg.text().slice(0,220));
     if (/Dolphin Libretro:|block not installed|Aborted\(|Failed to start game/.test(msg.text())) errors.push(msg.text());
   });
-  if (linked) await page.addInitScript(observeDiscWrite);
+  if (linked) {
+    await page.addInitScript(() => { window.EJS_dolphinDiagnostics = true; });
+    await page.addInitScript(observeDiscWrite);
+  }
   else if (profile) await page.addInitScript(observeStandalone, control === 'inline-jit');
   if (stability) await page.addInitScript(observeAudioSchedule);
   await page.goto(url);
@@ -196,7 +199,7 @@ async function trial(target, url, browser) {
     await window.scene.restore(bytes);
   });
   if (!guest) await page.waitForTimeout(5000);
-  const gpuStats = () => page.evaluate(() => window.EJS_emulator.Module.dolphinGPU);
+  const gpuStats = () => page.evaluate(() => window.EJS_emulator.Module.presentation.stats);
   const before = gpuMode && await gpuStats();
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);

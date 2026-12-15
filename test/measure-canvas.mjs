@@ -8,7 +8,7 @@ export async function measureCanvas({seconds, clockHz, captureVideo = true}) {
   video.srcObject = stream;
   const sample = new OffscreenCanvas(96, 72);
   const ctx = sample.getContext('2d', {willReadFrequently:true});
-  let previous, firstFrame, lastFrame, lastChange, capture;
+  let previous, firstFrame, lastFrame, lastChange, capture, unobserve;
   const gaps = [];
   let seen = 0, changes = 0;
   const observe = (_, frame) => {
@@ -43,7 +43,7 @@ export async function measureCanvas({seconds, clockHz, captureVideo = true}) {
     const finishAudio = window.beginAudioAudit?.();
     const frames = [];
     const runtime = window.EJS_emulator?.Module;
-    if (finishAudio) runtime.onDolphinPresent = (kind, at) => frames.push({kind, at});
+    if (finishAudio) unobserve = runtime.presentation.observe((kind, at) => frames.push({kind, at}));
     const start = performance.now();
     lastChange = start;
     const until = ms => new Promise(resolve => setTimeout(resolve, start + ms - performance.now()));
@@ -64,7 +64,7 @@ export async function measureCanvas({seconds, clockHz, captureVideo = true}) {
     if (audio) {
       if (capture !== undefined) video.cancelVideoFrameCallback(capture);
       capture = undefined;
-      await runtime.flushDolphinPresent();
+      await runtime.presentation.flush();
     }
     if (!(elapsed > 0) || (captureVideo && changes < 2) || !audioRunning())
       throw Error('No gameplay progress, audio or changing video');
@@ -85,7 +85,7 @@ export async function measureCanvas({seconds, clockHz, captureVideo = true}) {
       })
     };
   } finally {
-    if (window.beginAudioAudit) delete window.EJS_emulator.Module.onDolphinPresent;
+    unobserve?.();
     if (capture !== undefined) video.cancelVideoFrameCallback(capture);
     stream?.getTracks().forEach(track => track.stop());
     video.srcObject = null;

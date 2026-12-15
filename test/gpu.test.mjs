@@ -4,7 +4,7 @@ import { capturePNG, startDolphinGPU } from '../emulatorjs/gpu.js';
 import { summarizePresentation } from './presentation.mjs';
 
 const bytes = 640 * 480 * 4;
-function fixture(enable = () => 16, display = null) {
+function fixture(enable = () => 16, display = null, diagnostics = true) {
   const threads = [new EventTarget(), new EventTarget()];
   const runtime = {
     PThread:{runningWorkers:[threads[0]], unusedWorkers:[threads[1]]},
@@ -18,10 +18,35 @@ function fixture(enable = () => 16, display = null) {
     postMessage(data, transfer) { messages.push(structuredClone(data, {transfer})); }
     terminate() { ++stops; }
   }
-  const ready = startDolphinGPU(runtime, error => errors.push(error), {WorkerClass:Replay, display});
+  const ready = startDolphinGPU(runtime, error => errors.push(error), {WorkerClass:Replay, display, diagnostics});
   const send = data => worker.onmessage({data:{direct:display !== null, ...data}});
   return {ready, runtime, threads, messages, errors, send, stops:() => stops};
 }
+
+test('stopping before device readiness settles startup once and ignores late messages', async () => {
+  const f = fixture();
+  f.runtime.presentation.stop();
+  f.send({type:'ready', features:1});
+  f.runtime.presentation.stop();
+  await assert.rejects(f.ready, /stopped before startup/);
+  assert.equal(f.runtime.presentation.stats.active, false);
+  assert.equal(f.stops(), 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test('direct playback can run and restore without a timing probe', async () => {
+  const f = fixture(() => 16, {transferControlToOffscreen:() => new ArrayBuffer(8)}, false);
+  assert.equal(f.messages[0].diagnostics, false);
+  f.send({type:'ready', features:1});
+  await f.ready;
+  const {presentation} = f.runtime;
+  assert.throws(() => presentation.observe(() => {}), /probe unavailable/);
+  await assert.rejects(presentation.flush(), /barrier unavailable/);
+  presentation.reset();
+  assert.deepEqual(f.messages[1], {type:'restore', epoch:1});
+  assert.equal(presentation.stats.active, true);
+  presentation.stop();
+});
 
 test('direct mode transfers the canvas once and receives only counters across state loads', async () => {
   // A transferable stands in for OffscreenCanvas in Node.
@@ -32,18 +57,18 @@ test('direct mode transfers the canvas once and receives only counters across st
   f.send({type:'ready', features:1});
   await f.ready;
   const samples = [];
-  f.runtime.onDolphinPresent = (kind, at) => samples.push([kind, at]);
+  f.runtime.presentation.observe((kind, at) => samples.push([kind, at]));
   const show = (epoch, serial) => f.send({type:'presented', epoch, serial, draws:serial * 12,
     kind:'new', at:serial * 10, dropped:serial});
   show(0, 1);
-  f.runtime.resetDolphinGPU();
+  f.runtime.presentation.reset();
   show(0, 2);
   show(1, 4);
   show(1, 3);
-  assert.equal(f.runtime.dolphinGPU.frames, 2);
-  assert.equal(f.runtime.dolphinGPU.readbacks, 0);
-  assert.equal(f.runtime.dolphinGPU.draws, 48);
-  assert.equal(f.runtime.dolphinGPU.dropped, 4);
+  assert.equal(f.runtime.presentation.stats.frames, 2);
+  assert.equal(f.runtime.presentation.stats.readbacks, 0);
+  assert.equal(f.runtime.presentation.stats.draws, 48);
+  assert.equal(f.runtime.presentation.stats.dropped, 4);
   assert.deepEqual(samples, [['new', 10], ['new', 40]]);
   assert.deepEqual(f.messages.map(m => m.type), ['init', 'restore']);
   f.send({type:'frame', pixels:new ArrayBuffer(bytes)});
@@ -56,8 +81,8 @@ test('a delayed in-window submission arrives before the barrier, later timestamp
   f.send({type:'ready', features:1});
   await f.ready;
   const frames = [];
-  f.runtime.onDolphinPresent = (kind, at) => frames.push({kind, at});
-  const completion = f.runtime.flushDolphinPresent().then(() => summarizePresentation({from:0, to:100, frames}));
+  f.runtime.presentation.observe((kind, at) => frames.push({kind, at}));
+  const completion = f.runtime.presentation.flush().then(() => summarizePresentation({from:0, to:100, frames}));
   const barrier = f.messages.at(-1);
   assert.equal(barrier.type, 'presentation-barrier');
   f.send({...barrier, id:0});
@@ -68,8 +93,8 @@ test('a delayed in-window submission arrives before the barrier, later timestamp
   const result = await completion;
   assert.equal(result.new, 2);
   assert.equal(result.longestMs, 50);
-  const stopped = f.runtime.flushDolphinPresent();
-  f.runtime.stopDolphinGPU();
+  const stopped = f.runtime.presentation.flush();
+  f.runtime.presentation.stop();
   await assert.rejects(stopped, /replay stopped/);
 });
 
@@ -102,12 +127,12 @@ test('WebGPU starts before command relay and releases every pthread listener on 
   const publish = type => f.threads.forEach(thread => thread.dispatchEvent(new MessageEvent('message', {data:{type}})));
   publish('unrelated');
   publish('webgpu-cmd-ring');
-  f.runtime.stopDolphinGPU();
-  f.runtime.stopDolphinGPU();
+  f.runtime.presentation.stop();
+  f.runtime.presentation.stop();
   publish('webgpu-cmd-ring');
   assert.deepEqual(f.messages.map(m => m.type), ['init', 'webgpu-cmd-ring', 'webgpu-cmd-ring']);
   assert.equal(f.stops(), 1);
-  assert.equal(f.runtime.dolphinGPU.active, false);
+  assert.equal(f.runtime.presentation.stats.active, false);
 });
 
 test('stale and out-of-order GPU frames are recycled without overwriting the new timeline', async () => {
@@ -125,15 +150,15 @@ test('stale and out-of-order GPU frames are recycled without overwriting the new
   frame(0, 2);
   frame(0, 1);
   assert.equal(f.runtime.HEAPU8[16], 2);
-  f.runtime.resetDolphinGPU();
+  f.runtime.presentation.reset();
   assert.deepEqual(f.messages.at(-1), {type:'restore', epoch:1});
   frame(0, 3);
   assert.equal(f.runtime.HEAPU8[16], 2);
   frame(1, 4);
   assert.equal(f.runtime.HEAPU8[16], 4);
-  assert.equal(f.runtime.dolphinGPU.frames, 2);
-  assert.equal(f.runtime.dolphinGPU.draws, 40);
-  f.runtime.stopDolphinGPU();
+  assert.equal(f.runtime.presentation.stats.frames, 2);
+  assert.equal(f.runtime.presentation.stats.draws, 40);
+  f.runtime.presentation.stop();
 });
 
 test('a missing adapter or rejected framebuffer fails startup without a software fallback', async () => {
@@ -158,6 +183,6 @@ test('a lost device or malformed frame shuts down replay exactly once', async ()
     f.send(failure);
     assert.equal(f.stops(), 1);
     assert.equal(f.errors.length, 1);
-    assert.equal(f.runtime.dolphinGPU.active, false);
+    assert.equal(f.runtime.presentation.stats.active, false);
   }
 });

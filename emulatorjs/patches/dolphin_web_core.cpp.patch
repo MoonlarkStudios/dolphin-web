@@ -1,0 +1,11 @@
+# wasm-dolphin/core/upstream/dolphin_web_core.cpp
+# SHA256 c9fe8f882df26ec00a32ad8bac90940a27ee79754a37931c310ec2dc0fb435d5
+# Guest profiling only. Record the guest window and replay controller polls.
+--- a/dolphin_web_core.cpp
++++ b/dolphin_web_core.cpp
+@@ -1432,4 +1432,5 @@
+ int BootDisc(const char* path)
+ {
++  guest_profile::boot();
+   if (!path)
+   {

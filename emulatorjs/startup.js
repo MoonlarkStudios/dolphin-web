@@ -10,6 +10,8 @@ if (typeof document !== 'undefined') {
     let ready = false;
     let play = false;
     let retired = false;
+    let cancelBoot;
+    if (!runtime._DolphinWeb_BindFrontend()) throw Error('Could not attach the browser frontend');
     const worker = globalThis.EJS_dolphinWebGPU?.worker === true;
     const resetClock = () => {
       if (worker && ready) runtime._DolphinWeb_Loop(2);
@@ -20,11 +22,12 @@ if (typeof document !== 'undefined') {
     runtime.retireDolphin = () => {
       if (retired) return;
       retired = true;
+      cancelBoot?.(Error('Dolphin instance retired'));
       ready = play = false;
       document.removeEventListener('visibilitychange', resetClock);
       pauseMainLoop();
       runtime.PThread.terminateAllThreads();
-      runtime.stopDolphinGPU?.();
+      runtime.presentation?.stop();
       const al = runtime.AL?.currentCtx;
       if (al) {
         clearInterval(al.interval);
@@ -42,12 +45,12 @@ if (typeof document !== 'undefined') {
       }
     }
     const sync = runtime._DolphinWeb_SyncField;
-    const capacity = runtime._retro_serialize_size;
+    const loaded = runtime._DolphinWeb_Ready;
     function drain() {
       fence();
       // A completed RetroArch tick may have left two fields in flight.
       // Skip the uninitialized and already unloaded paths.
-      if (worker && ready && capacity() && !sync()) throw Error('Dolphin failed to pause');
+      if (worker && ready && loaded() && !sync()) throw Error('Dolphin failed to pause');
       if (ready) runtime._DolphinWeb_ClearAudio();
       resetClock();
     }
@@ -83,12 +86,17 @@ if (typeof document !== 'undefined') {
         } finally {
           pauseMainLoop();
         }
-        const result = await boot;
+        // A lost renderer cannot complete a pending JSPI boot.
+        const cancellation = new Promise((_, reject) => { cancelBoot = reject; });
+        const result = await Promise.race([boot, cancellation]).finally(() => { cancelBoot = undefined; });
         if (retired) throw Error('Dolphin instance retired');
         // The pinned frontend returns zero even when rarch_main fails.
-        // Dolphin exposes state capacity only for a successfully loaded game.
-        if (result || !runtime._retro_serialize_size()) throw Error('Dolphin could not load the disc');
-        if (worker && !runtime._DolphinWeb_Loop(1)) throw Error('Could not start the RetroArch worker');
+        // Readiness is independent of save state support.
+        if (result || !loaded()) throw Error('Dolphin could not load the disc');
+        if (worker && !runtime._DolphinWeb_Loop(1)) {
+          runtime.retireDolphin();
+          throw Error('Could not start the RetroArch worker');
+        }
         ready = true;
         if (play) resumeMainLoop();
         return result;

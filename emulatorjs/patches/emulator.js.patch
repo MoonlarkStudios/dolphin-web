@@ -1,0 +1,67 @@
+# emulatorjs/data/src/emulator.js
+# SHA256 24ebac4baf739892046b82c3bdf01d5b6795b801b77d289e43a4c7d59f9666be
+# Wait for JSPI startup, preserve the visible canvas and avoid copying local discs.
+--- a/emulator.js
++++ b/emulator.js
+@@ -205,5 +205,4 @@
+         this.initControlVars();
+         this.debug = (window.EJS_DEBUG_XX === true);
+-        if (this.debug || (window.location && ["localhost", "127.0.0.1"].includes(location.hostname))) this.checkForUpdates();
+         this.netplayEnabled = (window.EJS_DEBUG_XX === true) && (window.EJS_EXPERIMENTAL_NETPLAY === true);
+         this.config = config;
+@@ -511,4 +510,5 @@
+     }
+     startGameError(message) {
++        window.EJS_onGameError?.(message);
+         console.log(message);
+         this.textElem.innerText = message;
+@@ -820,5 +820,8 @@
+                     }
+                     if (fileName === "!!notCompressedData") {
+-                        this.gameManager.FS.writeFile(altName, fileData);
++                        this.gameManager.FS.writeFile(altName, fileData, {
++                            canOwn: this.getCore() === "dolphin" && this.config.disableDatabases &&
++                                this.config.gameUrl.startsWith("blob:") && fileData.byteLength === fileData.buffer.byteLength
++                        });
+                         fileNames.push(altName);
+                     } else {
+@@ -943,5 +946,6 @@
+             preRun: [],
+             postRun: [],
+-            canvas: this.canvas,
++            canvas: this.getCore() === "dolphin" && window.EJS_dolphinWebGPU?.direct
++                ? document.createElement("canvas") : this.canvas,
+             callbacks: {},
+             parent: this.elements.parent,
+@@ -979,5 +983,5 @@
+         });
+     }
+-    startGame() {
++    async startGame() {
+         try {
+             const args = [];
+@@ -985,5 +989,9 @@
+             args.push("/" + this.fileName);
+             if (this.debug) console.log(args);
+-            this.Module.callMain(args);
++            this.canvas.style.visibility = "hidden";
++            this.game.appendChild(this.canvas);
++            if (this.getCore() === "dolphin") await window.EJS_dolphinWebGPU?.start(this);
++            await this.Module.callMain(args);
++            if (this.Module.presentation?.stats.active === false) throw Error("Dolphin WebGPU stopped during boot");
+             if (typeof this.config.softLoad === "number" && this.config.softLoad > 0) {
+                 this.resetTimeout = setTimeout(() => {
+@@ -1008,5 +1016,5 @@
+             this.game.classList.remove("ejs_game");
+             this.game.classList.add("ejs_canvas_parent");
+-            this.game.appendChild(this.canvas);
++            this.canvas.style.visibility = "";
+             this.handleResize();
+             this.started = true;
+@@ -5952,5 +5960,5 @@
+             this.gameManager.screenshot().then(screenshot => {
+                 const blob = new Blob([screenshot], { type: "image/png" });
+-                if (imageUpscale === 0) {
++                if (imageUpscale === 0 || (imageUpscale === 1 && this.Module.presentation?.stats.direct)) {
+                     callback(blob, "png");
+                 } else if (imageUpscale > 1) {

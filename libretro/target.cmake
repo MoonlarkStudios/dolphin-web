@@ -4,6 +4,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     if(NOT TARGET dolphin_web_core)
       return()
     endif()
+    get_target_property(standalone_options dolphin_web_core LINK_OPTIONS)
     target_sources(dolphin_web_core PRIVATE "${RETRO_ROOT}/libretro/core.cpp")
     target_include_directories(dolphin_web_core PRIVATE
       "${RETRO_ROOT}/vendor/libretro-common/include" "${DOLPHIN_WASM_SHARED_SOURCE_DIR}")
@@ -15,6 +16,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     get_target_property(options dolphin_web_core LINK_OPTIONS)
     list(TRANSFORM options REPLACE "EXPORTED_RUNTIME_METHODS=\\[" "EXPORTED_RUNTIME_METHODS=['addFunction','removeFunction',")
     set_property(TARGET dolphin_web_core PROPERTY LINK_OPTIONS "${options}")
+    # The browser frontend is a sibling executable. Reuse Dolphin's target
+    # properties while CMake still owns paths, quoting and link dependencies.
+    include("${RETRO_ROOT}/emulatorjs/target.cmake")
   endfunction()
   cmake_language(DEFER CALL enable_retro)
 endif()
