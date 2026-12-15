@@ -2,6 +2,27 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 3M platform comparison
+
+The [browser platform](emulatorjs/README.md#ownership-and-extension-points) dispatches input early, then sends video and audio in order on one browser call. That reduces synchronous browser trips from three to two per completed worker field. The probes kept per-swap diagnostics enabled on both builds. Ordinary direct playback no longer needs those messages.
+
+| Scene | Worker build | Guest speed | Output µs per call | Main CPU | New tags/s | Audio gaps in 60 s | Worst gap |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 3L reference | 94.05% | 423.24 | 6.94% | 52.51 | 36.64 ms | 6.89 ms |
+| A | 3M run 1 | 94.32% | 373.80 | 6.73% | 52.63 | 160.00 ms | 14.59 ms |
+| A | 3M run 2 | 92.98% | 423.71 | 7.88% | 51.95 | 77.13 ms | 10.67 ms |
+| B | 3L reference | 95.75% | 320.07 | 6.89% | 56.86 | 107.39 ms | 12.70 ms |
+| B | 3M run 1 | 96.28% | 300.83 | 6.64% | 57.09 | 45.50 ms | 6.89 ms |
+| B | 3M run 2 | 99.81% | 272.08 | 7.71% | 59.11 | 8.71 ms | 5.51 ms |
+
+The [stability runs](#measuring-audio-and-presentation) used the same NTSC saves, active audio, held A, five-second warmup and four-second steering sequence on the Phase 3I machine. The reference used the previous Phase 3L build before the refactor. The reference ran A then B. The first revised pair reversed that order. The second ran A then B. Output time is the sum of the video and audio timers divided by core calls. The queue waits now fall on opposite sides of the shared call. Main CPU is the renderer main thread's share of one logical processor.
+
+There were no rejected audio writes, readbacks, missing pipelines, missing bind groups or skipped draws. Audio gaps varied between trials. One reference and two revised trials per scene cannot establish a consistent speed or audio improvement. These timings include diagnostic overhead. A separate worker browser check verified changing images with diagnostics off and no per-swap messages.
+
+The [guest replay](#profiling-by-emulated-field) ran once per player and scene. Both pairs matched 3,480 controller polls including warmup, arithmetic mode and six guest clock intervals across 1,440 measured fields. The interval checks allow the event lateness described below. Guest speed in A was 94.70% for the worker and 87.50% standalone. In B it was 99.89% for the worker and 82.88% standalone. Treat these as functional comparisons given the small sample and host variability.
+
+The initial software browser run timed out waiting for non-silent audio after resume during compilation. Two subsequent runs passed with the original assertion and deadline, including an isolated run. The cause remains unresolved. The cold start survey observed one static image and no sound for 30 seconds in scene B’s title without input. Pressing A, Start and A on a new boot produced 42 distinct sampled images and non-silent audio over the next 12 seconds.
+
 ## Phase 3L audio and frame pacing
 
 The [RetroArch worker](emulatorjs/README.md#retroarch-worker) now limits normal-speed field requests to the guest rate and adjusts audio requests to the OpenAL queue. Each scene used one previous run and three revised runs of 60 seconds each. The table reports time without scheduled audio and guest speed.
@@ -188,7 +209,7 @@ The [profiler](test/profile.mjs) supports both EmulatorJS direct modes and stand
 Compare each optional control to the corresponding player's regular no-capture sample. The inline control uses the fork's `jitoffthread=0` setting and checks the standalone worker's load request. The GPU control sets the linked Dolphin GPU thread's idle spin budget to 200 microseconds before restoring the save. This matches the standalone host's default. It affects the emulated GPU's FIFO thread and leaves the browser thread's field queue unchanged.
 
 - `profile.browser` reports seconds from Chromium performance counters. Divide each delta by its own `seconds` interval, which brackets playback and can include stream startup. `mainTask` is elapsed time in browser main-thread tasks. `mainCpu` measures CPU time on that thread. `rendererCpu` includes the main thread and concurrent renderer threads. `gpuProcessCpu` is CPU time in the GPU process. None of these measures device utilization.
-- `profile.run` measures wall milliseconds inside the linked core's `retro_run`. `full` counts calls arriving with two fields pending. `queue` includes waiting for a slot and servicing host jobs. `continued` counts fields added to a running guest. `sync` covers either pumping jobs or acknowledging a stopped guest. `pads`, `video`, `audio` and `resume` cover the remaining stages. The video callback sends duplicates to RetroArch while another worker presents WebGPU frames. `overBudget` counts calls longer than one nominal field.
+- `profile.run` measures wall milliseconds inside the linked core's `retro_run`. `full` counts calls arriving with two fields pending. `queue` includes waiting for a slot and servicing host jobs. `continued` counts fields added to a running guest. `sync` covers either pumping jobs or acknowledging a stopped guest. `pads`, `video`, `audio` and `resume` cover the remaining stages. The video callback sends duplicates to RetroArch while another worker presents WebGPU frames. Since Phase 3M, video and audio share a single synchronous browser dispatch. Video timing includes the outbound wait and audio timing includes the return wait. Compare the sum across this boundary. `overBudget` counts calls longer than one nominal field.
 - The animation callback probe runs independently of the video stream. `inputMs` includes any guest synchronization used to verify input. `blocks` counts compiled PowerPC block entries, which can differ in cost and instruction count. The standalone player supplies periodic worker snapshots, including its own presentation count. The linked player drains pending fields before reading the counters. Use the canvas sampler for comparisons of visible changes.
 
 The browser counters, core timers and guest execution overlap. A full queue shows the host waiting for the guest. It cannot identify which guest thread or device limited throughput.
@@ -210,7 +231,7 @@ BENCH_CONTROL=zero-mask npm run bench:gamecube -- emulatorjs-worker
 BENCH_CONTROL=scalar npm run bench:gamecube -- emulatorjs-worker
 ```
 
-The [profiling build](scripts/guest_profile.py) substitutes one instrumented Dolphin object in each link. Only the test runner serves those artifacts, using verified digests under ignored `emulatorjs-build/guest/`. Ordinary demo routes, production archives, the standalone lock and both source trees stay intact. The profiling binaries override input after a restore. Keep them out of player packages.
+The [profiling build](scripts/build-emulatorjs.py) stages two instrumented source files. Separate [CMake targets](emulatorjs/target.cmake) compile the standalone and linked profiles with their own dependencies. A failed rebuild invalidates the previous profile digests. Only the test runner serves those artifacts, using verified digests under ignored `emulatorjs-build/guest/`. Ordinary demo routes, production archives, the standalone lock and both source trees stay intact. The profiling binaries override input after a restore. Keep them out of player packages.
 
 The [CPU-thread probe](test/guest-profile.h) starts on a successful state load. It supplies neutral input for 300 video fields, then replays six 240-field periods. On the first period's field 18 it holds A. Each period steers right at field 18, left at 57, right at 135 and straight at 174. The probe replaces controller 1 at the serial interface and disconnects ports 2–4. This bypasses keyboard and GameManager input latency. Verify those paths separately with the browser test.
 

@@ -6,7 +6,7 @@ The [EmulatorJS prototype](emulatorjs/README.md) runs the GameCube adapter throu
 | --- | --- | --- |
 | Standalone TypeScript player | `npm run inspect:emulatorjs` | Six sampled Dolphin host functions |
 | Libretro browser worker | `npm run inspect:libretro` | All 25 Libretro v1 entry points |
-| Threaded EmulatorJS package | `npm run inspect:retroarch` | 25 Libretro entry points, 29 GameManager bindings and five Dolphin hooks |
+| Threaded EmulatorJS package | `npm run inspect:retroarch` | 25 Libretro entry points, 29 GameManager bindings and 11 Dolphin hooks |
 
 The [browser fork](https://github.com/Remenby31/wasm-dolphin/tree/aff2fd53b0a5d28c6615c83607978d6e80bcd54f) normally owns emulation, input, audio and GPU replay. The [Libretro API](https://docs.libretro.com/development/cores/developing-cores/) puts frame pacing and output callbacks under frontend control. Our [adapter](libretro/core.cpp) provides software rendering in both Libretro builds. The threaded EmulatorJS build also supports [WebGPU replay](emulatorjs/gpu-worker.js) through the staged frontend.
 

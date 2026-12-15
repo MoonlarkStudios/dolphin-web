@@ -17,7 +17,7 @@ npm run inspect:libretro
 npm run demo:libretro
 ```
 
-The build checks the two Git revisions and the [header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h) SHA-256. It reuses the fork's patched sources, generated settings and compiler configuration. Local changes in those trees affect the build. Set `JOBS` to control parallel compilation (default 6). The separate CMake tree, intermediate link, and JS/WASM pair are under ignored `libretro-build/`. Keep the two files in `libretro-build/runtime/` together.
+The build checks the two Git revisions, tracked browser port files, the port's locked Dolphin snapshot including submodules, and the [header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h) SHA-256. It reuses the fork's patched sources, generated settings and compiler configuration. Set `JOBS` to control parallel compilation (default 6). The separate CMake tree, intermediate link, and JS/WASM pair are under ignored `libretro-build/`. Keep the two files in `libretro-build/runtime/` together.
 
 Open [the demo](http://127.0.0.1:8081/) in Chromium and choose a local GameCube ISO, GCM or RVZ. The player starts muted. It uses keyboard input on port 1 and discards session data on stop. The server binds to loopback and serves only the demo and the built module. The browser uses WORKERFS for file reads. No game or firmware goes into the build.
 
@@ -32,6 +32,10 @@ GAMECUBE_DISC=/absolute/path/to/disc.rvz FRAMES=960 npm run test:libretro
 The first test inspects all 25 entry points and boots the module in isolated Chromium. It checks v1 metadata, initialization, malformed content rejection and deinitialization. The second adds a real disc to a separate [test frontend](../test/libretro-probe.js). It requires changing XRGB8888 pixels and nonzero stereo samples. Choose a game that reaches an animated, audible scene within the requested field count (default 360).
 
 The probe verifies one video callback and input poll per run, controller connection changes, aggregate audio cadence, pause by withholding calls, save and load, invalid state headers, reset followed by another field, clean unload, and a second boot using per-sample audio. It reads the fork's guest clock and connected pad mask only for assertions. It also drives the interactive demo. The unpaced test loop runs as fast as possible. Its field count includes repeated images and does not measure gameplay FPS.
+
+## Optional linked frontend
+
+The browser package attaches [host callbacks](frontend.h) before initialization. The adapter borrows a synchronous dispatch context for the duration of a call. Its host can request a variable audio batch, handle a reset or successful restore, and retire the renderer on unload. These are local extensions for a statically linked build. A regular Libretro frontend supplies only the standard callbacks. It receives the rational sample count per field, with input, video and audio on the calling thread. The [browser platform](../emulatorjs/README.md#ownership-and-extension-points) owns all browser queues and presentation resources.
 
 ## Frontend contract
 

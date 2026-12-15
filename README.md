@@ -2,6 +2,8 @@
 
 An experimental TypeScript library for running local GameCube discs in the browser. It wraps a pinned [wasm-dolphin revision](https://github.com/Remenby31/wasm-dolphin/tree/aff2fd53b0a5d28c6615c83607978d6e80bcd54f). It has no catalog, user account, backend or ROMD dependency.
 
+**Phase 3M** — The [browser platform](emulatorjs/README.md#ownership-and-extension-points) handles worker timing, frontend calls and audio. The [upgrade checks](emulatorjs/README.md#qualify-an-upstream-change) verify the patched Dolphin snapshot, pinned sources and integration patches before packaging.
+
 **Phase 3L** — The [RetroArch worker](emulatorjs/README.md#retroarch-worker) paces the guest at the console's field rate and adjusts audio to the available output queue. The [stability benchmark](BENCHMARK.md#measuring-audio-and-presentation) measures gaps in scheduled audio and new pictures during playback.
 
 **Phase 3K** — The Libretro adapter follows the standalone compiler policy. EmulatorJS WebGPU also uses the fork's rounding probe before enabling fused multiply-add. The [guest profiler](BENCHMARK.md#profiling-by-emulated-field) replays input inside Dolphin and compares CPU work over the same number of emulated video fields.
