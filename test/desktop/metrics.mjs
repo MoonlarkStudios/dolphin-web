@@ -47,26 +47,33 @@ export function desktopMetrics(stdout, unlimited) {
   };
 }
 
-export function players(unlimited, fast = false) {
+export function players(unlimited, variants = []) {
+  if (new Set(variants).size !== variants.length || variants.some(name => !standaloneVariants.has(name)))
+    throw Error('Expected distinct standalone variants from ' + [...standaloneVariants.keys()].join(', '));
   // RetroArch budgets VI fields even when Dolphin reports a zero speed cap.
-  const targets = ['desktop', 'webgpu'];
-  if (fast) targets.push('webgpu-fast');
+  const targets = ['desktop', 'webgpu', ...variants.map(name => 'webgpu-' + name)];
   if (!unlimited) targets.push('emulatorjs-worker');
   return targets;
+}
+
+export function candidateName(target) {
+  const prefix = 'webgpu-';
+  return target.startsWith(prefix) ? target.slice(prefix.length) : undefined;
 }
 
 // These checkpoints produce one XFB per VI. Allow a GPU completion to
 // straddle a sample boundary. Throughput needs matched work. During paced
 // playback missed pictures are a result in their own right, so report them
 // but reject a sustained shortfall of more than 10% in any four-second span.
-export function comparePlayers(results, unlimited, {fast = false, sampleCpu = false} = {}) {
-  const targets = players(unlimited, fast);
+export function comparePlayers(results, unlimited, {variants = [], sampleCpu = false} = {}) {
+  const targets = players(unlimited, variants);
   const reference = results.find(row => row.target === 'desktop');
   if (results.length !== targets.length || !targets.every(t => results.some(row => row.target === t)))
     throw Error('Missing or duplicate benchmark target');
   for (const {target, guest} of results) {
     if (target !== 'desktop') {
-      const mode = target === 'webgpu-fast' ? standaloneVariants.get('fast').mode : 0;
+      const candidate = candidateName(target);
+      const mode = candidate ? standaloneVariants.get(candidate).mode : 0;
       if (guest.dispatch !== mode || !!guest.thread?.all?.cpuProfile !== sampleCpu)
         throw Error('Mismatched browser binary or CPU sampling');
     }

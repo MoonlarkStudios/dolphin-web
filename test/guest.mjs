@@ -2,6 +2,8 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {guestThreads} from './guest-trace.mjs';
 import {parseGuestSymbols} from './guest-cpu.mjs';
+import {standaloneVariants} from '../scripts/guest-variants.mjs';
+export {standaloneVariants};
 
 const standalonePath = '/player/cores/dolphin/';
 const standaloneGlue = 'dolphin-core-upstream.js';
@@ -14,9 +16,6 @@ export const dispatchVariants = new Map([
   ['direct-block', {folder:'direct/', mode:1, linked:true}],
   ['count-transitions', {folder:'transitions/', mode:2, linked:true}]
 ]);
-export const standaloneVariants = new Map([
-  ['fast', {folder:'fast/', mode:3, linked:false}]
-]);
 
 // Keep standalone pacing independent of the binary being compared.
 export function guestVariant(name, {guest, targets, control}) {
@@ -24,7 +23,8 @@ export function guestVariant(name, {guest, targets, control}) {
   const variant = standaloneVariants.get(name);
   if (!guest || !variant || targets.some(t => t !== 'webgpu') ||
       ![undefined, 'sync-idle', 'unlimited'].includes(control))
-    throw Error('Use BENCH_VARIANT=fast with the webgpu guest profile and a standalone pacing control only');
+    throw Error('Use BENCH_VARIANT=' + [...standaloneVariants.keys()].join('|') +
+      ' with the webgpu guest profile and a standalone pacing control only');
   return variant;
 }
 
@@ -44,7 +44,7 @@ export function loadGuestAssets(read, {linked, trace = false, sampleCpu = false,
   function verified(name) {
     if (variant && !digests[folder + name])
       throw Error(linked ? 'Missing dispatch variant. Run npm run build:guest-dispatch.'
-        : 'Missing standalone variant. Run npm run build:guest-fast.');
+        : 'Missing standalone variant. Run npm run build:guest-' + variant.build + '.');
     const body = read(folder + name);
     if (createHash('sha256').update(body).digest('hex') !== digests[folder + name])
       throw Error('Guest profile build mismatch for ' + name);

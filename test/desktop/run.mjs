@@ -3,18 +3,16 @@
 import {spawnSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {comparePlayers, desktopMetrics, players} from './metrics.mjs';
+import {candidateName, comparePlayers, desktopMetrics, players} from './metrics.mjs';
 
-const args = process.argv.slice(2);
-const fast = args.at(-1) === 'fast';
-if (fast) args.pop();
-const [mode, order = 'forward', probe, ...extra] = args;
-if (!['paced', 'unlimited'].includes(mode) || !['forward', 'reverse'].includes(order) ||
-    ![undefined, 'trace', 'cpu'].includes(probe) || extra.length)
-  throw Error('Expected paced|unlimited [forward|reverse] [trace|cpu] [fast]');
+const [mode, order = 'forward', ...variants] = process.argv.slice(2);
+if (!['paced', 'unlimited'].includes(mode) || !['forward', 'reverse'].includes(order))
+  throw Error('Expected paced|unlimited [forward|reverse] [trace|cpu] [variants...]');
+const probe = ['trace', 'cpu'].includes(variants[0]) ? variants.shift() : undefined;
 const trace = probe !== undefined;
 const sampleCpu = probe === 'cpu';
 const unlimited = mode === 'unlimited';
+const targets = players(unlimited, variants);
 const dir = 'emulatorjs-build/desktop';
 const exe = join(dir, 'runtime/dolphin-emu-nogui');
 const env = {...process.env};
@@ -96,20 +94,20 @@ SkipDuplicateXFBs = False
 }
 
 function browser(target) {
-  const candidate = target === 'webgpu-fast';
+  const candidate = candidateName(target);
   const player = candidate ? 'webgpu' : target;
   const output = launch(process.execPath, ['test/benchmark.mjs', player],
     {BENCH_PROFILE:'guest', BENCH_HOLD_A:'1', ...(unlimited && {BENCH_CONTROL:'unlimited'}),
-      ...(candidate && {BENCH_VARIANT:'fast'}), ...(trace && {BENCH_TRACE:'1'}),
+      ...(candidate && {BENCH_VARIANT:candidate}), ...(trace && {BENCH_TRACE:'1'}),
       ...(sampleCpu && {BENCH_CPU:'1'})}, 200000);
   const row = JSON.parse(output);
-  if (row.target !== player || !!row.guest?.thread !== trace) throw Error('Unexpected browser replay or trace');
+  if (row.target !== player || row.variant !== candidate || !!row.guest?.thread !== trace)
+    throw Error('Unexpected browser replay or trace');
   return {...row, target};
 }
 
 const verify = () => launch('python3', ['-B', 'test/desktop/build.py', '--verify'], {}, 15000);
 verify();
-const targets = players(unlimited, fast);
 if (order === 'reverse') targets.reverse();
 const results = [];
 for (const target of targets) {
@@ -119,5 +117,5 @@ for (const target of targets) {
 }
 for (const check of sources) check();
 verify();
-comparePlayers(results, unlimited, {fast, sampleCpu});
+comparePlayers(results, unlimited, {variants, sampleCpu});
 console.log(JSON.stringify({mode, order, trace, sampleCpu, results}));

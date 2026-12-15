@@ -3,12 +3,17 @@ import { copyFileSync, readFileSync, writeFileSync, mkdtempSync, renameSync, rmS
 import { resolve } from 'node:path';
 import { inspectRetroArch } from './emulatorjs.mjs';
 import { createHash } from 'node:crypto';
+import { standaloneVariants } from './guest-variants.mjs';
 
 const guest = process.argv.includes('--guest-profile');
 const dispatch = process.argv.includes('--dispatch');
-const fast = process.argv.includes('--fast');
+const standalone = [''];
+for (const {build, folder} of standaloneVariants.values()) {
+  if (!process.argv.includes('--' + build)) continue;
+  if (!guest) throw Error('--' + build + ' requires --guest-profile');
+  standalone.push(folder);
+}
 if (dispatch && !guest) throw Error('--dispatch requires --guest-profile');
-if (fast && !guest) throw Error('--fast requires --guest-profile');
 const root = resolve('emulatorjs-build', guest ? 'guest' : '.');
 const archive = 'dolphin-thread-wasm.data';
 
@@ -35,7 +40,7 @@ for (const folder of folders) await packageCore(resolve(root, folder));
 if (guest) {
   // The guest runner reads the linker's map locally. Never ship it to the browser.
   const artifacts = [];
-  for (const folder of fast ? ['', 'fast/'] : ['']) {
+  for (const folder of standalone) {
     artifacts.push(folder + 'dolphin-core-upstream.js', folder + 'dolphin-core-upstream.wasm',
       folder + 'dolphin-core-upstream.js.symbols');
   }

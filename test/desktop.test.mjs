@@ -4,7 +4,7 @@ import {execFileSync, spawnSync} from 'node:child_process';
 import {cpSync, mkdirSync, unlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fixture} from './build-fixture.mjs';
-import {desktopMetrics, comparePlayers} from './desktop/metrics.mjs';
+import {desktopMetrics, comparePlayers, players} from './desktop/metrics.mjs';
 
 test('desktop build verification binds the executable, probe and exact system data', t => {
   const cwd = fixture(t);
@@ -126,10 +126,11 @@ test('fast comparisons require distinct interpreters, matching CPU sampling and 
   const baseline = {target:'webgpu', guest:{...desktop.guest, dispatch:0}};
   const fast = {target:'webgpu-fast', guest:{...structuredClone(desktop.guest), dispatch:3}};
   const results = [fast, baseline, desktop];
-  const compare = (sampleCpu = false) => comparePlayers(results, true, {fast:true, sampleCpu});
+  const variants = ['fast'];
+  const compare = (sampleCpu = false) => comparePlayers(results, true, {variants, sampleCpu});
   compare();
   assert.throws(() => comparePlayers(results, true), /target/);
-  assert.throws(() => comparePlayers([desktop, baseline], true, {fast:true}), /target/);
+  assert.throws(() => comparePlayers([desktop, baseline], true, {variants}), /target/);
   fast.guest.dispatch = 0;
   assert.throws(() => compare(), /binary/);
   fast.guest.dispatch = 3;
@@ -140,4 +141,18 @@ test('fast comparisons require distinct interpreters, matching CPU sampling and 
   compare(true);
   fast.guest.periods[0].newPresents = 238;
   assert.throws(() => compare(true), /fresh pictures/);
+});
+
+test('codegen comparisons validate every variant and reject swapped or duplicate binaries', () => {
+  const variants = ['swap', 'fp'];
+  assert.deepEqual(players(false, variants), ['desktop', 'webgpu', 'webgpu-swap', 'webgpu-fp', 'emulatorjs-worker']);
+  for (const invalid of [['fp','fp'], ['other'], ['direct-block']])
+    assert.throws(() => players(true, invalid), /distinct/);
+  const desktop = desktopMetrics(line(capture()), true);
+  const browser = (target, dispatch) => ({target, guest:{...desktop.guest, dispatch}});
+  const swap = browser('webgpu-swap', 4);
+  const results = [browser('webgpu-fp', 5), swap, browser('webgpu', 0), desktop];
+  comparePlayers(results, true, {variants});
+  swap.guest.dispatch = 5;
+  assert.throws(() => comparePlayers(results, true, {variants}), /binary/);
 });
