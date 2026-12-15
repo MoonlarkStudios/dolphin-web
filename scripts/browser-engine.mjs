@@ -5,9 +5,19 @@ const bindings = ['ticks', 'init', 'boot', 'id', 'pal', 'wait', 'pad', 'step', '
   'samples', 'count', 'mix', 'save', 'load'];
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
+// Dynamically generated PPC blocks import the same fixed-size shared memory.
+// Ignore the minified module and field names, which can change at link time.
+export function checkBrowserMemory({imports, pages}) {
+  const [memory] = imports;
+  if (imports.length !== 1 || pages.length !== 1 || !Number.isSafeInteger(pages[0]) ||
+      pages[0] <= 0 || memory.minimum !== pages[0] || memory.maximum !== pages[0] ||
+      memory.shared !== true || memory.memory64 !== false)
+    throw Error('Browser memory does not match the pinned JIT');
+}
+
 // Never stage a half-linked pair or substitute the instrumented build for
 // the standalone player. The build writes the manifest only after linking.
-export function browserEngine(probe, publish = false) {
+function linkedEngine(probe) {
   const directory = 'libretro-build/browser' + (probe ? '-probe/' : '/');
   const read = ext => readFileSync(directory + 'engine.' + ext);
   const js = read('js'), wasm = read('wasm');
@@ -19,7 +29,17 @@ export function browserEngine(probe, publish = false) {
     if (js.includes(mark) !== probe) throw Error('Wrong browser instrumentation for ' + mark);
   }
   const manifest = JSON.stringify({js:hash(js), wasm:hash(wasm)});
-  if (publish) writeFileSync(directory + 'engine.json', manifest);
-  else if (read('json').toString() !== manifest) throw Error('Browser engine changed since link');
+  return {js, wasm, manifest, path:directory + 'engine.json'};
+}
+
+export function publishBrowserEngine(probe, inspectMemory) {
+  const {wasm, path, manifest} = linkedEngine(probe);
+  checkBrowserMemory(inspectMemory(wasm));
+  writeFileSync(path, manifest);
+}
+
+export function browserEngine(probe) {
+  const {js, wasm, path, manifest} = linkedEngine(probe);
+  if (readFileSync(path, 'utf8') !== manifest) throw Error('Browser engine changed since link');
   return {js, wasm};
 }

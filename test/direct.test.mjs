@@ -3,6 +3,17 @@ import {test} from 'node:test';
 import {commandQueue, connect, fieldClock} from '../browser/control.js';
 import {checkBudget, stopAndPersist} from '../browser/checkpoint.js';
 import {session} from '../dist/session.js';
+import {checkBrowserMemory} from '../scripts/browser-engine.mjs';
+
+test('dynamic blocks and the engine require one fixed, shared wasm32 memory', () => {
+  const memory = {module:'minified', minimum:100, maximum:100, shared:true, memory64:false};
+  const check = imports => checkBrowserMemory({imports, pages:[100]});
+  check([memory]);
+  for (const imports of [[], [memory, memory], [{...memory, minimum:99}], [{...memory, maximum:null}],
+    [{...memory, shared:false}], [{...memory, memory64:true}]]) {
+    assert.throws(() => check(imports), /pinned JIT/);
+  }
+});
 
 test('fractional deadlines survive jitter but never build a backlog after a stall or resume', () => {
   const clock = fieldClock(1001 / 60);

@@ -26,5 +26,11 @@ if (execFileSync('git', ['-C', source, 'status', '--porcelain', '--untracked-fil
   throw Error('Unexpected tracked changes to the pinned browser port.');
 // The nested Dolphin checkout intentionally contains the port's patches.
 // Check the content of that snapshot, including its nested dependencies.
-const {verifyVendorSnapshotCheckout} = await import(pathToFileURL(resolve(source, 'tools/dolphin-provenance.mjs')));
+const {verifyVendorSnapshotCheckout, parseWasmMemoryImports, CORE_ABI_PATH} =
+  await import(pathToFileURL(resolve(source, 'tools/dolphin-provenance.mjs')));
 verifyVendorSnapshotCheckout(config.sourceDir, source);
+
+export function browserMemory(wasm) {
+  const {memoryContract} = JSON.parse(readFileSync(resolve(source, CORE_ABI_PATH)));
+  return {imports:parseWasmMemoryImports(wasm), pages:memoryContract.wrapperDynamicJitPages};
+}

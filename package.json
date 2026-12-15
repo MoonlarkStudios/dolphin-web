@@ -16,7 +16,7 @@
     "build:browser-probe": "node scripts/build-libretro.mjs --browser-probe",
     "build:direct": "npm run compile && npm run build:browser-engine && node scripts/stage-direct.mjs",
     "demo:direct": "node scripts/serve.mjs --direct",
-    "test:direct": "node test/browser.mjs --direct",
+    "test:direct": "node --test test/direct-build.mjs && node test/browser.mjs --direct",
     "build:desktop": "python3 -B test/desktop/build.py",
     "build:guest-profile": "python3 -B scripts/build-emulatorjs.py --guest-profile && node scripts/package-emulatorjs.mjs --guest-profile",
     "build:guest-fast": "python3 -B scripts/build-emulatorjs.py --guest-profile --fast && node scripts/package-emulatorjs.mjs --guest-profile --fast",

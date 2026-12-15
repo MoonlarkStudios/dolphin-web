@@ -104,7 +104,9 @@ leaves the worker available for the next command.
 
 Only the profiling build includes deterministic input, VI timing, code
 emission counters and guest thread marks. The [loader](scripts/browser-engine.mjs)
-checks binary exports, instrumentation and the final JS/WASM digests.
+checks binary exports, instrumentation, shared memory limits and the final
+JS/WASM digests. [Staging tests](test/direct-build.mjs) compare the manifest
+with the actual static module graph and worker entry points.
 The [comparison harness](test/desktop/README.md#include-the-direct-browser-host)
 substitutes the probe on loopback. Both player demos use ordinary binaries.
 

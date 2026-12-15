@@ -28,6 +28,9 @@ The demo serves a manifest of staged files from `libretro-build/host/`.
 Only the [listed port modules](devices.txt), the patched GPU decoder, device
 bindings, public session modules and verified browser engine are staged.
 The [profiling engine](target.cmake) is linked to a separate directory.
+The link check verifies that the WASM import uses the shared wasm32
+memory size expected by the pinned dynamic compiler. A mismatch stops
+publication before the digest is written.
 See [the comparison runner](../test/desktop/README.md#include-the-direct-browser-host)
 for measuring both players on the same save.
 
@@ -66,7 +69,9 @@ npm run test:direct
 npm run test:browser
 ```
 
-Build the default player before running its test. The same browser suite
+Build the default player before running its test. The direct build tests
+check the deployed JS/WASM pair and walk static imports from the page,
+worker, replay and AudioWorklet entry points. The same browser suite
 checks boot, controller changes, unmute, pause, resume, persistent slot
 reopen, raw state round trips, cancellation and close. The direct run also
 rejects a mismatched state and checks the timeline immediately after a

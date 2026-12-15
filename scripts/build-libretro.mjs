@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { resolve, dirname, delimiter } from 'node:path';
-import { source, config } from './check-dolphin.mjs';
-import { browserEngine } from './browser-engine.mjs';
+import { source, config, browserMemory } from './check-dolphin.mjs';
+import { publishBrowserEngine } from './browser-engine.mjs';
 
 const root = process.cwd();
 const [mode] = process.argv.slice(2);
@@ -31,7 +31,7 @@ if (browser) {
   const probe = mode === '--browser-probe';
   if (probe) run('python3', ['-B', 'scripts/stage_sources.py', 'guest']);
   run(cmake, ['--build', tree, '--target', probe ? 'dolphin_browser_probe' : 'dolphin_browser', '--parallel', jobs]);
-  browserEngine(probe, true);
+  publishBrowserEngine(probe, browserMemory);
   process.exit(0);
 }
 run(cmake, ['--build', tree, '--target', 'dolphin_web_core', '--parallel', jobs]);
