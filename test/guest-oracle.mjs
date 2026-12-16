@@ -6,7 +6,7 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {guestAssets} from './guest.mjs';
 import {packagedVariants} from '../scripts/guest-variants.mjs';
-import {browserDirectory, browserEngine, browserProbeNames, browserVariants} from '../scripts/browser-engine.mjs';
+import {browserDirectory, browserEngine, browserProbeNames, browserVariants, verifyProbeSet} from '../scripts/browser-engine.mjs';
 
 const args = process.argv.slice(2);
 const direct = args[0] === '--direct';
@@ -14,6 +14,7 @@ const manifest = 'emulatorjs-build/guest/digests.json';
 const build = direct ? undefined : readFileSync(manifest);
 const available = direct ? browserVariants : new Map(packagedVariants(JSON.parse(build)));
 const names = direct ? browserProbeNames(args.slice(1)) : args;
+const probes = direct && verifyProbeSet(names);
 if (!direct && (!names.length || names.some(name => !available.has(name)) || new Set(names).size !== names.length))
   throw Error('Expected --direct or distinct packaged variants from ' + [...available.keys()].join(', '));
 
@@ -32,6 +33,16 @@ const memory = [
   0x90810010, 0xd0410014, 0xd8810018, // stw r4, stfs f2, stfd f4
   blr
 ];
+// Observe all three CR write paths in one block. mfcr also reads the
+// untouched fields and the summary overflow copied from XER.
+const comparisons = [
+  0x7c832000, 0x7d032040, // cmpw cr1,r3,r4 and cmplw cr2,r3,r4
+  0x2e038000, 0x2b84ffff, // cmpwi cr4,r3,-32768 and cmplwi cr7,r4,65535
+  0x34a30001, 0x7cc00026  // addic. r5,r3,1 and mfcr r6
+];
+// The return tests CR1.SO in the same generated block.
+const soClear = [...comparisons, 0x4c870020]; // bnslr cr1
+const soSet = [...comparisons, 0x4d870020];   // bsolr cr1
 const arithmetic = [
   0xec8110fa, // fmadds f4,f1,f3,f2
   0xeca100f2, // fmuls f5,f1,f3
@@ -40,6 +51,21 @@ const arithmetic = [
 const setFpr = (state, reg, value) => new DataView(state.buffer).setFloat64((48 + 4 * reg) * 4, value, true);
 
 function* cases() {
+  const cr = makeRng(621);
+  for (const [a, b] of [[-2147483648, 2147483647], [2147483647, -2147483648],
+    [-1, -1], [0, 0], [-32768, 65535], [65535, 65536]]) {
+    for (const xer of [0, 0x40000000, 0x80000000, 0xc0000000]) {
+      const state = randomState(cr);
+      state[3] = a;
+      state[4] = b;
+      state[33] = xer; // vary OV independently of SO
+      for (const program of [soSet, soClear]) {
+        const taken = (program === soSet) === Boolean(xer >>> 31);
+        const nextPC = taken ? sentinel : 0x80003000 + 4 * program.length;
+        yield {name:'CR ' + [a, b, xer, taken], program, state, nextPC};
+      }
+    }
+  }
   const rng = makeRng(2060);
   for (let bit = 0; bit < 32; ++bit) {
     const state = randomState(rng);
@@ -232,16 +258,20 @@ async function check(name, fused, variant, reference) {
   checkRecordForms(core);
   const states = [];
   const guarded = variant?.build === 'guard';
-  let memoryBytes;
+  let memoryBytes, comparisonBytes;
   let branchesChecked = false;
   for (const fprf of [false, true]) {
     core.setFprf(fprf);
-    for (const {name:probe, program, state, vector, baselineCalls = 3, guardedCalls} of cases()) {
+    for (const {name:probe, program, state, vector, nextPC, baselineCalls = 3, guardedCalls} of cases()) {
       const label = name + ' ' + probe + ' fprf=' + fprf;
       core.compileWithFp(vector === 0x800);
       const run = () => core.run(program, state);
       let result;
-      if (program === memory && memoryBytes === undefined) {
+      if (program === soClear && comparisonBytes === undefined) {
+        const block = captureBlock(run);
+        comparisonBytes = block.bytes.length;
+        result = block.result;
+      } else if (program === memory && memoryBytes === undefined) {
         const block = captureBlock(run);
         memoryBytes = block.bytes.length;
         result = block.result;
@@ -258,7 +288,7 @@ async function check(name, fused, variant, reference) {
       assert.equal(result.code, 0, label + ': ' + result.message);
       assert.equal(result.compiledBlocks, 1, label);
       assert.equal(result.compiledOps, program.length, label);
-      assert.equal(result.jit[47], vector ?? sentinel, label);
+      assert.equal(result.jit[47], vector ?? nextPC ?? sentinel, label);
       if (vector) assert.equal(result.jit[240], 0x80003000, label);
       if (variant) assert.deepEqual(result.jit, reference.states[states.length], label);
       states.push(result.interp);
@@ -266,12 +296,15 @@ async function check(name, fused, variant, reference) {
   }
   if (name === 'swap')
     assert.ok(memoryBytes < reference.memoryBytes, 'Expected a smaller generated memory block');
-  console.log(name, states.length, 'compiled programs matched, fused=' + fused, 'memory bytes', memoryBytes);
+  if (name === 'select')
+    assert.ok(comparisonBytes < reference.comparisonBytes, 'Expected a smaller generated CR block');
+  console.log(name, states.length, 'compiled programs matched, fused=' + fused,
+    'memory bytes', memoryBytes, 'CR bytes', comparisonBytes);
   if (guarded) {
     assert.ok(branchesChecked, 'Missing masked arithmetic probe');
     sweepGuard(core, fused, name);
   }
-  return {states, memoryBytes};
+  return {states, memoryBytes, comparisonBytes};
 }
 
 for (const fused of canFuse ? [false, true] : [false]) {
@@ -279,3 +312,4 @@ for (const fused of canFuse ? [false, true] : [false]) {
   for (const name of names) await check(name, fused, available.get(name), reference);
 }
 if (build) assert.ok(build.equals(readFileSync(manifest)), 'Guest build changed during comparison');
+if (direct) assert.ok(probes.equals(verifyProbeSet(names)), 'Direct build changed during comparison');

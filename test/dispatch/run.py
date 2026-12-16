@@ -46,12 +46,13 @@ def prepare(tmp):
     (tmp / 'dispatch.inc').write_text(operands + methods + scan)
 
 
-def replay(tmp, block, fast):
+def replay(tmp, block, fast, lookup=0, diagnostics=0):
     js = tmp / 'scan.js'
     subprocess.run([TOOLS / 'emsdk/upstream/emscripten/em++', '-std=c++23', '-O3', '-fno-strict-aliasing',
                     '-Wall', '-Wextra', '-Werror', '-I', HEADERS, '-I', tmp,
                     f'-DDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH={block}',
-                    f'-DDOLPHIN_GUEST_FAST_EXIT={fast}', '-sENVIRONMENT=node',
+                    f'-DDOLPHIN_GUEST_FAST_EXIT={fast}', f'-DDOLPHIN_GUEST_FAST_LOOKUP={lookup}',
+                    f'-DDOLPHIN_WEB_FALLBACK_MAP_DIAGNOSTICS={diagnostics}', '-sENVIRONMENT=node',
                     HERE / 'scan.cpp', '-o', js], check=True)
     return subprocess.check_output(['node', js], timeout=30).splitlines()
 
@@ -60,11 +61,13 @@ with TemporaryDirectory() as directory:
     tmp = Path(directory)
     prepare(tmp)
     reference = replay(tmp, 0, 0)
-    if len(reference) != 132:
+    if len(reference) != 181:
         raise ValueError(f'Incomplete dispatch matrix ({len(reference)} cases)')
-    for block, fast in [(1, 0), (0, 1), (1, 1)]:
-        actual = replay(tmp, block, fast)
+    for block, fast, lookup, diagnostics in [(1, 0, 0, 0), (0, 1, 0, 0), (1, 1, 0, 0),
+                                              (1, 1, 1, 0), (1, 1, 1, 1)]:
+        mode = f'block={block} fast={fast} lookup={lookup} diagnostics={diagnostics}'
+        actual = replay(tmp, block, fast, lookup, diagnostics)
         for i, (expected, observed) in enumerate(zip(reference, actual, strict=True)):
             if expected != observed:
-                raise ValueError(f'block={block} fast={fast} case {i}: {observed} != {expected}')
-        print(f'block={block} fast={fast}: {len(actual)} matching replays')
+                raise ValueError(f'{mode} case {i}: {observed} != {expected}')
+        print(f'{mode}: {len(actual)} matching replays')

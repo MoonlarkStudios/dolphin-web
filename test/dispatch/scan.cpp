@@ -34,6 +34,8 @@ struct PowerPCManager {
 using State = PowerPC::PowerPCState;
 struct Interpreter { State& state; };
 struct JitBlock {
+  u32 effectiveAddress, feature_flags;
+  const u8* normalEntry;
   struct ProfileData {
     u32 spent = 0;
     static void EndProfiling(ProfileData* data, u32 cycles) { data->spent += cycles; }
@@ -46,7 +48,8 @@ void UpdatePerformanceMonitorIfNeeded(u32 cycles, u32 loads, u32 fp, State& stat
 }
 
 enum class Body { Compiled, Prefix, Interpreted, Profiled };
-enum class Gate { Linked, NoLink, Disabled, Epoch, Feature, WrongPC, Budget, Pause, Step,
+enum class Gate { Linked, NoLink, Disabled, Epoch, Feature, WrongPC, Collision, LargeMap, Timed,
+                  Budget, Pause, Step,
                   Sampling, Mask, Region, Miss, Halt };
 Gate gate;
 struct CPU {
@@ -55,14 +58,26 @@ struct CPU {
   const State* GetStatePtr() const { return &status; }
   CPU& GetCPU() { return *this; }
 };
+struct JitBaseBlockCache {
+  static constexpr u32 FAST_BLOCK_MAP_FALLBACK_MASK = 3;
+};
 struct Cache {
   const u8* first;
   const u8* second;
+  JitBlock* third = nullptr;
   u32 lookups = 0, epoch = 1;
+  std::array<JitBlock*, JitBaseBlockCache::FAST_BLOCK_MAP_FALLBACK_MASK + 1> slots{};
+  const u8** GetEntryPoints() { return gate == Gate::LargeMap ? &first : nullptr; }
+  JitBlock** GetFastBlockMapFallback() {
+    assert(gate != Gate::LargeMap && gate != Gate::Timed && !DOLPHIN_WEB_FALLBACK_MAP_DIAGNOSTICS);
+    return slots.data();
+  }
   u32 StaticLinkEpoch() const { return epoch; }
   const u8* Dispatch() {
-    assert(lookups < 2);
-    return ++lookups == 1 ? first : second;
+    if (++lookups == 1) return first;
+    if (lookups == 2) return second;
+    assert(lookups == 3 && third);
+    return third->normalEntry;
   }
 };
 
@@ -126,7 +141,10 @@ JitBlock::ProfileData profile;
 void effect(State& state, u32 value) {
   state.value = state.value * 31 + value;
   state.npc = state.pc + 4;
-  if (gate == Gate::Epoch) ++machine.m_block_cache.epoch;
+  if (gate == Gate::Epoch) {
+    ++machine.m_block_cache.epoch;
+    machine.m_block_cache.slots.fill(nullptr);
+  }
   if (gate == Gate::Feature) ++state.feature_flags;
   if (gate == Gate::Pause) machine.m_system.status = CPU::State::Paused;
 }
@@ -175,15 +193,23 @@ void check(Body first, Body second) {
   profile = {};
   s_wasm_block_run_count = indirect = sampled = 0;
   s_ppc_block_profile_enabled = gate == Gate::Sampling;
+  s_sampling_lookups = gate == Gate::Timed;
   State& state = machine.m_ppc_state;
   if (gate == Gate::Budget) state.downcount = 5;
   Block a, b;
   b.build(second);
   // On halt the old PC still matches. Publishing a link would spuriously run b.
   auto links = StaticExitLinks::Fallthrough(gate == Gate::Halt ? 100 : gate == Gate::WrongPC ? 108 : 104);
-  if (gate != Gate::NoLink && gate != Gate::Miss)
+  if (gate != Gate::NoLink && gate != Gate::Miss && gate != Gate::Collision &&
+      gate != Gate::LargeMap && gate != Gate::Timed)
     StaticExitLinks::WriteEntry(&links.cells[0], b.code);
   machine.m_block_cache = {a.code, gate == Gate::Miss || gate == Gate::Halt ? nullptr : b.code};
+  // The 4-slot map wraps at 16 bytes. A stale key or a bypassed map
+  // must never supply this null entry, even when its slot matches.
+  const bool hit = gate == Gate::NoLink || gate == Gate::Disabled || gate == Gate::WrongPC;
+  JitBlock target{gate == Gate::Collision ? 120u : 104u, 1, hit ? b.code : nullptr};
+  if (gate != Gate::Miss)
+    machine.m_block_cache.slots[2] = &target;
   a.build(first, links);
   StaticExitLinks::Scope outer(&machine, &state);
   auto* parent = StaticExitLinks::active_context;
@@ -191,8 +217,7 @@ void check(Body first, Body second) {
   assert(StaticExitLinks::active_context == parent && !parent->completed);
 
   const bool halted = gate == Gate::Halt;
-  const bool chained = gate == Gate::Linked || gate == Gate::NoLink || gate == Gate::Disabled ||
-                       gate == Gate::Epoch || gate == Gate::Feature || gate == Gate::WrongPC;
+  const bool chained = gate < Gate::Budget;
   const u32 completed = halted ? 0 : chained ? 2 : 1;
   assert(state.pc == 100 + 4 * completed && state.npc == (halted ? 104 : state.pc));
   auto apply = [](u32 value, Body body) {
@@ -203,7 +228,9 @@ void check(Body first, Body second) {
   assert(state.value == (chained ? apply(initial, second) : initial));
   assert(state.cycles == 5 * completed && state.loads == 2 * completed && state.fp == 3 * completed);
   assert(state.downcount == (gate == Gate::Budget ? 5 : 10) - s32(state.cycles));
-  assert(machine.m_block_cache.lookups == 1u + (gate == Gate::Miss || halted || (chained && gate != Gate::Linked)));
+  const bool inlined = hit && DOLPHIN_GUEST_FAST_LOOKUP && !DOLPHIN_WEB_FALLBACK_MAP_DIAGNOSTICS;
+  const u32 lookups = machine.m_block_cache.lookups + inlined;
+  assert(lookups == 1u + (gate == Gate::Miss || halted || (chained && gate != Gate::Linked)));
   assert(machine.miss == (halted ? 100u : gate == Gate::Miss ? 104u : 0u));
   assert(sampled == (gate == Gate::Sampling ? 100u : 0u));
   auto count = [&](Body body) -> u32 { return (first == body) + (chained && second == body); };
@@ -215,8 +242,42 @@ void check(Body first, Body second) {
                      exits * !DOLPHIN_GUEST_FAST_EXIT);
   std::printf("%u %u %d %u %u %u %u %u %u %u %u %u %u %u %u\n", state.pc, state.npc,
               state.downcount, state.value, state.feature_flags, state.cycles, state.loads, state.fp,
-              machine.m_block_cache.epoch, machine.m_block_cache.lookups, machine.miss, sampled,
+              machine.m_block_cache.epoch, lookups, machine.miss, sampled,
               profile.spent, s_wasm_block_run_count, unsigned(machine.m_system.status));
+}
+
+// B replaces its own slot with C. Both lookups must hit the current slot
+// even though addresses 104 and 120 alias in the four-entry fallback map.
+void checkReplacement() {
+  gate = Gate::NoLink;
+  machine = {};
+  s_wasm_block_run_count = indirect = 0;
+  s_ppc_block_profile_enabled = s_sampling_lookups = false;
+  Block a, b, c;
+  a.build(Body::Compiled);
+  b.emit(CI::Interpret<false>, CI::InterpretOperands{interpreter, [](Interpreter& cpu, u32 value) {
+    assert(cpu.state.pc == 104);
+    effect(cpu.state, value);
+    cpu.state.npc = 120;
+    auto& cache = machine.m_block_cache;
+    cache.slots[2] = cache.third;
+  }, 104, 17});
+  b.emit(CI::EndBlock<false>, CI::EndBlockOperands<false>{5, 2, 3, {}});
+  c.build(Body::Compiled);
+  JitBlock original{104, 1, b.code}, replacement{120, 1, c.code};
+  auto& cache = machine.m_block_cache;
+  cache = {a.code, b.code, &replacement};
+  cache.slots[2] = &original;
+  auto& state = machine.m_ppc_state;
+  state.downcount = 15;
+  machine.ExecuteOneBlock(true);
+  const bool fast = DOLPHIN_GUEST_FAST_LOOKUP && !DOLPHIN_WEB_FALLBACK_MAP_DIAGNOSTICS;
+  assert(cache.lookups == (fast ? 1u : 3u) && cache.slots[2] == &replacement);
+  assert(!machine.miss && s_wasm_block_run_count == 2 && state.pc == 124 && state.npc == 124);
+  assert(state.value == ((1 * 31 + 7) * 31 + 17) * 31 + 7);
+  assert(state.downcount == 0 && state.cycles == 15 && state.loads == 6 && state.fp == 9);
+  std::printf("%u %u %d %u %u %u %u\n", state.pc, state.npc, state.downcount, state.value,
+              state.cycles, state.loads, state.fp);
 }
 
 // A checked tail can end the block before EndBlock. Its partial charge must
@@ -256,6 +317,7 @@ int main() {
       }
     }
   }
+  checkReplacement();
   for (u32 fault : {0u, EXCEPTION_PROGRAM, EXCEPTION_DSI}) {
     checkTail<false>(fault);
     checkTail<true>(fault);

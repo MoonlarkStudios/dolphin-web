@@ -8,7 +8,10 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 export const browserVariants = new Map([
   ['block', {mode:8, linked:true}],
   ['exit', {mode:9, linked:true}],
-  ['both', {mode:10, linked:true}]
+  ['both', {mode:10, linked:true}],
+  ['masked', {mode:11, linked:true, build:'guard'}],
+  ['lookup', {mode:12, linked:true}],
+  ['select', {mode:13, linked:true}]
 ]);
 
 // The builder and differential oracle always include the direct baseline.
@@ -24,6 +27,20 @@ export function browserDirectory(probe, name) {
   if (name !== undefined && (!probe || !browserVariants.has(name)))
     throw Error('Unknown browser probe variant');
   return 'libretro-build/browser' + (probe ? '-probe' : '') + (name ? '-' + name : '') + '/';
+}
+
+// A valid individual binary can be left over from an older, wider build.
+// Only compare engines published together by a completed dispatch build.
+export const probeSetFile = browserDirectory(true) + 'comparison.json';
+export function verifyProbeSet(names, read = readFileSync) {
+  const bytes = read(probeSetFile);
+  const manifests = JSON.parse(bytes);
+  for (const name of [undefined, ...names]) {
+    const expected = manifests[name ?? 'baseline'];
+    if (!expected || JSON.stringify(expected) !== read(browserDirectory(true, name) + 'engine.json').toString())
+      throw Error('Direct probes were not built together. Rebuild the requested variants in one invocation.');
+  }
+  return bytes;
 }
 
 // A probe substitutes the engine only. Stale host scripts could otherwise
@@ -78,7 +95,7 @@ export function publishBrowserEngine(probe, inspectMemory, name) {
   checkBrowserMemory(inspectMemory(wasm));
   if (probe && existsSync(path)) checkProbeSymbols(JSON.parse(readFileSync(path)), manifest);
   writeFileSync(path, JSON.stringify(manifest));
-  return manifest.wasm;
+  return manifest;
 }
 
 export function browserEngine(probe, name) {

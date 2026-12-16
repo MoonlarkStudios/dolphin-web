@@ -3,7 +3,25 @@ import {test} from 'node:test';
 import {commandQueue, connect, fieldTimer} from '../browser/control.js';
 import {checkBudget, stopAndPersist} from '../browser/checkpoint.js';
 import {session} from '../dist/session.js';
-import {checkBrowserMemory, checkProbeSymbols, checkStagedTimer} from '../scripts/browser-engine.mjs';
+import {checkBrowserMemory, checkProbeSymbols, checkStagedTimer, probeSetFile, verifyProbeSet} from '../scripts/browser-engine.mjs';
+
+test('selective direct builds reject stale probes even with valid individual manifests', () => {
+  const set = {baseline:{wasm:'reference'}, both:{wasm:'control'}, lookup:{wasm:'candidate'}};
+  const file = value => Buffer.from(JSON.stringify(value));
+  const files = new Map([[probeSetFile, file(set)],
+    ['libretro-build/browser-probe/engine.json', file(set.baseline)],
+    ['libretro-build/browser-probe-both/engine.json', file(set.both)],
+    ['libretro-build/browser-probe-lookup/engine.json', file(set.lookup)],
+    ['libretro-build/browser-probe-block/engine.json', file({wasm:'leftover'})]]);
+  const verify = names => verifyProbeSet(names, path => files.get(path));
+  assert.deepEqual(verify(['lookup', 'both']), file(set));
+  assert.deepEqual(verify(['both']), file(set));
+  assert.throws(() => verify(['both', 'block']), /built together/);
+  files.set('libretro-build/browser-probe-both/engine.json', file({wasm:'different'}));
+  assert.throws(() => verify(['both', 'lookup']), /built together/);
+  files.set('libretro-build/browser-probe/engine.json', file({wasm:'different'}));
+  assert.throws(() => verify(['lookup']), /built together/);
+});
 
 test('a no-op probe build cannot publish a different symbol map', () => {
   const pair = {wasm:'wasm', symbols:'map'};

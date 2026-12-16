@@ -96,9 +96,11 @@ test('direct build and oracle share dispatch defaults and reject invalid probe l
 
 test('browser dispatch builds are isolated from demos, standalone and RetroArch experiments', () => {
   const options = {guest:true, targets:['direct']};
-  for (const [name, mode] of [['block', 8], ['exit', 9], ['both', 10]]) {
-    assert.deepEqual(guestVariant(name, options), {mode, linked:true});
-    assert.deepEqual(guestVariant(name, {...options, control:'sync-idle'}), {mode, linked:true});
+  for (const [name, mode] of [['block', 8], ['exit', 9], ['both', 10],
+    ['masked', 11], ['lookup', 12], ['select', 13]]) {
+    const expected = {mode, linked:true, ...(name === 'masked' && {build:'guard'})};
+    assert.deepEqual(guestVariant(name, options), expected);
+    assert.deepEqual(guestVariant(name, {...options, control:'sync-idle'}), expected);
     assert.equal(browserDirectory(true, name), 'libretro-build/browser-probe-' + name + '/');
     assert.throws(() => browserDirectory(false, name), /variant/);
     for (const change of [{guest:false}, {targets:['emulatorjs-worker']}, {targets:['webgpu']},

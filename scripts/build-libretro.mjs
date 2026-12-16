@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, dirname, delimiter } from 'node:path';
 import { source, config, browserMemory } from './check-dolphin.mjs';
-import { browserProbeNames, publishBrowserEngine } from './browser-engine.mjs';
+import { browserProbeNames, probeSetFile, publishBrowserEngine } from './browser-engine.mjs';
 
 const root = process.cwd();
 const [mode, ...names] = process.argv.slice(2);
@@ -34,13 +34,16 @@ if (browser) {
   if (probe) run('python3', ['-B', 'scripts/stage_sources.py', 'guest']);
   // Link one LTO executable at a time. Keep the ordinary player out of the experiment.
   const hashes = new Set();
+  const manifests = {};
   for (const name of [undefined, ...variants]) {
     const target = probe ? 'dolphin_browser_' + (name ?? 'probe') : 'dolphin_browser';
     run(cmake, ['--build', tree, '--target', target, '--parallel', jobs]);
-    const hash = publishBrowserEngine(probe, browserMemory, name);
-    if (hashes.has(hash)) throw Error('Repeated WASM binary for ' + target);
-    hashes.add(hash);
+    const manifest = publishBrowserEngine(probe, browserMemory, name);
+    if (hashes.has(manifest.wasm)) throw Error('Repeated WASM binary for ' + target);
+    hashes.add(manifest.wasm);
+    manifests[name ?? 'baseline'] = manifest;
   }
+  if (dispatch) writeFileSync(probeSetFile, JSON.stringify(manifests));
   process.exit(0);
 }
 run(cmake, ['--build', tree, '--target', 'dolphin_web_core', '--parallel', jobs]);

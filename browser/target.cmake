@@ -20,11 +20,17 @@ function(add_browser_probe target directory)
   target_include_directories(${target} PRIVATE "${RETRO_ROOT}/test")
 endfunction()
 
-add_browser_probe(dolphin_browser_probe browser-probe)
-add_browser_probe(dolphin_browser_block browser-probe-block DOLPHIN_GUEST_VARIANT)
-add_browser_probe(dolphin_browser_exit browser-probe-exit DOLPHIN_GUEST_VARIANT DOLPHIN_GUEST_FAST_EXIT=1)
-add_browser_probe(dolphin_browser_both browser-probe-both DOLPHIN_GUEST_VARIANT DOLPHIN_GUEST_FAST_EXIT=1)
-foreach(target IN ITEMS dolphin_browser_block dolphin_browser_both)
-  target_compile_options(${target} PRIVATE
+function(add_dispatch_probe name)
+  add_browser_probe(dolphin_browser_${name} browser-probe-${name} DOLPHIN_GUEST_VARIANT ${ARGN})
+  target_compile_options(dolphin_browser_${name} PRIVATE
     -UDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH -DDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH=1)
-endforeach()
+endfunction()
+
+add_browser_probe(dolphin_browser_probe browser-probe)
+add_browser_probe(dolphin_browser_exit browser-probe-exit DOLPHIN_GUEST_VARIANT DOLPHIN_GUEST_FAST_EXIT=1)
+add_dispatch_probe(block)
+add_dispatch_probe(both DOLPHIN_GUEST_FAST_EXIT=1)
+# Change one thing at a time against the combined dispatch and exit control.
+add_dispatch_probe(masked DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_FP_GUARD)
+add_dispatch_probe(lookup DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_FAST_LOOKUP=1)
+add_dispatch_probe(select DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_CR_SELECT)

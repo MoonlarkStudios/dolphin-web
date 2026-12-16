@@ -20,7 +20,7 @@
 +#endif
 
  #include <algorithm>
-@@ -67,4 +79,37 @@
+@@ -67,4 +79,51 @@
  #ifndef DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH
  #define DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH 0
 +#endif
@@ -28,7 +28,21 @@
 +static_assert(DOLPHIN_WEB_STATIC_EXIT_LINKS);
 +extern "C" int DolphinGuestVariant()
 +{
-+#if defined(DOLPHIN_GUEST_FAST_EXIT) && DOLPHIN_GUEST_FAST_EXIT
++#if defined(DOLPHIN_GUEST_FP_GUARD) + defined(DOLPHIN_GUEST_FAST_LOOKUP) + \
++    defined(DOLPHIN_GUEST_CR_SELECT) > 1
++#error Expected an isolated direct CPU experiment
++#endif
++#if defined(DOLPHIN_GUEST_FP_GUARD)
++  static_assert(DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH && DOLPHIN_GUEST_FAST_EXIT);
++  return 11;
++#elif defined(DOLPHIN_GUEST_FAST_LOOKUP)
++  static_assert(DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH && DOLPHIN_GUEST_FAST_EXIT);
++  static_assert(DOLPHIN_GUEST_FAST_LOOKUP && !DOLPHIN_WEB_FALLBACK_MAP_DIAGNOSTICS);
++  return 12;
++#elif defined(DOLPHIN_GUEST_CR_SELECT)
++  static_assert(DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH && DOLPHIN_GUEST_FAST_EXIT);
++  return 13;
++#elif defined(DOLPHIN_GUEST_FAST_EXIT) && DOLPHIN_GUEST_FAST_EXIT
 +  return DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH ? 10 : 9;
 +#else
 +  static_assert(DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH);
@@ -58,7 +72,7 @@
 +}
  #endif
 
-@@ -1840,5 +1885,16 @@
+@@ -1840,5 +1899,16 @@
                                                                                                 0;
    }
 -  Interpreter::GetInterpreterOp(inst)(interpreter, inst);
@@ -76,7 +90,70 @@
 +    Interpreter::GetInterpreterOp(inst)(interpreter, inst);
    CountSlowMemInstruction(inst, current_pc);
    return DolphinWeb_CachedInterpreterCheckProgramOrDsi(ppc_state, current_pc, downcount) ? 1 : 0;
-@@ -3647,5 +3703,8 @@
+@@ -2889,9 +2959,43 @@
+ }
+
+-// In region code, stores the compare lazily and records it; false elsewhere.
++#ifdef DOLPHIN_GUEST_CR_SELECT
++// Keep Dolphin's canonical field encoding, including XER.SO. Ordinary
++// blocks cannot assume SO is clear as the region emitter does.
++template <typename EmitBit>
++void EmitSelectedCrField(std::vector<u8>& body, const WasmStateLayout& layout, u32 field,
++                         EmitBit emit_bit)
++{
++  EmitLocalGet(body, 0);
++  EmitI64Const(body, PowerPC::ConditionRegister::PPCToInternal(PowerPC::CR_LT));
++  EmitI64Const(body, PowerPC::ConditionRegister::PPCToInternal(PowerPC::CR_GT));
++  EmitI64Const(body, PowerPC::ConditionRegister::PPCToInternal(PowerPC::CR_EQ));
++  emit_bit(1);           // GT
++  body.push_back(0x1b);  // select GT or EQ
++  emit_bit(0);           // LT
++  body.push_back(0x1b);  // select LT or the preceding result
++  EmitStateLoadU8(body, layout.xer_so_ov_offset);
++  EmitI32Const(body, 2);
++  body.push_back(0x71);  // i32.and
++  body.push_back(0xad);  // i64.extend_i32_u
++  EmitI64Const(body, PowerPC::CR_EMU_SO_BIT - 1);
++  body.push_back(0x86);  // i64.shl
++  body.push_back(0x84);  // i64.or
++  EmitStateStoreI64Suffix(body, CrFieldOffset(layout, field));
++}
++#endif
++
++// Region code stores a lazy comparison. Ordinary blocks can opt into select.
+ bool EmitRegionCompare(std::vector<u8>& body, const WasmStateLayout& layout, FusedCr c)
+ {
+   if (!s_wasm_fragment_relocs)
++  {
++#ifdef DOLPHIN_GUEST_CR_SELECT
++    EmitSelectedCrField(body, layout, c.field,
++                        [&](u32 bit) { EmitFusedCrBit(body, layout, c, bit); });
++    return true;
++#else
+     return false;
++#endif
++  }
+   c.gprs = BitSet32{};
+   c.gprs[c.ra] = true;
+@@ -2953,4 +3057,11 @@
+     return;
+   }
++#ifdef DOLPHIN_GUEST_CR_SELECT
++  EmitSelectedCrField(body, layout, 0, [&](u32 bit) {
++    EmitLocalGet(body, local_index);
++    EmitI32Const(body, 0);
++    body.push_back(bit == 0 ? 0x48 : 0x4a);  // i32.lt_s / i32.gt_s
++  });
++#else
+   EmitLocalGet(body, local_index);
+   EmitI32Const(body, 0);
+@@ -2970,4 +3081,5 @@
+   body.push_back(0x0b);
+   body.push_back(0x0b);
++#endif
+ }
+
+@@ -3647,5 +3759,8 @@
  void EmitBswap32FromLocal(std::vector<u8>& body, u32 local_index)
  {
 +  // Reuse the region encoding in ordinary blocks. Their cache keys hash the bytes.
@@ -85,7 +162,7 @@
 +#endif
    {
      EmitLocalGet(body, local_index);
-@@ -5217,4 +5276,37 @@
+@@ -5217,4 +5332,37 @@
    }
    EmitFpFastPathMsrCondition(body, layout);
 +#if defined(DOLPHIN_GUEST_FP_GUARD) || defined(DOLPHIN_GUEST_FP_FALLBACK)
@@ -123,7 +200,7 @@
 +#endif
    HintNextIf(body, true);  // FP exceptions off
    body.push_back(0x04);
-@@ -8730,4 +8822,8 @@
+@@ -8730,4 +8878,8 @@
    code.insert(code.end(), body.begin(), body.end());
    EmitSection(bytes, 10, code);
 +#ifdef DOLPHIN_GUEST_PROFILE
@@ -132,7 +209,7 @@
 +#endif
 
    s_gpr_rc.active = false;  // §28cx C1: cache state is per-block; clear on exit
-@@ -10904,4 +11000,7 @@
+@@ -10904,4 +11056,7 @@
  #ifdef __EMSCRIPTEN__
    DOLPHIN_WEB_HOT_COUNT(++s_wasm_redispatch_entry_count);
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -140,7 +217,31 @@
 +#endif
  #endif
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
-@@ -10914,4 +11013,7 @@
+@@ -10908,10 +11063,31 @@
+   const bool static_links_enabled = StaticExitLinksEnabled();
+   StaticExitLinks::Scope static_link_scope(
+       &m_block_cache, &ppc_state, static_links_enabled);
++#if defined(DOLPHIN_GUEST_FAST_LOOKUP) && DOLPHIN_GUEST_FAST_LOOKUP && \
++    !DOLPHIN_WEB_FALLBACK_MAP_DIAGNOSTICS
++  // Only the fallback array is stable across callbacks. Re-read the slot and
++  // both keys after each block, exactly as in JitBaseBlockCache::Dispatch.
++  JitBlock* const* const fallback =
++      s_sampling_lookups || m_block_cache.GetEntryPoints() ?
++          nullptr : m_block_cache.GetFastBlockMapFallback();
++  const auto dispatch_fallback = [&]() -> const u8* {
++    if (fallback)
++    {
++      const u32 pc = ppc_state.pc;
++      const JitBlock* block = fallback[(pc >> 2) & JitBaseBlockCache::FAST_BLOCK_MAP_FALLBACK_MASK];
++      if (block && block->effectiveAddress == pc && block->feature_flags == ppc_state.feature_flags)
++        return block->normalEntry;
++    }
++    return m_block_cache.Dispatch();
++  };
++#endif
+ #endif
+ #line 7825
+   for (;;)
    {
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -148,7 +249,7 @@
 +#endif
      static_link_scope.BeginBlock(m_block_cache.StaticLinkEpoch(),
                                  static_cast<u32>(ppc_state.feature_flags));
-@@ -10936,4 +11038,12 @@
+@@ -10936,4 +11112,12 @@
        else
          break;
 +    }
@@ -161,9 +262,16 @@
 +      break;
      }
  #endif
-@@ -11082,4 +11192,9 @@
+@@ -11080,6 +11264,16 @@
+           &m_block_cache, &ppc_state, m_block_cache.StaticLinkEpoch(),
+           static_cast<u32>(ppc_state.feature_flags), ppc_state.pc);
++#if defined(DOLPHIN_GUEST_FAST_LOOKUP) && DOLPHIN_GUEST_FAST_LOOKUP && \
++    !DOLPHIN_WEB_FALLBACK_MAP_DIAGNOSTICS
++      const u8* const next = static_link_result.entry ? static_link_result.entry : dispatch_fallback();
++#else
        const u8* const next =
            static_link_result.entry ? static_link_result.entry : m_block_cache.Dispatch();
++#endif
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
 +      const bool pair = guest_dispatch::compiledExit && next &&
 +                        *reinterpret_cast<const AnyCallback*>(next) == AnyCallbackCast(RunWasmBlock);
@@ -171,7 +279,7 @@
 +#endif
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS && DOLPHIN_WEB_STATIC_EXIT_LINK_STATS
        s_static_link_stats.Record(static_link_result.decision);
-@@ -11123,4 +11238,7 @@
+@@ -11123,4 +11317,7 @@
  void CachedInterpreter::Run()
  {
 +#ifdef DOLPHIN_GUEST_PROFILE
@@ -179,7 +287,7 @@
 +#endif
    auto& core_timing = m_system.GetCoreTiming();
 
-@@ -11479,4 +11597,8 @@
+@@ -11479,4 +11676,8 @@
    {
  #ifdef __EMSCRIPTEN__
 +#if defined(DOLPHIN_GUEST_PROFILE) && defined(DOLPHIN_BROWSER_CLOCK)
@@ -188,7 +296,7 @@
 +#endif
      const s32 before = ppc_state.downcount;
      if (s_sampling_lookups)  // timing on
-@@ -12850,4 +12972,7 @@
+@@ -12850,4 +13051,7 @@
    if (operands.end_block)
    {
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
