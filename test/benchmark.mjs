@@ -13,6 +13,7 @@ import { guestAssets, guestControls, guestVariant, dispatchVariants, compareGues
 import { beginGuestCpu, directEntry, supportsGuestCpu } from './guest-worker.mjs';
 import { parseGuestSymbols } from './guest-cpu.mjs';
 import { beginGuestTrace } from './guest-trace.mjs';
+import { parseSyncBudget } from './sync-budget.mjs';
 import { beginReplayBudget, installReplayBudget } from './replay-budget.mjs';
 import { beginBrowserProfile, gpuBudgets, installProfile, observeStandalone, setGpuBudget } from './profile.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
@@ -51,6 +52,9 @@ if (stability && targets.some(t => t !== 'emulatorjs-worker' && t !== 'emulatorj
 if (guest && (!holdA || process.env.BENCH_SECONDS))
   throw Error('Guest replay requires BENCH_HOLD_A=1 and a fixed field count. Unset BENCH_SECONDS.');
 const control = process.env.BENCH_CONTROL;
+const syncBudgetUs = process.env.BENCH_SYNC_US === undefined ? 0 : parseSyncBudget(process.env.BENCH_SYNC_US);
+if (syncBudgetUs && (!pictures || control !== undefined || recovery))
+  throw Error('Use BENCH_SYNC_US with a direct picture trace, regular timer and no other control');
 const variantName = process.env.BENCH_VARIANT;
 const variant = guestVariant(variantName, {guest, targets, control});
 const directTargets = ['emulatorjs-webgpu', 'emulatorjs-worker'];
@@ -162,7 +166,7 @@ function directAssets() {
   const symbols = sampleCpu && parseGuestSymbols(symbolMap.toString());
   const headers = {'Cross-Origin-Embedder-Policy':'require-corp', 'Cache-Control':'no-store'};
   const setup = 'globalThis.dolphinGuestTrace=' + traceGuest + ';globalThis.dolphinRecovery=' + recovery +
-    ';globalThis.dolphinPictures=' + pictures + ';\n';
+    ';globalThis.dolphinPictures=' + pictures + ';globalThis.dolphinSyncBudgetUs=' + syncBudgetUs + ';\n';
   const body = Buffer.concat([Buffer.from(setup), js]);
   const script = {body, headers, contentType:'text/javascript'};
   const assets = new Map([
@@ -297,7 +301,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const finish = profile && await beginBrowserProfile(browser, cdp);
   const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control),
     {linked:linked || browserHost, finishTrace, finishCpu, variant, pacing:control,
-      expectedRecovery:browserHost ? recovery : undefined, pictures})
+      expectedRecovery:browserHost ? recovery : undefined, pictures, syncBudgetUs})
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
   if (stability) Object.assign(metrics, summarizeStability(metrics.audio, metrics.presentation, seconds));

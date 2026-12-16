@@ -7,7 +7,7 @@
 
 namespace guest_sync {
 struct Counts {
-  std::uint64_t waits = 0, reached = 0, timeouts = 0, pauses = 0;
+  std::uint64_t waits = 0, reached = 0, timeouts = 0, interrupted = 0, pauses = 0;
   std::uint64_t requested_us = 0, clock_errors = 0;
   double elapsed_us = 0, overshoot_us = 0, max_field_us = 0;
 };
@@ -33,9 +33,9 @@ public:
   bool available() const { return remaining_us_ >= 1 && attempts_ != 0; }
   const Counts& counts() const { return counts_; }
 
-  template <class Consumed, class Clock, class Pause>
-  void wait(std::uint64_t target, Consumed&& consumed, Clock&& now_us, Pause&& pause_us) {
-    if (!available() || consumed() >= target) return;
+  template <class Consumed, class Ready, class Clock, class Pause>
+  void wait(std::uint64_t target, Consumed&& consumed, Ready&& ready, Clock&& now_us, Pause&& pause_us) {
+    if (!available() || consumed() >= target || !ready()) return;
     double previous = now_us();
     if (!valid(previous, 0)) return;
     ++counts_.waits;
@@ -60,6 +60,10 @@ public:
       }
       if (reached) {
         ++counts_.reached;
+        return;
+      }
+      if (!ready()) {
+        ++counts_.interrupted;
         return;
       }
     } while (available());

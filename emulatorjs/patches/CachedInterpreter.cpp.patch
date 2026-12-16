@@ -3,13 +3,16 @@
 # Guest experiments only. The ordinary block builder is the sole caller that records emit failures.
 --- a/CachedInterpreter.cpp
 +++ b/CachedInterpreter.cpp
-@@ -4,4 +4,13 @@
+@@ -4,4 +4,16 @@
  #include "Core/PowerPC/CachedInterpreter/CachedInterpreter.h"
  #include "Core/PowerPC/CachedInterpreter/WasmDeferredCompileQueue.h"
 +
 +#ifdef DOLPHIN_GUEST_PROFILE
 +#include "guest-emission.h"
 +#include "guest-trace.h"
++#ifdef DOLPHIN_BROWSER_CLOCK
++namespace guest_sync { void before_idle(); }
++#endif
 +#endif
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
 +#include "guest-dispatch.h"
@@ -17,7 +20,7 @@
 +#endif
 
  #include <algorithm>
-@@ -67,4 +76,37 @@
+@@ -67,4 +79,37 @@
  #ifndef DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH
  #define DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH 0
 +#endif
@@ -55,7 +58,7 @@
 +}
  #endif
 
-@@ -1840,5 +1882,16 @@
+@@ -1840,5 +1885,16 @@
                                                                                                 0;
    }
 -  Interpreter::GetInterpreterOp(inst)(interpreter, inst);
@@ -73,7 +76,7 @@
 +    Interpreter::GetInterpreterOp(inst)(interpreter, inst);
    CountSlowMemInstruction(inst, current_pc);
    return DolphinWeb_CachedInterpreterCheckProgramOrDsi(ppc_state, current_pc, downcount) ? 1 : 0;
-@@ -3647,5 +3700,8 @@
+@@ -3647,5 +3703,8 @@
  void EmitBswap32FromLocal(std::vector<u8>& body, u32 local_index)
  {
 +  // Reuse the region encoding in ordinary blocks. Their cache keys hash the bytes.
@@ -82,7 +85,7 @@
 +#endif
    {
      EmitLocalGet(body, local_index);
-@@ -5217,4 +5273,37 @@
+@@ -5217,4 +5276,37 @@
    }
    EmitFpFastPathMsrCondition(body, layout);
 +#if defined(DOLPHIN_GUEST_FP_GUARD) || defined(DOLPHIN_GUEST_FP_FALLBACK)
@@ -120,7 +123,7 @@
 +#endif
    HintNextIf(body, true);  // FP exceptions off
    body.push_back(0x04);
-@@ -8730,4 +8819,8 @@
+@@ -8730,4 +8822,8 @@
    code.insert(code.end(), body.begin(), body.end());
    EmitSection(bytes, 10, code);
 +#ifdef DOLPHIN_GUEST_PROFILE
@@ -129,7 +132,7 @@
 +#endif
 
    s_gpr_rc.active = false;  // §28cx C1: cache state is per-block; clear on exit
-@@ -10904,4 +10997,7 @@
+@@ -10904,4 +11000,7 @@
  #ifdef __EMSCRIPTEN__
    DOLPHIN_WEB_HOT_COUNT(++s_wasm_redispatch_entry_count);
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -137,7 +140,7 @@
 +#endif
  #endif
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
-@@ -10914,4 +11010,7 @@
+@@ -10914,4 +11013,7 @@
    {
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -145,7 +148,7 @@
 +#endif
      static_link_scope.BeginBlock(m_block_cache.StaticLinkEpoch(),
                                  static_cast<u32>(ppc_state.feature_flags));
-@@ -10936,4 +11035,12 @@
+@@ -10936,4 +11038,12 @@
        else
          break;
 +    }
@@ -158,7 +161,7 @@
 +      break;
      }
  #endif
-@@ -11082,4 +11189,9 @@
+@@ -11082,4 +11192,9 @@
        const u8* const next =
            static_link_result.entry ? static_link_result.entry : m_block_cache.Dispatch();
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -168,7 +171,7 @@
 +#endif
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS && DOLPHIN_WEB_STATIC_EXIT_LINK_STATS
        s_static_link_stats.Record(static_link_result.decision);
-@@ -11123,4 +11235,7 @@
+@@ -11123,4 +11238,7 @@
  void CachedInterpreter::Run()
  {
 +#ifdef DOLPHIN_GUEST_PROFILE
@@ -176,7 +179,16 @@
 +#endif
    auto& core_timing = m_system.GetCoreTiming();
 
-@@ -12850,4 +12965,7 @@
+@@ -11479,4 +11597,8 @@
+   {
+ #ifdef __EMSCRIPTEN__
++#if defined(DOLPHIN_GUEST_PROFILE) && defined(DOLPHIN_BROWSER_CLOCK)
++    if (ppc_state.downcount > 0)
++      guest_sync::before_idle();
++#endif
+     const s32 before = ppc_state.downcount;
+     if (s_sampling_lookups)  // timing on
+@@ -12850,4 +12972,7 @@
    if (operands.end_block)
    {
 +#ifdef DOLPHIN_GUEST_TRANSITIONS

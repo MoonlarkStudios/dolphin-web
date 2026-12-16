@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {packagedVariants, standaloneFiles} from '../scripts/guest-variants.mjs';
 import {browserDirectory} from '../scripts/browser-engine.mjs';
+import {checkSyncStats} from './sync-budget.mjs';
 import {compareGuest, dispatchVariants, guestControls, guestMetrics, guestVariant, loadGuestAssets,
   standaloneVariants} from './guest.mjs';
 
@@ -180,8 +181,42 @@ function replay(speed = 1) {
     headroom:1, mask:0x8270000, fused:1, control:0, dispatch:0, speed, syncOnIdle:false};
 }
 
+const inactiveSync = {budgetUs:0, waits:0, reached:0, timeouts:0, interrupted:0, pauses:0, requestedUs:0,
+  elapsedUs:0, overshootUs:0, maxFieldUs:0, clockErrors:0, waitedFields:0, spentFields:0};
+
+test('bounded synchronization distinguishes requested delays, elapsed time and late wakeups', () => {
+  const stats = {budgetUs:1000, waits:3, reached:1, timeouts:1, interrupted:1, pauses:6, requestedUs:300,
+    elapsedUs:1300, overshootUs:100, maxFieldUs:1100, clockErrors:0, waitedFields:2, spentFields:1};
+  const check = change => checkSyncStats({...stats, ...change}, 1000, 2, 3);
+  check({});
+  check({pauses:3, requestedUs:150, elapsedUs:1500, maxFieldUs:1100});
+  for (const invalid of [{budgetUs:500}, {clockErrors:1}, {interrupted:undefined}, {waits:2},
+    {reached:-1}, {spentFields:0}, {waitedFields:3}, {pauses:2}, {pauses:65}, {pauses:6.5},
+    {requestedUs:301}, {requestedUs:5}, {requestedUs:99}, {pauses:60, requestedUs:2001}, {elapsedUs:NaN},
+    {elapsedUs:1099}, {maxFieldUs:Infinity}, {overshootUs:100.5}, {overshootUs:99}])
+    assert.throws(() => check(invalid), /synchronization|bounded FIFO/);
+  assert.throws(() => checkSyncStats(stats, 1000, 2, 1), /wait times/);
+  assert.throws(() => checkSyncStats({...inactiveSync, budgetUs:1000}, 1000, 2, 1), /did not wait/);
+  assert.throws(() => checkSyncStats({...inactiveSync, pauses:1}, 0, 2, 1), /Unexpected/);
+});
+
+test('the bounded experiment rejects stale builds, other hosts and conflicting controls', () => {
+  const data = {...replay(0), recovery:false};
+  const options = {linked:true, expectedRecovery:false};
+  assert.throws(() => guestMetrics(data, 0, options), /budget mismatch/);
+  assert.throws(() => guestMetrics({...replay(), syncStats:inactiveSync}), /FIFO synchronization/);
+  assert.throws(() => guestMetrics(data, 0, {...options, syncBudgetUs:1000}), /FIFO synchronization/);
+  data.pictures = {};
+  const bounded = {...options, pictures:true, marks:[], syncBudgetUs:1000};
+  assert.throws(() => guestMetrics({...data, syncStats:inactiveSync}, 0, bounded), /budget mismatch/);
+  assert.throws(() => guestMetrics({...data, recovery:true}, 0, {...bounded, expectedRecovery:true}),
+    /FIFO synchronization/);
+  assert.throws(() => guestMetrics({...data, syncOnIdle:true}, 0, {...bounded, pacing:'sync-idle'}),
+    /FIFO synchronization/);
+});
+
 test('direct probe reports its active timer policy independently of the dispatch arm', () => {
-  const data = replay(0);
+  const data = {...replay(0), syncStats:inactiveSync};
   for (const sample of data.samples) sample.emitted = {modules:0, ops:0, bytes:0, body:0, gprs:0};
   const options = {linked:true, expectedRecovery:false};
   assert.throws(() => guestMetrics(data, 0, options), /timer policy/);
@@ -198,7 +233,7 @@ test('direct probe reports its active timer policy independently of the dispatch
 });
 
 test('picture attribution requires an explicit direct trace and a rebuilt probe', () => {
-  const data = {...replay(0), recovery:false};
+  const data = {...replay(0), recovery:false, syncStats:inactiveSync};
   const opts = {linked:true, expectedRecovery:false, pictures:true, marks:[]};
   assert.throws(() => guestMetrics(data, 0, opts), /picture probe/);
   data.pictures = {};
@@ -209,7 +244,7 @@ test('picture attribution requires an explicit direct trace and a rebuilt probe'
 });
 
 test('direct idle synchronization keeps host pacing and must be confirmed by Dolphin', () => {
-  const data = {...replay(0), recovery:false, dispatch:10};
+  const data = {...replay(0), recovery:false, dispatch:10, syncStats:inactiveSync};
   for (const s of data.samples) s.emitted = {modules:0, ops:0, bytes:0, body:0, gprs:0};
   const options = {linked:true, expectedRecovery:false, pacing:'sync-idle',
     variant:guestVariant('both', {targets:['direct'], guest:true, control:'sync-idle'})};

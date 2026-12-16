@@ -12,6 +12,7 @@
 #include "guest-controls.h"
 #ifdef DOLPHIN_BROWSER_CLOCK
 #include "guest-pictures.h"
+#include "guest-sync-probe.h"
 #endif
 #ifdef DOLPHIN_GUEST_TRANSITIONS
 #include "guest-dispatch.h"
@@ -67,6 +68,7 @@ static void boot() {
 #ifdef DOLPHIN_BROWSER_CLOCK
   guest_trace::trace_turns = trace;
   guest_pictures::boot();
+  guest_sync::boot();
   guest_trace::recovery = EM_ASM_INT({ return globalThis.dolphinRecovery === true ? 1 : 0; });
 #endif
   const int control = EM_ASM_INT({ return globalThis.dolphinGuestControl | 0; });
@@ -88,6 +90,7 @@ static void restore() {
   replay = {};
 #ifdef DOLPHIN_BROWSER_CLOCK
   guest_pictures::restore();
+  guest_sync::restore();
 #endif
   replay.active = true;
   DolphinWeb_SetJitTimeStatsEnabled(1);
@@ -126,7 +129,15 @@ static Sample snapshot(double now) {
 }
 
 static void end_field() {
-  if (!replay.active || ++replay.field < warmup) {
+  if (replay.active) {
+    ++replay.field;
+#ifdef DOLPHIN_BROWSER_CLOCK
+    // Apply the policy throughout warmup, then count measured fields only.
+    if (replay.field == warmup) guest_sync::restore();
+    else guest_sync::end_field();
+#endif
+  }
+  if (!replay.active || replay.field < warmup) {
     guest_trace::did_stop = false;
     return;
   }
@@ -177,6 +188,7 @@ static void end_field() {
 #ifdef DOLPHIN_BROWSER_CLOCK
   const int recovery = int(guest_trace::recovery);
   guest_pictures::finish();
+  guest_sync::finish();
 #else
   constexpr int recovery = -1;
 #endif
@@ -185,6 +197,7 @@ static void end_field() {
     const timeline = Array.from(HEAPF64.subarray(first, first + $5));
     console.log('[guest-profile]' + JSON.stringify({samples:globalThis.dolphinSamples, timeline,
       pictures:globalThis.dolphinPictureTrace,
+      syncStats:globalThis.dolphinSyncStats,
       warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, headroom:$6, mask:$7, fused:$8, control:$9,
       dispatch:$10, speed:$11, syncOnIdle:!!$12, recovery:$13 < 0 ? undefined : !!$13}));
   }, warmup, index, replay.polls, replay.hash, replay.timeline.data(), replay.timeline.size(),
