@@ -3,6 +3,9 @@
 // Both calls run on the CPU thread in CoreTiming::Advance, after the previous
 // slice has charged total_cycles and before the next slice reads stats_on.
 #pragma once
+#ifdef DOLPHIN_GUEST_MIXER
+#include "guest-transitions.h"
+#endif
 
 namespace guest_region {
 struct Snapshot {
@@ -90,6 +93,9 @@ extern "C" void DolphinGuestRegionFinish() {
   }, int(b.enabled), int(b.chain_enabled), b.installed, b.bytes, b.refused, b.hle_refused,
      b.dropped, b.live, b.mapped, b.queued, b.install_ms);
   if (!guest_region::diagnostic) return;
+#ifdef DOLPHIN_GUEST_MIXER
+  guest_region::reportTransitions();
+#endif
 #ifdef DOLPHIN_GUEST_REGION_MODES
   const auto& m = guest_region::modes;
   EM_ASM({

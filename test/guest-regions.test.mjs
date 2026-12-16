@@ -33,6 +33,24 @@ test('the target selects the region binary and only the diagnostic can count sca
   assert.equal(fe.mode, 23);
   assert.equal(regionMode('on', {...opts, variant:fe}), 'on');
   assert.throws(() => resolve('region-fe', 'webgpu'), /BENCH_VARIANT/);
+  assert.equal(resolve('region-audio', 'direct').mode, 24);
+  assert.throws(() => resolve('region-audio', 'webgpu'), /BENCH_VARIANT/);
+});
+
+test('only diagnostic mixer trials report both complete transition histograms', () => {
+  const classes = {mtmsr:0,rfi:0,mftb:0,mffs:0,fpscrWrite:0,spr:0,cache:0,branch:0,load:0,
+    store:0,fp:0,integer:0,other:0,unknown:0};
+  const entry = {sites:0,total:0,top1:0,top8:0,top64:0,classes};
+  const exit = {sites:10,total:50,top1:10,top8:45,top64:50,classes:{...classes,mtmsr:50}};
+  const row = {...diagnostic(), chainMissing:50, transitions:{entry,exit}};
+  const check = value => checkRegions(value, 'diagnostic', false, true);
+  check(row);
+  assert.throws(() => checkRegions(row, 'diagnostic'), /transitions/);
+  assert.throws(() => check({...row, transitions:{exit}}), /transitions/);
+  assert.throws(() => check({...row, chainMissing:49}), /transitions/);
+  for (const change of [{sites:0},{top8:10},{top64:49},{top1:46},{top1:30,top8:40},
+    {classes},{classes:{...exit.classes, pc:0}},{pc:1}])
+    assert.throws(() => check({...row, transitions:{entry, exit:{...exit,...change}}}), /transitions/);
 });
 
 test('mode counts describe nested sets and independent FPSCR flags', () => {

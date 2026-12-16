@@ -57,12 +57,40 @@ export function checkPreparation(report, cold) {
     throw Error('Missing cold compilation or warm region cache evidence');
 }
 
-export function checkRegions(r, mode, modes = false) {
+function checkTransitions(summary, expected) {
+  const {sites,total,top1,top8,top64,classes} = summary ?? {};
+  const keys = ['mtmsr','rfi','mftb','mffs','fpscrWrite','spr','cache','branch','load','store',
+    'fp','integer','other','unknown'];
+  if (!classes || Object.keys(summary).length !== 6 || Object.keys(classes).length !== keys.length ||
+      !keys.every(k => count(classes[k])) || keys.reduce((sum,k) => sum + classes[k], 0) !== total ||
+      ![sites,total,top1,top8,top64].every(count) || total !== expected || sites > total ||
+      Boolean(sites) !== Boolean(total))
+    throw Error('Invalid region transitions');
+  // Even the most evenly distributed band must leave room for the next
+  // highest remaining count. All observed sites have at least one hit.
+  let last = 0, sum = 0, limit = total;
+  for (const [rank, hits] of [[1,top1],[8,top8],[64,top64],[sites,total]]) {
+    const end = Math.min(rank, sites), n = end - last;
+    const delta = hits - sum;
+    if (n ? delta < n || Math.ceil(delta / n) > limit : delta !== 0)
+      throw Error('Invalid region transitions');
+    if (n) limit = Math.floor(delta / n);
+    last = end;
+    sum = hits;
+  }
+}
+
+export function checkRegions(r, mode, modes = false, mixer = false) {
   if (!mode && r === undefined) return;
   const on = mode !== 'off', diagnostic = mode === 'diagnostic';
   if (!r || !mode || r.diagnostic !== diagnostic)
     throw Error('Region probe mode mismatch');
   if (modes !== (r.modes !== undefined)) throw Error('Unexpected region mode counters');
+  if (mixer && diagnostic) {
+    if (Object.keys(r.transitions ?? {}).length !== 2) throw Error('Incomplete region transitions');
+    checkTransitions(r.transitions?.exit, r.chainMissing);
+    checkTransitions(r.transitions?.entry, r.chainBreaks);
+  } else if ('transitions' in r) throw Error('Unexpected region transitions');
   if (modes) {
     const {scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp} = r.modes ?? {};
     if (!diagnostic || ![scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp].every(count) ||

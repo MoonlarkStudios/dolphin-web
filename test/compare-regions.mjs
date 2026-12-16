@@ -55,7 +55,7 @@ function checkRegionEvidence(row, reference, mode, variant, fresh) {
     throw Error('Incomplete region picture delivery');
   compareGuest(reference.guest, guest);
   const stats = guest.regions;
-  checkRegions(stats, mode, scan);
+  checkRegions(stats, mode, scan, variant === 'region-audio');
   if (direct) directEvidence(row, mode, fresh);
 }
 
@@ -70,12 +70,13 @@ export function checkRegionReplay(row, reference, mode, variant, fresh = 1440) {
 }
 
 // Stress replays record every explicit repeat. They are never speed trials.
-export function checkPlaybackStress(row, reference) {
+export function checkPlaybackStress(row, reference, variant = 'region-fe') {
+  if (variant !== 'region-fe' && variant !== 'region-audio') throw Error('Invalid stress variant');
   checkPictures(row, false, reference);
   const fresh = row.guest.newPresents;
   if (reference.target !== 'direct' || !Number.isSafeInteger(fresh) || fresh > 1440)
     throw Error('Invalid stress replay');
-  checkRegionEvidence(row, reference, 'on', 'region-fe', fresh);
+  checkRegionEvidence(row, reference, 'on', variant, fresh);
 }
 
 export function comparePlans(a, b) {
