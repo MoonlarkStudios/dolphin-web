@@ -60,6 +60,34 @@ engine implementation. A session loads only one of those builds.
 | Browser devices | Own the audio output and WebGPU device. Keep command replay on the GPU worker and exchange bulk data through shared memory. | Check zero GPU readbacks in direct mode, audio continuity, device loss and stale output after restore. |
 | Pinned Dolphin port | Execute guest code, emulate hardware, produce GPU commands and translate shaders. | Verify source provenance and replay fixed guest inputs before changing the engine pin. |
 
+### First ROMD integration checkpoint
+
+ROMD will use its existing EmulatorJS player with a versioned
+[RetroArch package](emulatorjs/README.md#build-and-play) and the Dolphin
+Libretro core. The direct host stays available for controlled measurements
+and isolating regressions. Keep guest execution and compiler changes in
+the shared engine or Dolphin sources so either frontend can exercise them.
+The Libretro adapter translates callbacks, controller state and serialized
+state. The browser platform owns worker scheduling, WebGPU presentation
+and audio output. ROMD owns content authorization, profile selection,
+save identity and launch controls.
+
+The first demo can proceed independently of the compiler experiments.
+
+1. Enable the package behind an opt-in flag on a supported desktop
+   browser. Start with the existing block compiler and a qualified renderer.
+   Keep the package version and save format fixed for the whole session.
+2. Launch scene A from the library under a test profile. Confirm that
+   controller input changes visible gameplay and that sound is audible.
+3. Save at a recognizable point. Advance, close the player, relaunch from
+   the library under the same profile and restore. Verify the saved point,
+   controller and sound again. Check that a different profile cannot see
+   the save and that disabling the flag hides this launch option.
+4. Before promoting a compiler change, replay all five checkpoints through
+   both hosts with matching compiler settings. Compare guest work, fresh
+   pictures, audio continuity and state round trips. Keep that comparison
+   separate from the manual launch and restore checks.
+
 ## Phase 4B engine contract
 
 [ABI 1](engine/engine.h) is an internal, statically linked C interface.
