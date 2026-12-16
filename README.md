@@ -4,6 +4,8 @@ An experimental TypeScript library for running local GameCube discs in the brows
 
 The [browser host design](ARCHITECTURE.md) describes how Dolphin's execution and state handling are shared between a direct browser player and Libretro.
 
+**Phase 5I** — [Guarded XER writes](ARCHITECTURE.md#phase-5i-guarded-xer-writes) reduced stress-scene CPU time by 2.1–4.1%. Two-core repeats persisted and one four-core scene used more CPU in both orders. The compiler stays opt-in. [Five-scene results](BENCHMARK.md#phase-5i-guarded-mtxer) and [reproduction steps](test/desktop/README.md#compare-guarded-xer-writes).
+
 **Phase 5H** — The [scheduler experiment](BENCHMARK.md#phase-5h-scheduler-waits-and-repeated-pictures) traced about 94% of the guarded compiler's off-CPU time on the two-core stress checkpoint to runnable wait. On four cores it averaged 16.68 ms per field with no repeats in either order. [Reproduce the five-scene comparison](test/desktop/README.md#trace-runnable-waits-and-picture-repeats).
 
 **Phase 5G** — The [guarded mtmsr compiler](ARCHITECTURE.md#phase-5g-guarded-machine-state-writes) reduced emulation-thread CPU time by 11.1–12.1% on the stress checkpoint. That scene repeated more pictures in both orders. The probe stays opt-in. [Results for all five scenes](BENCHMARK.md#phase-5g-guarded-mtmsr) and [reproduction steps](test/desktop/README.md#compare-guarded-machine-state-writes).

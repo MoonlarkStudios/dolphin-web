@@ -2,6 +2,147 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5I guarded mtxer
+
+**The guarded XER write reduced emulation-thread CPU time on D by
+2.1–4.1% in all four comparisons. It did not resolve two-core picture
+repeats.** Keep the compiler opt-in.
+
+On the stress checkpoint, XER used less CPU in all six periods of
+each pair, across both allocations and both orders. These 24 period
+comparisons subdivide four pairs of runs. On four cores, both builds
+delivered all 1,440 pictures in both passes. XER used 0.37–0.65 ms
+less CPU per field and gave the player more room for pacing.
+
+On two cores, XER averaged 19.06 and 18.93 ms per field against a
+16.68 ms budget. The emulation thread waited about 3.3 ms per field
+for a core in each run. The control repeated eight then six pictures,
+the candidate five then nine. Each build repeated 14 of 2,880 pictures.
+All 28 selected the same scanout target as their predecessors. None
+was an explicit stale hold. See the [scheduler and scanout definitions](#phase-5h-scheduler-waits-and-repeated-pictures)
+for the limits of those observations.
+
+### Matched replay design
+
+The [new compiler](ARCHITECTURE.md#phase-5i-guarded-xer-writes) adds
+a one-instruction block for eligible writes to XER. MSR denotes the
+[guarded `mtmsr` control](#phase-5g-guarded-mtmsr). XER denotes the
+same compiler with the additional guard. We kept the pinned engine,
+guest mask, idle synchronization, controller input and browser host
+fixed. Both probes use the same region admission policy.
+
+We used [the same five checkpoints](#five-scenes-and-two-passes) with
+hardware WebGPU in fresh Chromium 145 processes. The benchmark child
+and its browser shared either two physical cores or the same two plus
+two more. We checked the guest thread's affinity in each run.
+Each process warmed up for 300 fields and measured six periods of
+240 fields, about 24.024 guest seconds. The [paired runner](test/desktop/README.md#compare-guarded-xer-writes)
+checked builds, inputs, controller traces, guest clocks, installed plans,
+picture coverage and report order.
+
+D is the stress case. Its first block ran MSR then XER on two cores,
+then XER and MSR on four. The final block reversed that entire order.
+In between, each of the other four scenes ran once per compiler and
+allocation. We balanced the four launch positions across scenes.
+The 24 scheduler replays covered 34,560 measured fields. The
+[scheduler sampler](ARCHITECTURE.md#time-ready-to-run) shares the same
+CPU allocation, so timings include observer overhead. Neither compiler
+used the optional audio or display experiments. These results measure
+guest execution and guest pictures. They do not qualify audio continuity,
+browser display delivery or sustained native performance.
+
+### CPU time and picture delivery
+
+All pairs show **MSR / XER** regardless of launch order. CPU and wall
+are mean milliseconds per guest field. Change is relative to MSR using
+unrounded CPU time. P99 is field duration in milliseconds at the 99th
+percentile. Slow counts fields above 33.37 ms. Fresh counts guest
+pictures. Every field had a resolved swap. A and B require 1,440 fresh
+pictures. C and E require 120 in each period. We report D's observed
+pictures and withhold a speed score for all instrumented replays.
+
+| Scene and pass | Cores | CPU | CPU change | Wall | P99 | Slow | Fresh |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| D 1 | 2 | 16.09 / 15.54 | -3.4% | 19.43 / 19.06 | 32.30 / 31.47 | 8 / 7 | 1432 / 1435 |
+| D 1 | 4 | 15.87 / 15.22 | -4.1% | 16.68 / 16.68 | 19.88 / 19.66 | 0 / 0 | 1440 / 1440 |
+| D 2 | 2 | 15.63 / 15.31 | -2.1% | 19.21 / 18.93 | 31.38 / 31.43 | 8 / 7 | 1434 / 1431 |
+| D 2 | 4 | 15.68 / 15.32 | -2.3% | 16.68 / 16.69 | 20.02 / 19.83 | 0 / 0 | 1440 / 1440 |
+| A | 2 | 9.39 / 9.37 | -0.2% | 16.68 / 16.68 | 24.73 / 24.63 | 0 / 0 | 1440 / 1440 |
+| A | 4 | 9.07 / 9.40 | +3.7% | 16.68 / 16.68 | 20.61 / 20.21 | 0 / 0 | 1440 / 1440 |
+| B | 2 | 7.26 / 7.33 | +1.0% | 16.68 / 16.69 | 25.56 / 28.19 | 6 / 7 | 1440 / 1440 |
+| B | 4 | 7.32 / 7.26 | -0.9% | 16.68 / 16.68 | 24.26 / 24.50 | 3 / 3 | 1440 / 1440 |
+| C | 2 | 5.29 / 5.30 | +0.2% | 16.69 / 16.68 | 35.81 / 35.80 | 76 / 51 | 720 / 720 |
+| C | 4 | 5.29 / 5.32 | +0.6% | 16.68 / 16.68 | 28.43 / 28.38 | 1 / 1 | 720 / 720 |
+| E | 2 | 10.62 / 10.49 | -1.2% | 16.73 / 16.73 | 29.04 / 29.52 | 3 / 3 | 720 / 720 |
+| E | 4 | 10.67 / 10.62 | -0.5% | 16.68 / 16.68 | 27.99 / 27.88 | 1 / 0 | 720 / 720 |
+
+### Other scenes and order check
+
+All four fixed-cadence scenes met their picture targets. CPU changes on
+B, C and E ranged from −1.2% to +1.0% across the two allocations. C had
+76 versus 51 slow fields on two cores, but the 99th percentile remained
+about 35.8 ms. One pair per allocation cannot establish a pacing benefit.
+
+A showed a possible four-core regression. After seeing its first pair,
+we selected an extra reverse-order check for any fixed-cadence pair
+with at least a 3% absolute CPU change and the same direction across all
+six periods. Only A on four cores qualified. We ran MSR then XER as
+separate fresh processes with the same scheduler settings, build, inputs
+and plans. CPU time increased from 9.078 to 9.149 ms per field (+0.8%),
+compared with +3.7% in the original order. Four of six periods used
+more CPU in this check. Both runs delivered 1,440 pictures and had zero
+slow fields. The direction repeated, but the size of the difference
+varied. The extra pair is excluded from the table.
+
+### What happened to the exits
+
+We replayed D separately on two cores with the transition maps enabled
+and scheduler sampling off. Both compilers produced 173 modules. XER
+added two entries and 390 bytes of generated code. The control delivered
+1,440 fresh guest pictures, the candidate 1,439. Neither diagnostic
+contributes timing data.
+
+| Counter | MSR | XER |
+| --- | ---: | ---: |
+| Unmapped destinations beginning with `mtxer` | 19,353,532 | 0 |
+| Unmapped destinations beginning with `rfi` | 19,391,180 | 19,400,909 |
+| All unmapped exits | 39,847,692 | 20,505,693 |
+| Block chains stopping at a region entry | 39,954,443 | 20,561,887 |
+| Of those, entries beginning with a load | 19,718,013 | 324,470 |
+| Calls into regions from the CPU loop | 68,842,889 | 68,894,293 |
+| Successful region chains | 296,341,708 | 296,355,611 |
+| Region share of active guest cycles | 98.24% | 99.23% |
+
+**Unmapped exits fell by 48.54% while calls from the CPU loop increased
+by 0.075%.** The mapping covers both former XER sites and removes
+almost all block-chain stops at loads. The [destination classifiers](ARCHITECTURE.md#compiler-destinations)
+read code after the replay. Their counts cannot link an exit to the
+specific load that followed it.
+
+A guard can return directly to dispatch without looking up a successor.
+Neither the transition maps nor aggregate region calls identify the
+reason. A pending masked interrupt is one plausible explanation. A
+follow-up diagnostic should count the XER guard's own returns, separating
+SO, exception flags and the guest's interrupt-enable state. Keep that
+instrumentation out of timing runs and leave `rfi` excluded.
+
+### Verification
+
+The [XER differential suite](test/region-xer-cases.mjs) matched the
+interpreter on 996 cases per floating-point result flag setting.
+These include 256 seeded states per setting, source register zero
+and 31, carry and overflow combinations, reserved bits, comparisons,
+pending exceptions, budgets around the two-cycle cut, warm links and
+nested calls. The MSR and FE suites still matched on 511 and 106
+cases respectively per setting. The broader [block oracle](test/guest-oracle.mjs)
+matched 322 compiled programs per fused arithmetic setting on the
+direct baseline and each of the four region probes.
+
+The two diagnostics and 24 scheduler reports passed the combined
+offline check against the same build and inputs. Historical playback,
+MSR and scheduler summaries from phases 5F–5H reproduced byte for byte.
+The extra order check on A is separate from this campaign.
+
 ## Phase 5H scheduler waits and repeated pictures
 
 **On the D stress checkpoint, the guarded compiler averaged 16.68 ms
