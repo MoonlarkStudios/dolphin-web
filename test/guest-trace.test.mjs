@@ -38,6 +38,7 @@ test('direct traces require worker turns and reconcile time before a resume', ()
 
 test('guest thread timing separates continuous execution from intervals spanning a resume', () => {
   const timing = guestThreads(marks(), intervals, 33, {linked:true});
+  assert.ok(!('pictures' in timing));
   assert.equal(timing.maxSkewMs, 0);
   assert.equal(timing.all.cpuMs, 50);
   assert.deepEqual(timing.slow, {fields:2, resumed:1, wallMs:90, cpuMs:40,
@@ -48,13 +49,42 @@ test('guest thread timing separates continuous execution from intervals spanning
   assert.equal(timing.slowContinuous.offCpuMs, 20);
 });
 
+function observed(kinds) {
+  return kinds.map((kind, i) => ({...intervals[i], gpuWait:i / 4, sleep:i / 2,
+    picture:{kind, blocks:100 * (i + 1), idle:i, copies:i,
+      ...(['fresh','duplicate'].includes(kind) && {held:false, late:i === 1, behind:i, bytes:32*i})}}));
+}
+
+test('no scanout and an unfinished swap are distinct from duplicate pictures', () => {
+  const data = observed(['noOutput', 'pending', 'fresh']);
+  const {pictures:p, all} = guestThreads(marks(), data, 33, {linked:true, periodFields:1});
+  assert.equal(p.noOutput.fields, 1);
+  assert.equal(p.noOutput.resumed, 1);
+  assert.equal(p.pending.fields, 1);
+  assert.equal(p.pending.observedSwaps, 0);
+  assert.equal(p.fresh.observedSwaps, 1);
+  assert.equal(p.fresh.copies, 2);
+  assert.equal(p.fresh.slowFields, 0);
+  assert.equal(p.fresh.gpuWaitMs, .5);
+  assert.equal(p.fresh.sleepMs, 1);
+  assert.equal(p.noOutput.cpuMs + p.pending.cpuMs + p.fresh.cpuMs, all.cpuMs);
+  assert.equal(p.duplicate.fields, 0);
+  assert.deepEqual(p.beforeDuplicate, p.duplicate);
+  assert.deepEqual(p.afterDuplicate, p.duplicate);
+  assert.deepEqual(p.beforeFresh, p.pending);
+  assert.deepEqual(p.afterFresh, p.duplicate);
+  delete data[1].picture;
+  assert.throws(() => guestThreads(marks(), data, 33, {linked:true}), /picture interval/);
+});
+
 test('CPU samples follow the guest entry mark and reconcile across periods and slow fields', () => {
   const symbols = new Map([[1,'CachedInterpreter::Run()'], [2,'CachedInterpreter::ExecuteOneBlock(bool)']]);
   const nodes = [1,2].map(id => ({id, children:id === 1 ? [2] : [],
     callFrame:{scriptId:'1', functionName:'wasm-function[' + id + ']'}}));
   const profile = {startTime:0, endTime:101000, nodes,
     samples:[1,2,1], timeDeltas:[26000,2000,13000]};
-  const t = guestThreads(marks(), intervals, 33, {linked:true, periodFields:1, cpu:{symbols, profile}});
+  const data = observed(['duplicate', 'fresh', 'duplicate']);
+  const t = guestThreads(marks(), data, 33, {linked:true, periodFields:1, cpu:{symbols, profile}});
   assert.equal(t.all.cpuProfile.samples, 2);
   assert.equal(t.slowResumed.cpuProfile.beforeEntryCpuMs, 1);
   assert.equal(t.slowResumed.cpuProfile.estimatedMs.dispatch, 9);
@@ -62,6 +92,18 @@ test('CPU samples follow the guest entry mark and reconcile across periods and s
   assert.equal(t.all.cpuProfile.unsampledFields, 1);
   assert.equal(t.all.cpuProfile.estimatedMs.unknown, 10);
   assert.deepEqual(t.periods.map(p => p.slow.cpuProfile?.samples), [1, 1, undefined]);
+  const p = t.pictures;
+  assert.equal(p.duplicate.fields, 2);
+  assert.equal(p.duplicate.behindChunks, 2);
+  assert.equal(p.duplicate.blocks, 400);
+  assert.equal(p.duplicate.slowFields, 1);
+  assert.equal(p.duplicate.cpuProfile.estimatedMs.dispatch, 9);
+  assert.equal(p.duplicate.cpuProfile.estimatedMs.unknown, 10);
+  // No neighbor at either edge, but both interior links cross a period.
+  assert.deepEqual(p.beforeDuplicate, p.fresh);
+  assert.deepEqual(p.afterDuplicate, p.fresh);
+  assert.equal(p.beforeFresh.cpuProfile.estimatedMs.dispatch, 9);
+  assert.equal(p.afterFresh.cpuProfile.estimatedMs.unknown, 10);
 });
 
 test('restart latency uses only restarted fields and accepts unordered events', () => {

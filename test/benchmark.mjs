@@ -30,6 +30,10 @@ const guest = profile === 'guest';
 if (targets.includes('direct') && !guest)
   throw Error('Use BENCH_PROFILE=guest with the direct browser host');
 const traceGuest = process.env.BENCH_TRACE === '1';
+const pictures = process.env.BENCH_PICTURES === '1';
+if (process.env.BENCH_PICTURES !== undefined &&
+    (!pictures || !guest || !traceGuest || targets.length !== 1 || targets[0] !== 'direct'))
+  throw Error('Use BENCH_PICTURES=1 with a traced direct guest replay only');
 const recovery = process.env.BENCH_RECOVERY === '1';
 if (process.env.BENCH_RECOVERY !== undefined &&
     (!recovery || !guest || targets.length !== 1 || targets[0] !== 'direct'))
@@ -157,7 +161,8 @@ function directAssets() {
   const {js, wasm, symbolMap} = browserEngine(true, variantName);
   const symbols = sampleCpu && parseGuestSymbols(symbolMap.toString());
   const headers = {'Cross-Origin-Embedder-Policy':'require-corp', 'Cache-Control':'no-store'};
-  const setup = 'globalThis.dolphinGuestTrace=' + traceGuest + ';globalThis.dolphinRecovery=' + recovery + ';\n';
+  const setup = 'globalThis.dolphinGuestTrace=' + traceGuest + ';globalThis.dolphinRecovery=' + recovery +
+    ';globalThis.dolphinPictures=' + pictures + ';\n';
   const body = Buffer.concat([Buffer.from(setup), js]);
   return {symbols, assets:new Map([
     [directEntry, {body, headers, contentType:'text/javascript'}],
@@ -282,7 +287,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const finish = profile && await beginBrowserProfile(browser, cdp);
   const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control),
     {linked:linked || browserHost, finishTrace, finishCpu, variant, pacing:control,
-      expectedRecovery:browserHost ? recovery : undefined})
+      expectedRecovery:browserHost ? recovery : undefined, pictures})
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
   if (stability) Object.assign(metrics, summarizeStability(metrics.audio, metrics.presentation, seconds));

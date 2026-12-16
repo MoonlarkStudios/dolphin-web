@@ -74,6 +74,7 @@ export function guestThreads(marks, intervals, threshold, {linked, direct = fals
     nativeMs += interval.wall;
     maxSkewMs = Math.max(maxSkewMs, Math.abs((b.ts - first.ts) / 1000 - nativeMs));
     rows.push({
+      interval,
       ...(sample && {cpuProfile:sample(a, entry ?? a, b)}),
       wall:(b.ts - a.ts) / 1000, cpu:(b.tts - a.tts) / 1000,
       before:resume ? (resume.ts - a.ts) / 1000 : 0, resumed:!!resume,
@@ -92,10 +93,39 @@ export function guestThreads(marks, intervals, threshold, {linked, direct = fals
     periods.push({all:summary(group), slow:summary(group.filter(r => r.slow))});
   }
   const slow = rows.filter(r => r.slow);
+  const pictures = intervals.some(i => i.picture);
   return {maxSkewMs, periods, all:summary(rows), slow:summary(slow),
+    ...(pictures && {pictures:pictureGroups(rows)}),
     ...(direct && {admission:summarizeAdmission(admits, boundaries, resumes, intervals, threshold)}),
     slowResumed:summary(slow.filter(r => r.resumed)),
     slowContinuous:summary(slow.filter(r => !r.resumed))};
+}
+
+// The CPU's VI ID determines the source interval. Groups of neighbors
+// cross period boundaries but never wrap across the capture.
+function pictureGroups(rows) {
+  const groups = {fresh:[], duplicate:[], noOutput:[], pending:[],
+    beforeFresh:[], afterFresh:[], beforeDuplicate:[], afterDuplicate:[]};
+  for (const [i, row] of rows.entries()) {
+    const kind = row.interval.picture?.kind;
+    if (!['fresh', 'duplicate', 'noOutput', 'pending'].includes(kind))
+      throw Error('Invalid guest picture interval');
+    groups[kind].push(row);
+    if (kind !== 'fresh' && kind !== 'duplicate') continue;
+    const fresh = kind === 'fresh';
+    if (i > 0) (fresh ? groups.beforeFresh : groups.beforeDuplicate).push(rows[i - 1]);
+    if (i + 1 < rows.length) (fresh ? groups.afterFresh : groups.afterDuplicate).push(rows[i + 1]);
+  }
+  return Object.fromEntries(Object.entries(groups).map(([name, fields]) => {
+    const swaps = fields.map(r => r.interval.picture).filter(p => p.behind !== undefined);
+    const sum = fn => fields.reduce((n, {interval}) => n + fn(interval), 0);
+    const video = fn => swaps.reduce((n, p) => n + fn(p), 0);
+    return [name, {...summary(fields), slowFields:fields.filter(r => r.slow).length,
+      blocks:sum(f => f.picture.blocks), idleTicks:sum(f => f.picture.idle), copies:sum(f => f.picture.copies),
+      observedSwaps:swaps.length, held:video(p => p.held), late:video(p => p.late),
+      behind:video(p => p.behind > 0), behindChunks:video(p => p.behind), fifoBytes:video(p => p.bytes),
+      gpuWaitMs:sum(f => f.gpuWait), sleepMs:sum(f => f.sleep)}];
+  }));
 }
 
 function summary(rows) {

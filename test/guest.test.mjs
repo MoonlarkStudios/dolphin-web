@@ -196,6 +196,17 @@ test('direct probe reports its active timer policy independently of the dispatch
   assert.equal(result.guest.dispatch, 10);
 });
 
+test('picture attribution requires an explicit direct trace and a rebuilt probe', () => {
+  const data = {...replay(0), recovery:false};
+  const opts = {linked:true, expectedRecovery:false, pictures:true, marks:[]};
+  assert.throws(() => guestMetrics(data, 0, opts), /picture probe/);
+  data.pictures = {};
+  assert.throws(() => guestMetrics(data, 0, {...opts, pictures:false}), /picture probe/);
+  assert.throws(() => guestMetrics(data, 0, {...opts, marks:undefined}), /picture probe/);
+  assert.throws(() => guestMetrics(data, 0, {...opts, expectedRecovery:undefined}), /picture probe/);
+  assert.throws(() => guestMetrics(data, 0, opts), /picture boundaries/);
+});
+
 test('unlimited standalone replay rejects a speed cap, missing probe or throttle sleep', () => {
   const unlimited = {pacing:'unlimited'};
   assert.throws(() => guestMetrics(replay(), 0, unlimited), /speed limit/);
