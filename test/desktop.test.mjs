@@ -4,8 +4,8 @@ import {execFileSync, spawnSync} from 'node:child_process';
 import {cpSync, mkdirSync, unlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fixture} from './build-fixture.mjs';
-import {browserPlayer, checkPictures, comparePlayers, compareSync, compareTimers, desktopMetrics,
-  directTarget, players} from './desktop/metrics.mjs';
+import {browserPlayer, checkPictures, compareMatched, comparePlayers, compareSync, compareTimers, desktopMetrics,
+  directTarget, matchedTargets, players} from './desktop/metrics.mjs';
 import {parseSyncBudget} from './sync-budget.mjs';
 
 test('desktop build verification binds the executable, probe and exact system data', t => {
@@ -183,6 +183,39 @@ function syncRows() {
         thread:{admission:{}, all:{}, pictures:{}}}};
   });
 }
+
+test('matched comparisons require distinct direct builds, full sync and complete picture traces', () => {
+  const names = ['both', 'lookup'];
+  assert.deepEqual(matchedTargets(names), ['direct-both', 'direct-lookup']);
+  for (const invalid of [[], ['both'], ['both', 'both'], ['both', 'fp']])
+    assert.throws(() => matchedTargets(invalid), /direct variants/);
+  const rows = names.map(name => {
+    const row = syncRows()[1];
+    row.target = 'direct-' + name;
+    row.variant = name;
+    row.guest.dispatch = name === 'both' ? 10 : 12;
+    row.guest.thread.pictures.fresh = {fields:1440};
+    return row;
+  });
+  // A presentation completion may straddle an adjacent period.
+  rows[1].guest.periods[0].newPresents--;
+  rows[1].guest.periods[1].newPresents++;
+  compareMatched(rows, names, false);
+  compareMatched([...rows].reverse(), names, true);
+  assert.throws(() => compareMatched(rows.slice(1), names, false), /Incomplete/);
+  assert.throws(() => compareMatched(rows, names, true), /sync policy/);
+  for (const edit of [
+    g => g.newPresents--, g => g.thread.pictures.fresh.fields--, g => g.periods[0].newPresents--,
+    g => g.periods.forEach((p, i) => {p.newPresents = i < 3 ? 239 : 241;}),
+    g => g.periods[5].newPresents--,
+    g => {g.syncOnIdle = false;}, g => g.dispatch--, g => g.hash++, g => g.mask++,
+    g => {g.thread.all.cpuProfile = {};}, g => {g.recovery = true;}
+  ]) {
+    const copy = structuredClone(rows);
+    edit(copy[1].guest);
+    assert.throws(() => compareMatched(copy, names, false), /fresh picture|sync policy|controller/);
+  }
+});
 
 test('sync experiments retain missed picture intervals while suppressing ineligible speeds', () => {
   const rows = syncRows();

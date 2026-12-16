@@ -1,5 +1,5 @@
 import {compareGuest, standaloneVariants} from '../guest.mjs';
-import {browserVariants} from '../../scripts/browser-engine.mjs';
+import {browserProbeNames, browserVariants} from '../../scripts/browser-engine.mjs';
 
 const fields = 1440, period = 240, frequency = 486000000;
 
@@ -92,23 +92,54 @@ export function compareTimers(results, target, reversed) {
 // first and last when the order is reversed.
 export const syncModes = ['off', 'full', 'bounded'];
 
+function checkDirectTrial(row, reference, target, sync, budgetUs) {
+  const {mode, player, candidate} = browserPlayer(target);
+  const g = row.guest, full = sync === 'full';
+  if (player !== 'direct' || row.target !== target || row.variant !== candidate || g.dispatch !== mode ||
+      row.browser !== reference.browser || row.holdA !== true || g.mask !== reference.guest.mask ||
+      g.recovery !== false || g.speed !== 0 || g.syncOnIdle !== full ||
+      row.control !== (full ? 'sync-idle' : undefined) || g.syncBudgetUs !== (sync === 'bounded' ? budgetUs : 0) ||
+      !g.thread?.all || g.thread.all.cpuProfile || !g.thread.admission || !g.thread.pictures)
+    throw Error('Mismatched sync policy, direct engine or tracing configuration');
+  compareGuest(reference.guest, g);
+}
+
+export function matchedTargets(variants) {
+  if (variants.length < 2) throw Error('Expected at least two direct variants for matched playback');
+  return browserProbeNames(variants).map(name => 'direct-' + name);
+}
+
+// For these saves, match both the independent presentation counter and the
+// swap trace. A faster guest that skipped pictures is a different workload.
+export function compareMatched(results, variants, reversed) {
+  const targets = matchedTargets(variants);
+  if (results.length !== targets.length) throw Error('Incomplete matched playback comparison');
+  if (reversed) targets.reverse();
+  for (const [i, row] of results.entries()) {
+    checkDirectTrial(row, results[0], targets[i], 'full', 0);
+    checkPictures(row, false);
+    const g = row.guest;
+    let offset = 0;
+    for (const {newPresents} of g.periods) {
+      offset += newPresents - period;
+      if (Math.abs(newPresents - period) > 1 || Math.abs(offset) > 1)
+        throw Error('Mismatched fresh picture cadence for ' + row.target);
+    }
+    if (offset !== 0 || g.newPresents !== fields || g.thread.pictures.fresh?.fields !== fields)
+      throw Error('Expected one fresh picture per field for ' + row.target);
+  }
+}
+
 // A missed picture threshold is itself useful evidence in this experiment.
 // Keep the rejected capture and suppress its speed. Other failures remain fatal.
 export function compareSync(results, target, reversed, budgetUs) {
-  const {mode, player, candidate} = browserPlayer(target);
-  if (player !== 'direct' || results.length !== syncModes.length) throw Error('Expected three direct sync trials');
+  if (results.length !== syncModes.length) throw Error('Expected three direct sync trials');
   const policies = reversed ? [...syncModes].reverse() : syncModes;
   const reference = results[policies.indexOf('off')];
   return results.map((row, i) => {
-    const sync = policies[i], full = sync === 'full', g = row.guest;
-    if (row.target !== target || row.variant !== candidate || g.dispatch !== mode ||
-        row.browser !== reference.browser || row.holdA !== true || g.mask !== reference.guest.mask ||
-        g.recovery !== false || g.speed !== 0 || g.syncOnIdle !== full ||
-        row.control !== (full ? 'sync-idle' : undefined) || g.syncBudgetUs !== (sync === 'bounded' ? budgetUs : 0) ||
-        !g.thread?.all || g.thread.all.cpuProfile || !g.thread.admission || !g.thread.pictures)
-      throw Error('Mismatched sync policy, direct engine or tracing configuration');
+    const sync = policies[i];
+    checkDirectTrial(row, reference, target, sync, budgetUs);
     const pictureError = pictureMismatch(row, false);
-    compareGuest(reference.guest, g);
     return {...row, sync, pictureError, speedPercent:pictureError ? null : row.speedPercent};
   });
 }

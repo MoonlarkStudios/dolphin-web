@@ -122,8 +122,49 @@ separately, then compares architectural state, cycle accounting, profiling
 and cache activity with the baseline. This includes a compiled prefix followed
 by an instruction that faults before the normal exit. The call counters stay
 out of timed builds. The [instruction oracle](../guest-oracle.mjs) loads the
-four linked engines under Node with JSPI enabled. It compares generated
+selected engines under Node with JSPI enabled. It compares generated
 code with the PowerPC interpreter separately because it bypasses the scanner.
+
+### Compare guest CPU time at matched picture counts
+
+Use the same local disc, checkpoint and GPU setup. Run from the repository
+root with two distinct physical cores. These commands need the direct
+player and the pinned compiler. There is no native desktop replay here.
+
+```sh
+npm run build:direct
+npm run build:browser-dispatch -- both lookup select masked
+npm run test:dispatch
+node test/guest-oracle.mjs --direct both lookup select masked
+taskset -c 2,3 npm run --silent bench:desktop -- matched forward both lookup select masked
+taskset -c 2,3 npm run --silent bench:desktop -- matched reverse both lookup select masked
+```
+
+| Probe | Mode | Change relative to `both` |
+| --- | ---: | --- |
+| `both` | 10 | Control with direct block dispatch and optimized exits |
+| `lookup` | 12 | Check the live fallback cache slot after an unresolved static link |
+| `select` | 13 | Emit WebAssembly selects and one store for integer comparison results |
+| `masked` | 11 | Reuse the [eager floating-point guard](../../BENCHMARK.md#guarded-single-precision-arithmetic) |
+
+Build all probes for a comparison together. The builder publishes
+`comparison.json` after the requested links succeed. The direct oracle
+and comparison runner verify the baseline and requested manifests against
+that list. Rebuild the group after switching to a different subset.
+
+The matched runner accepts at least two distinct direct probe names.
+It enables full idle synchronization and the [picture trace](#trace-repeated-pictures)
+on the regular timer. Both the completed swap trace and Dolphin's counter
+must show 1,440 fresh pictures. Period and cumulative counts may each
+differ by one picture at a 240-field boundary and must agree at the end.
+Input, guest time, arithmetic mode, engine identity
+and synchronization are checked before comparing results. A failed check
+aborts the comparison.
+
+Compare `guest.thread.all.cpuMs` along with `guest.blocks`, speed,
+slow fields, canvas gaps and audio. For separate CPU sampling, use the
+single-player trace below with `BENCH_CPU=1 BENCH_CONTROL=sync-idle`.
+Sampling perturbs timings and is excluded from the matched runner.
 
 ### Compare timer policies
 

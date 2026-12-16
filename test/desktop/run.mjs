@@ -3,17 +3,18 @@
 import {spawnSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {browserPlayer, checkPictures, comparePlayers, compareSync, compareTimers, desktopMetrics,
-  directTarget, players, syncModes} from './metrics.mjs';
+import {browserPlayer, checkPictures, compareMatched, comparePlayers, compareSync, compareTimers, desktopMetrics,
+  directTarget, matchedTargets, players, syncModes} from './metrics.mjs';
 import {parseSyncBudget} from '../sync-budget.mjs';
-import {browserDirectory, timerScripts} from '../../scripts/browser-engine.mjs';
+import {browserDirectory, timerScripts, verifyProbeSet} from '../../scripts/browser-engine.mjs';
 
 const [mode, order = 'forward', ...variants] = process.argv.slice(2);
-if (!['paced', 'unlimited', 'timers', 'sync'].includes(mode) || !['forward', 'reverse'].includes(order))
-  throw Error('Expected paced|unlimited|timers|sync [forward|reverse] [trace|cpu] [--direct] [variants...]');
+if (!['paced', 'unlimited', 'timers', 'sync', 'matched'].includes(mode) || !['forward', 'reverse'].includes(order))
+  throw Error('Expected paced|unlimited|timers|sync|matched [forward|reverse] [trace|cpu] [--direct] [variants...]');
 const timers = mode === 'timers';
 const sync = mode === 'sync';
-const directOnly = timers || sync;
+const matched = mode === 'matched';
+const directOnly = timers || sync || matched;
 const budgetUs = sync && variants.at(-1)?.startsWith('--budget-us=') ?
   parseSyncBudget(variants.pop().slice('--budget-us='.length)) : 1000;
 const probe = ['trace', 'cpu'].includes(variants[0]) ? variants.shift() : undefined;
@@ -22,8 +23,9 @@ const sampleCpu = probe === 'cpu';
 const unlimited = mode === 'unlimited';
 const direct = directOnly || variants[0] === '--direct';
 if (variants[0] === '--direct') variants.shift();
-if (directOnly && sampleCpu) throw Error('Timer and sync comparisons require tracing without CPU sampling');
-const targets = directOnly ? [directTarget(variants)] : players(unlimited, variants, direct);
+if (directOnly && sampleCpu) throw Error('Direct comparisons require tracing without CPU sampling');
+const targets = matched ? matchedTargets(variants) :
+  directOnly ? [directTarget(variants)] : players(unlimited, variants, direct);
 const dir = 'emulatorjs-build/desktop';
 const exe = join(dir, 'runtime/dolphin-emu-nogui');
 const env = {...process.env};
@@ -46,6 +48,13 @@ const inputs = directOnly ? [] : ['emulatorjs-build/guest/digests.json'];
 if (direct) inputs.push(...timerScripts.map(name => 'libretro-build/host/' + name));
 for (const {player, candidate} of targets.map(browserPlayer)) {
   if (player === 'direct') inputs.push(browserDirectory(true, candidate) + 'engine.json');
+}
+const probes = targets.map(browserPlayer).filter(t => t.player === 'direct' && t.candidate).map(t => t.candidate);
+if (probes.length) {
+  const build = verifyProbeSet(probes);
+  sources.push(() => {
+    if (!build.equals(verifyProbeSet(probes))) throw Error('Direct build changed during comparison');
+  });
 }
 for (const path of inputs) {
   const build = readFileSync(path);
@@ -127,7 +136,8 @@ function browser({target, recovery, policy}) {
 const verify = () => launch('python3', ['-B', 'test/desktop/build.py', '--verify'], {}, 15000);
 if (!directOnly) verify();
 const trials = sync ? syncModes.map(policy => ({target:targets[0], policy})) :
-  timers ? [false, true].map(recovery => ({target:targets[0], recovery})) : targets.map(target => ({target}));
+  timers ? [false, true].map(recovery => ({target:targets[0], recovery})) :
+  targets.map(target => ({target, policy:matched ? 'full' : undefined}));
 if (order === 'reverse') trials.reverse();
 let results = [];
 for (const trial of trials) {
@@ -140,6 +150,7 @@ for (const trial of trials) {
 }
 for (const check of sources) check();
 if (sync) results = compareSync(results, targets[0], order === 'reverse', budgetUs);
+else if (matched) compareMatched(results, variants, order === 'reverse');
 else if (timers) compareTimers(results, targets[0], order === 'reverse');
 else {
   verify();

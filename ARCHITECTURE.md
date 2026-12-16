@@ -224,6 +224,39 @@ reports this excess separately from requested time and full flushes.
 Restore and the end of warmup reset counters. Measurement end disables
 the policy.
 
+## Phase 4J guest CPU experiments
+
+The [direct build](browser/target.cmake) adds one change at a time to
+the combined dispatch and exit control. The [staged interpreter](emulatorjs/patches/CachedInterpreter.cpp.patch)
+reports the active mode after restore. These options are local profiling
+builds. The normal browser host and the Libretro adapter have no new
+settings or runtime branches.
+
+- **Lookup** keeps the address of the pinned cache's fallback array
+  for one chain. Only an unresolved static exit can take this shortcut.
+  It rereads the slot after each block and compares both guest address
+  and feature flags. Collisions and misses go through Dolphin's dispatcher.
+  The initial lookup, large entry map and timed sampling paths stay
+  unchanged. Review `JitBaseBlockCache::Dispatch`, its index calculation
+  and slot lifetime on a Dolphin upgrade.
+- **Select** emits two WebAssembly selects and one 64-bit store for
+  ordinary integer comparisons and record-form updates to CR0. It uses
+  Dolphin's internal condition register encoding and copies the summary
+  overflow bit from XER. Region emission keeps its own lazy representation.
+- **Masked** reuses the [eager single-precision guard](BENCHMARK.md#guarded-single-precision-arithmetic).
+  It leaves recording operations, paired singles and exceptional cases
+  on their existing paths.
+
+The [scanner fixture](test/dispatch/scan.cpp) exercises redispatch,
+including replacement of a live cache slot between blocks. The
+[instruction oracle](test/guest-oracle.mjs) bypasses that scanner and
+compares generated block results with the PowerPC interpreter. The
+[matched runner](test/desktop/README.md#compare-guest-cpu-time-at-matched-picture-counts)
+pins a common set of build manifests and requires complete picture
+delivery with full idle synchronization. Equal picture counts and guest
+clock progression still allow the guest to execute different numbers
+of blocks between interrupts.
+
 ### Compiler and execution research
 
 Keep compiler policy fixed while comparing hosts. Separate changes to
