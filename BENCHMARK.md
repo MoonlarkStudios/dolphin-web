@@ -4,6 +4,99 @@ Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to pr
 
 ## Phase 5F mixer and execution diagnostics
 
+**Keep the reserve experimental.** All ten trials had zero missing
+worklet frames during startup. Split recovery handled all 374 eligible
+presentations with zero rejections. Yet only 169 of 1,276 DMA reads
+were fresh during D's first five seconds with ordinary refills. The
+reserve produced 154 fresh reads out of 1,259. This explains how a
+continuous output stream can coexist with very little new guest audio.
+
+Across the five scenes, the reserve reduced mixer overflow skips from
+nine to one in the first five seconds. First signal came earlier on A
+and B. By six seconds, with similar ring occupancy, pooled fresh
+DMA reads fell from 3,916 to 3,838 out of 7,639 in each arm. The
+streaming share fell from 51.6% to 50.4%. Neither policy resolves
+the guest startup delay.
+
+### How much of the mix was fresh
+
+We used the [audio suite](test/desktop/README.md#compare-mixer-input-after-restore)
+on the same five private checkpoints, two physical CPU cores, Chromium
+145 and hardware WebGPU. The ten serial replays used the Phase 5E picture
+requirements and the same 300 warmup fields and 1,440 measured fields.
+We held the guarded compiler, split recovery, bounded presentation and
+admission service constant. We ran one pair per scene, alternating order
+across A, B, E, C and D. All tables show **uncapped / reserve** in that
+order regardless of which ran first. Uncapped here refers only to the
+extra mixer cap. Both arms target 120 ms in the PCM ring.
+
+For five seconds after unmute, reserve limits pulls to the estimated
+shorter fed FIFO with a 4 ms allowance, plus any top-up to 40 ms in
+the PCM ring. The startup threshold still applies. Both arms then use
+ordinary refills. A second cumulative snapshot at six seconds catches
+repeated input deferred until the cap expires.
+
+| Scene | DMA fresh 5 s | DMA fresh 6 s | Streaming fresh 5 s | Streaming fresh 6 s | Fills 5 s | Fills 6 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 42.2% / 44.7% | 45.7% / 46.3% | 42.4% / 44.8% | 45.7% / 46.7% | 159 / 150 | 179 / 176 |
+| B | 48.4% / 52.4% | 56.9% / 59.7% | 49.7% / 52.6% | 57.9% / 59.8% | 139 / 129 | 139 / 131 |
+| C | 69.0% / 70.3% | 74.0% / 74.6% | 69.5% / 70.4% | 74.5% / 74.6% | 83 / 80 | 83 / 82 |
+| D | 13.2% / 12.2% | 15.7% / 15.0% | 13.4% / 12.3% | 15.9% / 15.1% | 240 / 238 | 278 / 280 |
+| E | 57.7% / 47.5% | 64.0% / 55.6% | 57.3% / 47.3% | 64.3% / 55.5% | 115 / 143 | 116 / 145 |
+
+Fresh means the first read of a tagged post-restore window, as a
+percentage of all reads on that FIFO. It may contain silence. A
+[rewind](ARCHITECTURE.md#follow-the-input-through-the-mixer) can reuse
+several windows for one fill. The two FIFOs have different rates and
+are mixed together. These percentages do not measure audible quality.
+
+| Scene | First signal ms | Nonzero ms | Missing ms | Ring at 5 s, ms | Ring at 6 s, ms | Later underrun events |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 914 / 308 | 3824 / 3839 | 0.00 / 0.00 | 109 / 101 | 109 / 109 | 0 / 0 |
+| B | 740 / 385 | 4034 / 4178 | 0.00 / 0.00 | 109 / 101 | 109 / 109 | 0 / 0 |
+| C | 11 / 11 | 4982 / 4985 | 0.00 / 0.00 | 109 / 100 | 109 / 109 | 0 / 0 |
+| D | 11 / 21 | 4549 / 4725 | 0.00 / 0.00 | 109 / 51 | 109 / 109 | 0 / 0 |
+| E | 299 / 385 | 4611 / 4374 | 0.00 / 0.00 | 109 / 92 | 109 / 109 | 0 / 0 |
+
+The worklet counts five seconds from the flush acknowledgement.
+First signal can come from retained input. Ring occupancy is sampled
+on the worker after unmute. The largest sampling delay was 19.8 ms.
+Later events use the separate browser profile clock.
+
+We repeated E in reverse order after seeing the large drop, keeping
+the build, input, picture requirements and comparison checks fixed.
+These two extra runs are excluded from the tables and totals. Fresh
+DMA share was 49.9% / 48.3% at five seconds and 58.1% / 55.9% at six.
+First signal reversed direction at 345 / 332 ms. Peak waits were
+558 / 777 ms, with 474 / 655 ms of shader translation. Both orders
+favored ordinary refills on freshness. Timing varied too much to
+attribute the size of the difference to the reserve alone.
+
+### Where startup waited
+
+| Scene | Peak wait index | First JIT observation | Peak ms | Pipeline ms | Shader translation ms | Span of 300 waits, s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 2 / 2 | 61 / 61 | 1017 / 1096 | 542 / 394 | 524 / 376 | 8.16 / 8.12 |
+| B | 2 / 2 | 60 / 61 | 796 / 757 | 250 / 217 | 235 / 211 | 7.37 / 7.29 |
+| C | 4 / 4 | 61 / 61 | 758 / 741 | 400 / 438 | 391 / 428 | 6.36 / 6.37 |
+| D | 2 / 2 | 61 / 61 | 1411 / 1469 | 348 / 354 | 321 / 345 | 11.89 / 12.13 |
+| E | 3 / 3 | 60 / 60 | 305 / 818 | 247 / 704 | 242 / 667 | 6.96 / 7.55 |
+
+The index starts at zero. Every peak came in the first five admissions.
+The guarded JIT first appeared around index 60. CPU compilation added
+at most 35.1 ms to the counters during a peak and the disc time counter
+never advanced during a peak. Shader translation was substantial, but
+the graphics counters overlap and only count completed work. A long
+wait cannot be attributed to any one stage from these values alone.
+The next startup experiment should time shader preparation and guest
+progress together before the first five admissions.
+
+A and B produced 1,440 fresh pictures per trial. C and E delivered 720
+each. D produced 1,438 and 1,440 with two and zero explicit repeats
+respectively. No trial had pending or missing guest pictures. We
+withhold D's speed comparison. The probes remain off in the default
+players. No listening or physical latency test was performed.
+
 ### Repeated exits on D
 
 Three separate diagnostic replays from the same stress checkpoint had
@@ -29,9 +122,12 @@ The [guarded compiler](#phase-5d-guarded-floating-point-regions) ends a
 region before every machine-state write. The earlier compiler can
 continue after `mtmsr` when only the external interrupt enable bit
 changes. Restoring that narrow path is a candidate for a separate
-test. Keep exits for other mode changes and exceptions. Check pending
-interrupts, cycle budgets and state against the interpreter before
-measuring speed. These counts cannot establish safety or a speedup.
+test. A masked interrupt can remain pending even when the machine
+state register is unchanged. Check pending exceptions after the write
+and exit on any change outside that bit. Keep the barriers on `rfi` and
+floating-point control operations. Compare interrupt delivery, cycle
+budgets and state against the interpreter before measuring speed.
+These counts cannot establish safety or a speedup.
 
 ## Phase 5E playback
 
