@@ -72,8 +72,8 @@ const directRegions = variant?.build === 'direct-regions';
 const display = process.env.BENCH_DISPLAY === '1';
 const scheduling = process.env.BENCH_SCHEDULER === '1';
 if (process.env.BENCH_SCHEDULER !== undefined && (!scheduling || regions !== 'on' || display ||
-    !['region-fe','region-msr'].includes(variantName)))
-  throw Error('Use BENCH_SCHEDULER=1 only with direct FE or MSR timing replays without display sampling');
+    !['region-fe','region-msr','region-xer'].includes(variantName)))
+  throw Error('Use BENCH_SCHEDULER=1 only with direct FE, MSR or XER timing replays without display sampling');
 const queue = queueMode(process.env.BENCH_QUEUE, display);
 const split = process.env.BENCH_SPLIT;
 const audioStart = process.env.BENCH_AUDIO_START;

@@ -9,11 +9,11 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {verifyProbeSet} from '../scripts/browser-engine.mjs';
 import {compareSuite, settings} from './compare-playback.mjs';
-import {msrComparison, msrProbes} from './compare-msr.mjs';
+import {compilerPairs, compilerProbes, compilerComparison} from './compare-msr.mjs';
 
 export function playbackEnv(parent, arm, disc, state, diagnostic = false) {
   const config = settings.get(arm);
-  const compiler = msrProbes.get(arm);
+  const compiler = compilerProbes.get(arm);
   if (!compiler && (!config || diagnostic)) throw Error('Unknown playback arm');
   const [split, audio, variant] = config ?? [];
   const env = Object.fromEntries(Object.entries(parent).filter(([key]) => !key.startsWith('BENCH_')));
@@ -31,7 +31,7 @@ function snapshot(path) {
 
 function frozenBuild(variant) {
   const host = 'libretro-build/host-regions/';
-  const probes = variant === 'region-msr' ? [...msrProbes.values()] : [variant];
+  const probes = compilerPairs.get(variant)?.map(arm => compilerProbes.get(arm)) ?? [variant];
   const digest = createHash('sha256').update(verifyProbeSet(probes));
   for (const file of ['files.json', ...JSON.parse(readFileSync(host + 'files.json'))])
     digest.update(readFileSync(host + file));
@@ -73,8 +73,9 @@ export function fixtures(inputs) {
   return sources;
 }
 
-function compare(read, manifest, msr = msrComparison()) {
-  return manifest.variant === 'region-msr' ? msr(read, manifest) : compareSuite(read, manifest.variant);
+function compare(read, manifest, comparison) {
+  if (!compilerPairs.has(manifest.variant)) return compareSuite(read, manifest.variant);
+  return (comparison ?? compilerComparison(manifest.variant))(read, manifest);
 }
 
 function launchSuite(out, inputs, variant, schedule) {
@@ -115,7 +116,7 @@ function launchSuite(out, inputs, variant, schedule) {
 function readManifest(out) {
   const manifest = JSON.parse(readFileSync(join(out, 'suite.json')));
   const {variant, build, digests, inputs} = manifest;
-  if (variant === 'region-msr' &&
+  if (compilerPairs.has(variant) &&
       (Object.keys(manifest).length !== (manifest.order === 'scheduler' ? 7 : 6) ||
         typeof inputs !== 'string' || !/^[0-9a-f]{64}$/.test(inputs)))
     throw Error('Invalid compiler manifest');
@@ -126,7 +127,7 @@ function readManifest(out) {
   return manifest;
 }
 
-export function checkSuite(out, manifest = readManifest(out), msr) {
+export function checkSuite(out, manifest = readManifest(out), comparison) {
   const {digests} = manifest;
   // The runner appends one nonnumeric filename after each successful launch.
   // Check the recorded sequence before comparing results in the claimed order.
@@ -137,27 +138,36 @@ export function checkSuite(out, manifest = readManifest(out), msr) {
   const results = compare((scene, arm, suffix = '') => {
     const file = scene + '-' + arm + suffix + '.json';
     if (!Object.hasOwn(digests, file)) throw Error('Missing playback report digest');
-    if (manifest.variant === 'region-msr' && file !== recorded[index++])
+    if (compilerPairs.has(manifest.variant) && file !== recorded[index++])
       throw Error('Compiler report order differs from the declared pass');
     const bytes = readFileSync(join(out, file));
     if (createHash('sha256').update(bytes).digest('hex') !== digests[file])
       throw Error('Playback report changed');
     return JSON.parse(bytes);
-  }, manifest, msr);
+  }, manifest, comparison);
   if (recorded.length !== results.length) throw Error('Unexpected playback report');
   return results;
 }
 
 export function checkMsr(...dirs) {
   if (![2,3].includes(dirs.length)) throw Error('Expected two timing passes and optional diagnostics');
+  return checkCompiler(dirs, 'region-msr', ['forward','reverse','diagnostic']);
+}
+
+export function checkXer(...dirs) {
+  if (dirs.length !== 2) throw Error('Expected XER scheduler and diagnostic campaigns');
+  return checkCompiler(dirs, 'region-xer', ['scheduler','diagnostic']);
+}
+
+function checkCompiler(dirs, variant, orders) {
   const manifests = dirs.map(readManifest);
-  const msr = msrComparison();
+  const comparison = compilerComparison(variant);
   const seen = new Set();
   return manifests.flatMap((manifest, i) => {
-    if (manifest.variant !== 'region-msr' || manifest.order !== ['forward','reverse','diagnostic'][i] ||
+    if (manifest.variant !== variant || manifest.order !== orders[i] ||
         manifest.build !== manifests[0].build || manifest.inputs !== manifests[0].inputs)
       throw Error('Mismatched compiler campaigns');
-    const rows = checkSuite(dirs[i], manifest, msr);
+    const rows = checkSuite(dirs[i], manifest, comparison);
     for (const digest of Object.values(manifest.digests)) {
       if (seen.has(digest)) throw Error('Reused compiler report');
       seen.add(digest);
@@ -169,6 +179,7 @@ export function checkMsr(...dirs) {
 function main([cmd, ...args]) {
   const [out, inputs, scenes] = args;
   if (cmd === 'check-msr') return checkMsr(...args);
+  if (cmd === 'check-xer') return checkXer(...args);
   if (cmd === 'check' && args.length === 1) return checkSuite(out);
   if (args.length === 2) {
     if (cmd === 'run') return launchSuite(out, inputs, 'region-fe');
@@ -178,10 +189,14 @@ function main([cmd, ...args]) {
   }
   if (cmd === 'run-msr-diagnostic' && args.length === 3 && ['D','ABCDE'].includes(scenes))
     return launchSuite(out, inputs, 'region-msr', {order:'diagnostic', scenes});
-  if (cmd === 'run-scheduler' && args.length === 4)
-    return launchSuite(out, inputs, 'region-msr', {order:'scheduler', scenes:'ABCDE', affinity:args.slice(2)});
+  if (cmd === 'run-xer-diagnostic' && args.length === 3 && scenes === 'D')
+    return launchSuite(out, inputs, 'region-xer', {order:'diagnostic', scenes});
+  if (['run-scheduler','run-xer'].includes(cmd) && args.length === 4)
+    return launchSuite(out, inputs, cmd === 'run-xer' ? 'region-xer' : 'region-msr',
+      {order:'scheduler', scenes:'ABCDE', affinity:args.slice(2)});
   throw Error('Use run|run-audio|run-msr|run-msr-reverse OUT INPUTS, run-msr-diagnostic OUT INPUTS D|ABCDE, ' +
-    'run-scheduler OUT INPUTS TWO_CPUS FOUR_CPUS, check OUT or check-msr FORWARD REVERSE [DIAGNOSTIC]');
+    'run-xer-diagnostic OUT INPUTS D, run-scheduler|run-xer OUT INPUTS TWO_CPUS FOUR_CPUS, ' +
+    'check OUT, check-msr FORWARD REVERSE [DIAGNOSTIC] or check-xer SCHEDULE DIAGNOSTIC');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

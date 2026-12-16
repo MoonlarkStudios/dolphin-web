@@ -5,7 +5,7 @@ import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {msrComparison} from './compare-msr.mjs';
+import {compilerComparison} from './compare-msr.mjs';
 import {replayTrial} from './playback-fixture.mjs';
 import {checkMsr, checkSuite, playbackEnv} from './playback-suite.mjs';
 
@@ -36,7 +36,7 @@ function stats(scene, arm) {
 }
 
 test('both passes isolate the compiler, reverse all pairs and never score stress or diagnostics', () => {
-  const compare = msrComparison();
+  const compare = compilerComparison();
   const a = compare(trial, forward), b = compare(trial, reverse);
   assert.deepEqual(a.map(r => r.scene + '-' + r.arm), ['A-fe','A-msr','B-msr','B-fe','E-fe','E-msr',
     'C-msr','C-fe','D-fe','D-msr']);
@@ -67,7 +67,7 @@ test('reject probe, cadence, clock, input, CPU trace, and same-compiler plan mis
     r => r.profile.display = {}, r => r.profile.startup = {}, r => r.preparation.prepared.bytes++,
     r => r.browser = 'substitute'
   ]) {
-    const compare = msrComparison();
+    const compare = compilerComparison();
     compare(trial, forward);
     assert.throws(() => compare((scene, arm) => {
       const row = trial(scene, arm);
@@ -75,8 +75,8 @@ test('reject probe, cadence, clock, input, CPU trace, and same-compiler plan mis
       return row;
     }, reverse));
   }
-  assert.throws(() => msrComparison()(trial, {...forward, scenes:'D'}), /schedule/);
-  assert.throws(() => msrComparison()((scene, arm) => {
+  assert.throws(() => compilerComparison()(trial, {...forward, scenes:'D'}), /schedule/);
+  assert.throws(() => compilerComparison()((scene, arm) => {
     const row = stats(scene, arm);
     if (arm === 'fe') delete row.guest.regions.transitions;
     return row;
@@ -88,7 +88,7 @@ test('offline comparison requires complete ordered passes with identical builds 
     const dir = mkdtempSync(join(tmpdir(), 'msr-'));
     t.after(() => rmSync(dir, {recursive:true, force:true}));
     const digests = {};
-    msrComparison()((scene, arm) => {
+    compilerComparison()((scene, arm) => {
       const row = sample(scene, arm), file = scene + '-' + arm + '.json';
       const bytes = JSON.stringify(row);
       writeFileSync(join(dir, file), bytes);

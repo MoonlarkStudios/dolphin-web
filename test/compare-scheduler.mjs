@@ -21,20 +21,35 @@ function parseCpus(value, size) {
   return cpus;
 }
 
-export function schedulerTrials(affinity) {
+export function schedulerTrials(affinity, candidate = 'msr') {
   if (!Array.isArray(affinity) || affinity.length !== 2) throw Error('Missing scheduler affinity pair');
   const [narrow, wide] = affinity;
   const base = parseCpus(narrow, 2), expanded = parseCpus(wide, 4);
   if (![...base].every(cpu => expanded.has(cpu))) throw Error('Expected nested scheduler affinities');
 
-  // Reverse the complete stress matrix around the other four scenes, so
-  // each compiler and affinity combination occupies symmetric time slots.
-  const stress = [['fe',narrow], ['msr',wide], ['msr',narrow], ['fe',wide]];
+  // Each scene starts on the opposite mask from its cadence partner. The
+  // XER pair reverses at the second mask. Starting the half-rate scenes
+  // with XER puts every arm and mask in each of the four time slots once.
   const trial = (scene, cadence, arm, cpus, pass) =>
-    ({scene, cadence, arm, cpus, suffix:'-' + (cpus === narrow ? 'two' : 'four') + '-' + pass});
+    ({scene, cadence, arm, cpus, pass, suffix:'-' + (cpus === narrow ? 'two' : 'four') + '-' + pass});
+  const scenes = pairs(narrow, wide).filter(([scene]) => scene !== 'D');
+  let stress, rest;
+  if (candidate === 'xer') {
+    stress = [['msr',narrow], ['xer',narrow], ['xer',wide], ['msr',wide]];
+    rest = scenes.flatMap(([scene, cadence, first, second]) => {
+      const [a, b] = cadence === 'full' ? ['msr','xer'] : ['xer','msr'];
+      return [[a,first], [b,first], [b,second], [a,second]]
+        .map(([arm, cpus]) => trial(scene, cadence, arm, cpus, 1));
+    });
+  } else if (candidate === 'msr') {
+    // Retain the original FE/MSR order when checking earlier captures.
+    stress = [['fe',narrow], ['msr',wide], ['msr',narrow], ['fe',wide]];
+    rest = scenes.flatMap(([scene, cadence, ...masks]) =>
+      masks.map(cpus => trial(scene, cadence, 'msr', cpus, 1)));
+  } else throw Error('Unknown scheduler candidate');
+
+  // Reverse the stress matrix so each combination has symmetric time slots.
   const block = (list, pass) => list.map(([arm, cpus]) => trial('D', 'stress', arm, cpus, pass));
-  const rest = pairs(narrow, wide).filter(([scene]) => scene !== 'D').flatMap(([scene, cadence, ...masks]) =>
-    masks.map(cpus => trial(scene, cadence, 'msr', cpus, 1)));
   return [...block(stress, 1), ...rest, ...block(stress.reverse(), 2)];
 }
 

@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
 import {checkScheduler, schedulerTrials} from './compare-scheduler.mjs';
-import {msrComparison} from './compare-msr.mjs';
+import {compilerComparison} from './compare-msr.mjs';
 import {guestThreads} from './guest-trace.mjs';
 import {replayTrial} from './playback-fixture.mjs';
+import {checkXer, checkSuite, playbackEnv} from './playback-suite.mjs';
 
 const schedule = {order:'scheduler', scenes:'ABCDE', affinity:['2-3','2-5']};
 
@@ -24,7 +29,11 @@ test('stress pairs reverse around both cadences with unique report names', () =>
 });
 
 function capture(scene, arm, suffix, cpus) {
-  const row = replayTrial(scene, arm === 'msr' ? 'region-msr' : 'region-fe', arm === 'msr' ? 25 : 23);
+  const row = replayTrial(scene, 'region-' + arm, {fe:23, msr:25, xer:26}[arm]);
+  row.guest.hash = scene.charCodeAt(0);
+  if (arm === 'xer') row.preparation.prepared.bytes++;
+  if (suffix?.endsWith('-2')) row.preparation.prepared.ms++;
+  if (!cpus) return diagnostic(row, arm);
   const marks = [];
   const mark = (name, ts, tid, tts) => marks.push({name:'dolphin.' + name, ts, tid, pid:1, tts});
   const intervals = Array.from({length:1440}, (_,i) => {
@@ -43,15 +52,119 @@ function capture(scene, arm, suffix, cpus) {
 }
 
 test('only matched scheduler reports are accepted and no instrumented run is scored', () => {
-  const results = msrComparison()(capture, schedule);
+  const results = compilerComparison()(capture, schedule);
   assert.equal(results.length, 16);
   assert.ok(results.every(r => r.speedPercent === null && r.offCpuMs === 8640));
   const row = capture('D', 'fe', '', '2-3');
-  assert.throws(() => msrComparison()(() => row, {...schedule, affinity:undefined, order:'forward'}), /probes/);
+  assert.throws(() => compilerComparison()(() => row, {...schedule, affinity:undefined, order:'forward'}), /probes/);
   for (const changes of [{cpusAllowedList:'2-5'}, {voluntaryMin:9}, {involuntaryMax:NaN},
     {startBracketMs:251}, {otherOffCpuMinMs:-1}, {runQueueMaxMs:221}, {polls:0}, {pollCpuMs:-1}]) {
     const thread = structuredClone(row.guest.thread);
     Object.assign(thread.scheduler, changes);
     assert.throws(() => checkScheduler(thread, '2-3'), /scheduler/);
   }
+});
+
+function diagnostic(row, arm) {
+  const entry = {sites:0, total:0, top1:0, top8:0, top64:0,
+    classes:{mtmsr:0,rfi:0,mftb:0,mffs:0,fpscrWrite:0,spr:0,cache:0,branch:0,load:0,
+      store:0,fp:0,integer:0,other:0,unknown:0}};
+  const total = arm === 'msr' ? 7 : 1;
+  const bucket = {sites:1, total, top1:total, top8:total};
+  const exit = {...bucket, top64:total, classes:{...entry.classes,spr:total}};
+  row.preparation.mode = 'diagnostic';
+  row.speedPercent = null;
+  Object.assign(row.guest.regions, {diagnostic:true, totalCycles:110, idleCycles:10, regionCycles:80,
+    calls:10, notEntry:1, stops:2, modeRefusals:0, falseHits:0, chainBreaks:0, chained:3,
+    chainBudget:0, chainMissing:total, chainRefused:0, le:0, fe0:0, fe1:0, lsqeOff:0,
+    transitions:{entry, exit}, boundaries:{mtspr_xer:bucket}});
+  return row;
+}
+
+const xer = {...schedule, variant:'region-xer'};
+const diag = {variant:'region-xer', order:'diagnostic', scenes:'D'};
+
+test('XER controls cover all four order positions and reverse the complete stress matrix', () => {
+  const trials = schedulerTrials(xer.affinity, 'xer');
+  assert.equal(trials.length, 24);
+  assert.equal(new Set(trials.map(r => r.scene + r.arm + r.suffix)).size, 24);
+  const names = trials.map(r => r.arm + '/' + r.cpus);
+  assert.deepEqual(names.slice(0,4), ['msr/2-3','xer/2-3','xer/2-5','msr/2-5']);
+  assert.deepEqual(names.slice(-4).reverse(), names.slice(0,4));
+  assert.equal(trials.map(r => r.scene).join(''), 'DDDDAAAABBBBEEEECCCCDDDD');
+  for (let i = 4; i < 20; i += 4) {
+    assert.deepEqual(names.slice(i,i+4).sort(), names.slice(0,4).sort());
+    assert.equal(trials[i].cpus, trials[i+1].cpus);
+    assert.equal(trials[i+2].cpus, trials[i+3].cpus);
+    assert.equal(trials[i].arm, trials[i+3].arm);
+  }
+  for (let i = 0; i < 4; ++i) assert.equal(new Set([4,8,12,16].map(j => names[i+j])).size, 4);
+  assert.throws(() => schedulerTrials(['2-3','3-6'], 'xer'), /nested/);
+  assert.throws(() => schedulerTrials(xer.affinity, 'invalid'), /candidate/);
+  const env = playbackEnv({BENCH_SCHEDULER:'1', BENCH_DISPLAY:'1'}, 'xer', 'disc', 'state', true);
+  assert.equal(env.BENCH_VARIANT, 'region-xer');
+  assert.equal(env.BENCH_REGIONS, 'diagnostic');
+  assert.equal(env.BENCH_SCHEDULER, undefined);
+  assert.equal(env.BENCH_DISPLAY, undefined);
+});
+
+test('XER requires matching probes, plans, input traces and complete diagnostics', () => {
+  const compare = compilerComparison('region-xer');
+  const rows = compare(capture, xer);
+  assert.ok(rows.every((r,i) => r.speedPercent === null && r.pass === (i < 20 ? 1 : 2)));
+  const counters = compare(capture, diag);
+  assert.deepEqual(counters.map(r => r.boundaries.mtspr_xer.total), [7,1]);
+  assert.ok(counters.every(r => r.speedPercent === null && r.calls === 10 && r.notEntry === 1 &&
+    r.stops === 2 && r.chained === 3 && !('cpuMs' in r)));
+  for (const change of [{order:'forward'}, {variant:'region-msr'}, {scenes:'ABCDE'}, {affinity:xer.affinity}])
+    assert.throws(() => compare(capture, {...diag, ...change}), /schedule/);
+  for (const change of [
+    r => delete r.guest.regions.boundaries, r => r.guest.regions.boundaries.mtspr_xer.total++,
+    r => r.guest.dispatch = 25, r => r.variant = 'region-msr', r => r.guest.hash++,
+    r => r.guest.mask ^= 1 << 27, r => r.preparation.prepared.bytes++, r => r.browser = 'different'
+  ]) assert.throws(() => compare((scene, arm) => {
+    const row = capture(scene, arm);
+    if (arm === 'xer') change(row);
+    return row;
+  }, diag));
+});
+
+test('check-xer rejects incomplete, reversed, relabeled or reused campaigns', t => {
+  function save(pass) {
+    const dir = mkdtempSync(join(tmpdir(), 'xer-'));
+    t.after(() => rmSync(dir, {recursive:true, force:true}));
+    const digests = {};
+    compilerComparison('region-xer')((scene, arm, suffix = '', cpus) => {
+      const row = capture(scene, arm, suffix, cpus);
+      const file = scene + '-' + arm + suffix + '.json';
+      const bytes = JSON.stringify(row);
+      writeFileSync(join(dir, file), bytes);
+      digests[file] = createHash('sha256').update(bytes).digest('hex');
+      return row;
+    }, pass);
+    function update(changes = {}) {
+      writeFileSync(join(dir, 'suite.json'), JSON.stringify({...pass, inputs:'1'.repeat(64),
+        build:'2'.repeat(64), digests, ...changes}));
+    }
+    update();
+    return {dir, update, digests};
+  }
+  const run = save(xer), counters = save(diag);
+  const check = () => checkXer(run.dir, counters.dir);
+  assert.equal(checkSuite(run.dir).length, 24);
+  assert.equal(check().length, 26);
+  assert.throws(() => checkXer(run.dir), /scheduler and diagnostic/);
+  assert.throws(() => checkXer(counters.dir, run.dir), /campaigns/);
+  for (const change of [{variant:'region-msr'}, {inputs:'3'.repeat(64)}, {build:'4'.repeat(64)},
+    {digests:{}}, {scenes:'ABCDE'}]) {
+    counters.update(change);
+    assert.throws(check);
+  }
+  counters.update();
+  run.update({digests:Object.fromEntries(Object.entries(run.digests).reverse())});
+  assert.throws(check, /report order/);
+  run.update({digests:{...run.digests, 'D-xer-four-2.json':run.digests['D-xer-four-1.json']}});
+  assert.throws(check, /Reused scheduler/);
+  run.update({affinity:['1-2','1-4']});
+  assert.throws(check, /affinity/);
 });
