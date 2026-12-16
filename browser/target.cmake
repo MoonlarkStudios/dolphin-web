@@ -37,6 +37,7 @@ add_dispatch_probe(select DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_CR_SELECT)
 add_dispatch_probe(loads DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_DEAD_LOADS)
 add_dispatch_probe(frame DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_COMPACT_FRAME)
 add_dispatch_probe(chain DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_CHAIN=1)
+add_dispatch_probe(join DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_JOIN=1)
 # Entry counts are for attribution only. Keep them out of the timed probes.
 add_dispatch_probe(census DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_DEAD_LOADS
   DOLPHIN_GUEST_COMPACT_FRAME DOLPHIN_GUEST_CENSUS)

@@ -9,6 +9,10 @@
 #include "guest-replay.h"
 #include "guest-trace.h"
 #include "guest-emission.h"
+#ifdef DOLPHIN_GUEST_JOIN
+#include "join/session.h"
+extern "C" void DolphinGuestJoinCompile();
+#endif
 #ifdef DOLPHIN_GUEST_CENSUS
 #include "guest-census.h"
 #endif
@@ -90,6 +94,9 @@ static void boot() {
 }
 
 static void restore() {
+#ifdef DOLPHIN_GUEST_JOIN
+  guest_join::session.restore();
+#endif
   replay = {};
 #ifdef DOLPHIN_GUEST_CENSUS
   guest_census::table.restore();
@@ -137,6 +144,11 @@ static Sample snapshot(double now) {
 static void end_field() {
   if (replay.active) {
     ++replay.field;
+#ifdef DOLPHIN_GUEST_JOIN
+    // Leave one second of game time for the new modules to warm up.
+    if (replay.field == warmup - 60) DolphinGuestJoinCompile();
+    if (replay.field == warmup) guest_join::session.counts = {};
+#endif
 #ifdef DOLPHIN_BROWSER_CLOCK
     // Apply the policy throughout warmup, then count measured fields only.
     if (replay.field == warmup) guest_sync::restore();
@@ -232,6 +244,18 @@ static void end_field() {
   }, pairs.trainedWide, double(paths.wideHit), double(paths.wide4), double(paths.wide8),
      double(paths.any4));
 #endif
+#ifdef DOLPHIN_GUEST_JOIN
+  const auto& joins = guest_join::session;
+  const auto& counts = joins.counts;
+  EM_ASM({
+    globalThis.dolphinJoin = ({installed:$0, rejected:$1, bytes:$2, skipped:$3, compileMs:$4,
+      attempts:$5, full:$6, stops:$7, halts:$8, inside:$9, barriers:$10,
+      captured:$11, denied:$12, missing:$13, untracked:$14});
+  }, unsigned(joins.plans.size()), joins.rejected, joins.bytes, joins.skipped, joins.compileMs,
+     double(counts.attempts), double(counts.full), double(counts.stops), double(counts.halts),
+     double(counts.inside), double(counts.barriers), joins.captured, joins.denied,
+     double(joins.missing), double(joins.untracked));
+#endif
   guest_pictures::finish();
   guest_sync::finish();
 #else
@@ -244,6 +268,7 @@ static void end_field() {
       pictures:globalThis.dolphinPictureTrace,
       syncStats:globalThis.dolphinSyncStats,
       census:globalThis.dolphinCensus,
+      join:globalThis.dolphinJoin,
       warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, headroom:$6, mask:$7, fused:$8, control:$9,
       dispatch:$10, speed:$11, syncOnIdle:!!$12, recovery:$13 < 0 ? undefined : !!$13}));
   }, warmup, index, replay.polls, replay.hash, replay.timeline.data(), replay.timeline.size(),

@@ -38,6 +38,7 @@ test('block census separates warmup, execution counts and emitter threads',
 test('browser clocks absorb jitter and adapt audio demand during late fields', t => runFixture(t, 'pacing'));
 test('desktop checkpoint offsets and guest input replay', t => runFixture(t, 'guest-replay'));
 test('four-block training bounds and ranks eligible paths', t => runFixture(t, 'join/select'));
+test('four-block capture, install failures and restore stay bounded', t => runFixture(t, 'join/session'));
 test('joined execution isolates nested calls and rejects invalid exits', t => {
   const exe = buildFixture(t, 'join/run', ['-pthread']);
   execFileSync(exe);

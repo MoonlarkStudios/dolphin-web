@@ -13,6 +13,10 @@
 #include <emscripten/emscripten.h>
 #include "../guest-census.h"
 #endif
+#ifdef DOLPHIN_GUEST_JOIN
+#include "join/run.h"
+#include "join/session.h"
+#endif
 
 #if defined(NDEBUG) || !defined(__wasm32__) || !DOLPHIN_WEB_STATIC_EXIT_LINKS
 #error Dispatch fixtures require wasm32, static links and assertions
@@ -23,9 +27,7 @@ using u32 = std::uint32_t;
 using s32 = std::int32_t;
 using UGeckoInstruction = u32;
 constexpr u32 EXCEPTION_DSI = 0x08, EXCEPTION_PROGRAM = 0x80;
-#ifdef DOLPHIN_GUEST_CENSUS
 constexpr u32 FEATURE_FLAG_PERFMON = 4;
-#endif
 namespace PowerPC {
 struct PowerPCState {
   struct { u32 Hex = 0; } msr;
@@ -399,6 +401,112 @@ void checkTail(u32 fault) {
               state.loads, state.fp, state.Exceptions, manager.checks);
 }
 
+namespace joined {
+enum class Exit { Loop, Budget, Pause, Epoch, Feature, Missing, Wrong, Mode, Pending, Helper,
+                  Halt, InitiallyPending, Perfmon, Step };
+Exit reason;
+unsigned at;
+
+template<unsigned i>
+int body(int address) {
+  auto& state = *reinterpret_cast<State*>(address);
+  assert(&state == &machine.m_ppc_state && state.pc == 100 + 4 * i);
+  effect(state, 21 + i);
+  if (i == 3) state.npc = 100;
+  if (i != at) return 0;
+  if (reason == Exit::Pause) machine.m_system.status = CPU::State::Paused;
+  if (reason == Exit::Epoch) ++machine.m_block_cache.epoch;
+  if (reason == Exit::Feature) ++state.feature_flags;
+  if (reason == Exit::Mode) state.msr.Hex ^= 0x2000;
+  if (reason == Exit::Pending) state.Exceptions = EXCEPTION_DSI;
+#ifdef DOLPHIN_GUEST_JOIN
+  if (reason == Exit::Helper) ++guest_join::helper_serial;
+#endif
+  return reason == Exit::Halt;
+}
+
+constexpr std::array bodies{body<0>, body<1>, body<2>, body<3>};
+#ifdef DOLPHIN_GUEST_JOIN
+// Model only the generated function. The staged scanner owns each live
+// link decision, each charge, and the handoff back to ordinary dispatch.
+int module(int address) {
+  for (unsigned i = 0; i < bodies.size(); ++i) {
+    if (bodies[i](address)) return 1;
+    if (i < 3 && !guest_join::advance(address)) return 2;
+  }
+  return 0;
+}
+#endif
+
+void check(Exit exit, unsigned index = 0) {
+  machine = {};
+  gate = Gate::Linked;
+  reason = exit;
+  at = index;
+  s_wasm_block_run_count = 0;
+  s_ppc_block_profile_enabled = s_sampling_lookups = false;
+  auto& state = machine.m_ppc_state;
+  if (exit == Exit::InitiallyPending) state.Exceptions = EXCEPTION_PROGRAM;
+  if (exit == Exit::Perfmon) state.feature_flags |= FEATURE_FLAG_PERFMON;
+  // Distinct charges expose stale operands at both interior and final exits.
+  constexpr s32 cost[] = {5, 11, 18, 26};
+  state.downcount = exit == Exit::Loop ? 52 : exit == Exit::Budget ? cost[index] : 26;
+  Block blocks[4];
+  for (unsigned i = 0; i < bodies.size(); ++i) {
+    const unsigned target = (i + 1) % 4;
+    auto link = StaticExitLinks::Fallthrough(100 + 4 * target);
+    if (exit != Exit::Missing || i != index)
+      StaticExitLinks::WriteEntry(&link.cells[0], blocks[target].code);
+    blocks[i].emit(CI::RunWasmBlock, CI::WasmBlockOperands{
+        reinterpret_cast<s32>(bodies[i]), 0, 5 + i, 2 * i, 3 - i, 1, link});
+  }
+  const bool lookup = exit == Exit::Epoch || exit == Exit::Feature || exit == Exit::Missing;
+  machine.m_block_cache = {blocks[0].code, lookup ? blocks[index + 1].code : nullptr};
+#ifdef DOLPHIN_GUEST_JOIN
+  auto& session = guest_join::session;
+  session = {};
+  session.collecting = false;
+  guest_join::Plan plan{{}, reinterpret_cast<unsigned>(module)};
+  for (unsigned i = 0; i < bodies.size(); ++i)
+    plan.handles[i] = reinterpret_cast<unsigned>(bodies[i]);
+  if (exit == Exit::Wrong) plan.handles[index + 1] = plan.handles[index];
+  session.plans.push_back(plan);
+  session.slots.resize(plan.handles[0] + 1);
+  session.slots[plan.handles[0]] = 1;
+#endif
+  execute(exit != Exit::Step);
+  const bool halted = exit == Exit::Halt;
+  assert(machine.m_block_cache.lookups == 1u + (lookup || halted));
+  assert(machine.miss == (halted ? 100u + 4 * index : 0u));
+#ifdef DOLPHIN_GUEST_JOIN
+  const auto& counts = session.counts;
+  const bool skipped = exit == Exit::InitiallyPending || exit == Exit::Perfmon || exit == Exit::Step;
+  const unsigned full = exit == Exit::Loop ? 2 : 0;
+  assert(counts.attempts == (skipped ? 0u : full ? full : 1u));
+  assert(counts.inside == (full ? 3 * full : index));
+  assert(counts.full == full && counts.halts == halted);
+  assert(counts.stops == (!full && !skipped && !halted));
+  assert(!guest_join::Run::active);
+#endif
+  std::printf("%u %u %d %u %u %u %u %u %u %u %u %u %u %u %u\n", state.pc, state.npc,
+              state.downcount, state.value, state.feature_flags, state.cycles, state.loads, state.fp,
+              state.msr.Hex, state.Exceptions, machine.m_block_cache.epoch, machine.m_block_cache.lookups,
+              machine.miss, s_wasm_block_run_count, unsigned(machine.m_system.status));
+}
+
+void replay() {
+#ifdef DOLPHIN_GUEST_CENSUS
+  for (auto fn : bodies) guest_census::table.install(reinterpret_cast<u32>(fn), {1, 7});
+#endif
+  for (Exit exit : {Exit::Loop, Exit::InitiallyPending, Exit::Perfmon, Exit::Step}) check(exit);
+  for (unsigned i = 0; i < 3; ++i)
+    for (Exit exit : {Exit::Budget, Exit::Pause, Exit::Epoch, Exit::Feature, Exit::Missing,
+                      Exit::Wrong, Exit::Mode, Exit::Pending, Exit::Helper})
+      check(exit, i);
+  for (unsigned i = 0; i < 4; ++i) check(Exit::Halt, i);
+}
+}  // namespace joined
+
 int main() {
 #ifdef DOLPHIN_GUEST_CENSUS
   guest_census::table.install(reinterpret_cast<u32>(compiled), {1, 8, {1, 1, 1}, 1});
@@ -466,6 +574,9 @@ int main() {
     assert(after.pending == before.pending + (action == Event::Pending));
     assert(after.hit == before.hit + (action == Event::None));
   }
+#endif
+  joined::replay();
+#ifdef DOLPHIN_GUEST_CENSUS
   assert(!guest_census::table.summarize().errors);
 #endif
 }

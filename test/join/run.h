@@ -15,7 +15,7 @@ struct Run {
   unsigned index = 0;
   Phase phase = Phase::Running;
 
-  Run(int state, bool (*step)(Run&, unsigned)) : state(state), step(step) { active = this; }
+  Run(int address, bool (*callback)(Run&, unsigned)) : state(address), step(callback) { active = this; }
   Run(const Run&) = delete;
   Run& operator=(const Run&) = delete;
   ~Run() { active = parent; }

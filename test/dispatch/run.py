@@ -55,14 +55,15 @@ def prepare(tmp):
         '  const auto c = guest_census::table.summarize();', '\n#endif'))
 
 
-def replay(tmp, block, fast, lookup=0, diagnostics=0, chain=0, census=0):
+def replay(tmp, block, fast, lookup=0, diagnostics=0, chain=0, census=0, join=0):
     js = tmp / 'scan.js'
     subprocess.run([TOOLS / 'emsdk/upstream/emscripten/em++', '-std=c++23', '-O3', '-fno-strict-aliasing',
-                    '-Wall', '-Wextra', '-Werror', '-I', HEADERS, '-I', tmp,
+                    '-Wall', '-Wextra', '-Werror', '-I', HEADERS, '-I', tmp, '-I', ROOT / 'test',
                     f'-DDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH={block}',
                     f'-DDOLPHIN_GUEST_FAST_EXIT={fast}', f'-DDOLPHIN_GUEST_FAST_LOOKUP={lookup}',
                     f'-DDOLPHIN_GUEST_CHAIN={chain}',
                     *(['-DDOLPHIN_GUEST_CENSUS'] if census else []),
+                    *(['-DDOLPHIN_GUEST_JOIN=1'] if join else []),
                     f'-DDOLPHIN_WEB_FALLBACK_MAP_DIAGNOSTICS={diagnostics}', '-sENVIRONMENT=node',
                     HERE / 'scan.cpp', '-o', js], check=True)
     return subprocess.check_output(['node', js], timeout=30).splitlines()
@@ -72,14 +73,15 @@ with TemporaryDirectory() as directory:
     tmp = Path(directory)
     prepare(tmp)
     reference = replay(tmp, 0, 0)
-    if len(reference) != 191:
+    if len(reference) != 226:
         raise ValueError(f'Incomplete dispatch matrix ({len(reference)} cases)')
-    for block, fast, lookup, diagnostics, chain, census in [
-            (1, 0, 0, 0, 0, 0), (0, 1, 0, 0, 0, 0), (1, 1, 0, 0, 0, 0),
-            (1, 1, 1, 0, 0, 0), (1, 1, 1, 1, 0, 0), (1, 1, 0, 0, 1, 0),
-            (1, 1, 0, 0, 0, 1)]:
-        mode = f'block={block} fast={fast} lookup={lookup} diagnostics={diagnostics} chain={chain} census={census}'
-        actual = replay(tmp, block, fast, lookup, diagnostics, chain, census)
+    for options in [
+            dict(block=1, fast=0), dict(block=0, fast=1), dict(block=1, fast=1),
+            dict(block=1, fast=1, lookup=1), dict(block=1, fast=1, lookup=1, diagnostics=1),
+            dict(block=1, fast=1, chain=1), dict(block=1, fast=1, census=1),
+            dict(block=1, fast=1, join=1)]:
+        mode = ' '.join(f'{name}={value}' for name, value in options.items())
+        actual = replay(tmp, **options)
         for i, (expected, observed) in enumerate(zip(reference, actual, strict=True)):
             if expected != observed:
                 raise ValueError(f'{mode} case {i}: {observed} != {expected}')

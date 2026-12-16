@@ -5,6 +5,7 @@ import {packagedVariants, standaloneFiles} from '../scripts/guest-variants.mjs';
 import {browserDirectory, browserProbeNames} from '../scripts/browser-engine.mjs';
 import {checkSyncStats} from './sync-budget.mjs';
 import {checkCensus} from './guest-census.mjs';
+import {checkJoin} from './join/check.mjs';
 import {compareGuest, dispatchVariants, guestControls, guestMetrics, guestVariant, loadGuestAssets,
   standaloneVariants} from './guest.mjs';
 
@@ -98,7 +99,8 @@ test('direct build and oracle share dispatch defaults and reject invalid probe l
 test('browser dispatch builds are isolated from demos, standalone and RetroArch experiments', () => {
   const options = {guest:true, targets:['direct']};
   for (const [name, mode] of [['block', 8], ['exit', 9], ['both', 10],
-    ['masked', 11], ['lookup', 12], ['select', 13], ['loads', 14], ['frame', 15], ['chain', 16], ['census', 17]]) {
+    ['masked', 11], ['lookup', 12], ['select', 13], ['loads', 14], ['frame', 15], ['chain', 16],
+    ['census', 17], ['join', 18]]) {
     const expected = {mode, linked:true, ...(name === 'masked' && {build:'guard'}),
       ...(name === 'census' && {diagnostic:true})};
     assert.deepEqual(guestVariant(name, options), expected);
@@ -289,6 +291,38 @@ test('block census checks coverage, local counts and diagnostic isolation', () =
   assert.throws(() => guestMetrics({...replay(), census}), /census/);
   assert.throws(() => guestMetrics(replay(), 0, {variant}), /census/);
   assert.throws(() => guestMetrics({...replay(), census}, 0, {variant}), /census/);
+});
+
+test('four-block join accounts for work up to the last possible edge of each exit', () => {
+  const join = {installed:127, rejected:1, bytes:2048, skipped:48, compileMs:0.025,
+    captured:10240, denied:1, missing:2, untracked:3,
+    attempts:4, full:2, stops:1, halts:1, inside:11, barriers:1};
+  checkJoin(join, 15);
+  checkJoin({...join, installed:128, rejected:0, inside:6}, 10);
+  assert.throws(() => checkJoin(join, 14), /join/);
+  for (const key of Object.keys(join))
+    assert.throws(() => checkJoin({...join, [key]:undefined}, 15), /join/);
+  for (const change of [{installed:0}, {installed:129, rejected:0}, {rejected:2}, {rejected:-1},
+    {captured:0}, {captured:67108865}, {denied:-1}, {missing:-1}, {untracked:-1}, {skipped:127 * 96 + 1},
+    {bytes:0}, {bytes:0.5}, {skipped:0}, {compileMs:0}, {compileMs:Infinity}, {compileMs:'1'},
+    {attempts:0}, {attempts:5}, {full:0, halts:3, inside:0}, {inside:5}, {inside:12}, {barriers:2}])
+    assert.throws(() => checkJoin({...join, ...change}, 20), /join/);
+});
+
+test('only the join variant reports four-block execution and preserves measured speed', () => {
+  const join = {installed:1, rejected:0, bytes:64, skipped:1, compileMs:1,
+    captured:4096, denied:0, missing:0, untracked:0,
+    attempts:1, full:1, stops:0, halts:0, inside:3, barriers:0};
+  const data = {...replay(0), recovery:false, syncStats:inactiveSync, dispatch:18, join};
+  for (const s of data.samples) s.emitted = {modules:0, ops:0, bytes:0, body:0, gprs:0};
+  const options = {linked:true, expectedRecovery:false, variant:{mode:18, linked:true}};
+  const {guest, speedPercent} = guestMetrics(data, 0, options);
+  assert.deepEqual(guest.join, join);
+  assert.equal(speedPercent, 80);
+  for (const invalid of [undefined, null, {...join, attempts:150000001, full:150000001, inside:450000003}])
+    assert.throws(() => guestMetrics({...data, join:invalid}, 0, options), /join/);
+  assert.throws(() => guestMetrics({...replay(), join}), /join/);
+  assert.ok(!('join' in guestMetrics(replay()).guest));
 });
 
 test('direct idle synchronization keeps host pacing and must be confirmed by Dolphin', () => {
