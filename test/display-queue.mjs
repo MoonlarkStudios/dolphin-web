@@ -35,7 +35,7 @@ export function traceQueue(source, mode, split) {
     queue:{waitMs, kept, noEncoder, waiting:wgpuVsync.waiting, ...wgpuVsync.stats,
       produced:wgpuNewFrames.producedTotal, attempted:self._wgPresentCount,
       rejected:self._wgPresentRejectedLogCount || 0${split ? `,
-      split:"${split}", eligible:split.eligible, recovered:split.recovered,
+      split:"${split}", eligible:split.eligible, recovered:split.recovered, retired:split.retired,
       noProof:split.noProof, nonAdjacent:split.nonAdjacent` : ''}},`);
   source += '\nlet kept = 0, noEncoder = 0;\n';
   if (mode === 'bounded') source += preferOldest.toString() + `
@@ -48,13 +48,14 @@ function boundedDecision(decision, frame, refresh) {
   return split ? recoverSplit(source, split === 'on') : source;
 }
 
-const reasons = ['eligible','recovered','noProof','nonAdjacent'];
+const reasons = ['eligible','recovered','retired','noProof','nonAdjacent'];
 export function checkSplit(q, mode) {
   if (mode === undefined && q.split === undefined && reasons.every(k => q[k] === undefined)) return;
   if (!['off','on'].includes(mode) || q.split !== mode ||
       reasons.some(k => !Number.isSafeInteger(q[k]) || q[k] < 0) ||
       q.eligible + q.noProof + q.nonAdjacent !== q.noEncoder + q.recovered ||
-      q.recovered !== (mode === 'on' ? q.eligible : 0) || q.recovered > q.queued)
+      q.recovered !== (mode === 'on' ? q.eligible : 0) || q.recovered > q.queued ||
+      q.retired > q.recovered)
     throw Error('Inconsistent split presentation evidence');
 }
 
@@ -75,7 +76,8 @@ export function queueSummary(frames) {
     if (i) {
       if (q.shown !== prior.shown + 1 || q.produced - prior.produced > q.queued - prior.queued ||
           q.noEncoder - prior.noEncoder > q.rejected - prior.rejected || q.kept - prior.kept > 1 ||
-          (split && q.recovered - prior.recovered > q.queued - prior.queued))
+          (split && (q.recovered - prior.recovered > q.queued - prior.queued ||
+            q.retired - prior.retired > q.recovered - prior.recovered)))
         throw Error('Inconsistent display queue progression');
       waits.push(q.waitMs);
     }
