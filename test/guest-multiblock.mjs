@@ -64,6 +64,29 @@ function reference(core, words, input) {
   }
 }
 
+function checkRamProof(core, words, base) {
+  const changed = (index, op) => {
+    const program = words.with(index, op);
+    const {modules, result} = reference(core, program, base);
+    return {program, result, compile:() => joinBlocks(modules, program, start, core.stateLayout())};
+  };
+  // r1 cannot be assumed constant after a write, even when the same
+  // displacement is present. A different word also needs its own check.
+  assert.throws(changed(2, 0x38210004).compile, /Unexpected store block/); // addi r1,r1,4
+  assert.throws(changed(9, 0x38210004).compile, /unchanged address/);
+  assert.throws(changed(12, 0x80c10014).compile, /matching word/); // lwz r6,20(r1)
+  // A second store through the alias in r5 must be visible to D. Reuse
+  // the offset, never the value loaded or stored by an earlier body.
+  const write = changed(5, 0x90650010); // stw r3,16(r5)
+  const actual = run(core, write.program, base, write.compile(), {budget:16, stop:false});
+  assert.equal(actual.entered, 4);
+  assert.deepEqual(actual.helpers, []);
+  assert.equal(actual.remaining, 0);
+  assert.equal(actual.result.compiledBlocks, 1);
+  assert.deepEqual(actual.result.jit, write.result.interp);
+  assert.equal(actual.result.jit[6], base[3] + 2);
+}
+
 export function checkMultiBlock(core, fused, fprf) {
   let count = 0;
   core.compileWithFp(true);
@@ -73,7 +96,8 @@ export function checkMultiBlock(core, fused, fprf) {
       const words = [
         add, 0x90610010, compare, 0x41820014, // stw r3,16(r1), beq C
         add, fp ? 0xec8110fa : 0x80850010, compare, 0x4d820020, // fmadds or lwz r4,16(r5), beqlr
-        add, 0x38a40001, 0x38830001, 0x4e800020 // r5 = r4+1, r4 = r3+1, blr
+        add, 0x38a40001, 0x38830001, 0x4d820020, // r5 = r4+1, r4 = r3+1, beqlr
+        0x80c10010, 0x38e50002, 0x39040002, 0x4e800020 // reload A's word via r1, use r5/r4, blr
       ];
       const base = new Uint32Array(248);
       base[1] = base[5] = 0x80100080;
@@ -85,17 +109,30 @@ export function checkMultiBlock(core, fused, fprf) {
       base[57] = 0x40000000;
       base[61] = 0x40080000;
       const {modules} = reference(core, words, base);
-      assert.equal(modules.length, 3);
-      const plan = joinBlocks(modules, start, core.stateLayout());
-      assert.deepEqual(plan.skipped, fp ? [3, 3] : [3, 3, 4, 5]);
+      assert.equal(modules.length, 4);
+      if (!fp) {
+        checkRamProof(core, words, base);
+        ++count;
+      }
+      const plans = new Map();
+      for (const length of [2, 3, 4]) {
+        const plan = joinBlocks(modules.slice(0, length), words, start, core.stateLayout());
+        const expected = [3];
+        if (length >= 3) expected.push(...(fp ? [3] : [3, 4, 5]));
+        if (length === 4) expected.push(1, 4, 5); // r1 survived both B and C.
+        assert.deepEqual(plan.skipped, expected);
+        plans.set(length, plan);
+      }
       // r3 = -1 bypasses B. r3 = -2 returns from B. The fault
       // variant compiles with the FPU enabled and runs with it disabled.
       const cases = [
-        {entered:3}, {entered:1, stop:true}, {entered:1, r3:-1}, {entered:2, r3:-2},
-        ...[3, 4, 5, 7, 8, 9].map(budget => ({budget, entered:budget <= 4 ? 1 : budget <= 8 ? 2 : 3})),
+        {entered:4}, {entered:2, length:2}, {entered:3, length:3},
+        {entered:1, stop:true}, {entered:1, r3:-1}, {entered:2, r3:-2},
+        ...[3, 4, 5, 7, 8, 9, 11, 12, 13].map(budget => ({budget, entered:Math.ceil(budget / 4)})),
+        {entered:4, store:0xc0100080}, {entered:4, store:0x80100040},
         {entered:1, store:0x00100080, helper:'write_u32'},
         ...(fp ? [{entered:2, msr:0x2932, helper:'fp'}, {entered:2, msr:0x32, helper:'fp', fault:true}]
-          : [{entered:2, address:0x00100080, helper:'read_u32'}, {entered:3, address:0xc0100080}])
+          : [{entered:2, address:0x00100080, helper:'read_u32'}, {entered:4, address:0xc0100080}])
       ];
       for (const scenario of cases) {
         const {budget = 16, stop = false, entered, r3, store, address, msr, helper, fault} = scenario;
@@ -107,12 +144,12 @@ export function checkMultiBlock(core, fused, fprf) {
         const ref = reference(core, words, input);
         // Each entered block must match the ordinary lowering for this input.
         assert.deepEqual(ref.modules.slice(0, entered), modules.slice(0, entered));
-        const actual = run(core, words, input, plan, {budget, stop});
+        const actual = run(core, words, input, plans.get(scenario.length ?? 4), {budget, stop});
         // A side exit can still produce the right state. Require the
         // expected number of joined entries and ordinary resumptions.
         assert.equal(actual.entered, entered);
         const completed = fault ? entered - 1 : entered;
-        const returns = completed === 3 || (completed === 2 && r3 === -2);
+        const returns = completed === 4 || (completed === 2 && r3 === -2);
         const next = r3 === -1 ? start + 32 : start + completed * 16;
         assert.equal(actual.lastPC, returns ? sentinel : next);
         assert.deepEqual(actual.helpers, helper ? [helper] : []);
@@ -123,6 +160,7 @@ export function checkMultiBlock(core, fused, fprf) {
         assert.equal(actual.result.compiledBlocks, ref.result.compiledBlocks - entered + 1);
         assert.equal(actual.result.compiledOps, actual.result.compiledBlocks * 4);
         assert.deepEqual(actual.result.jit, ref.result.interp);
+        if (entered === 4) assert.equal(actual.result.jit[6], input[3] + 1);
         assert.equal(actual.result.jit[47], fault ? 0x800 : sentinel);
         if (fault) assert.equal(actual.result.jit[240], start + 20);
         ++count;
