@@ -3,6 +3,7 @@
 #include "../engine/engine.h"
 #include "../engine/field-control.h"
 #include "../engine/port.h"
+#include "../engine/slot-wait.h"
 #include <cassert>
 #include <cstring>
 #include <filesystem>
@@ -33,6 +34,8 @@ void check_payload() {
 // Simulate callbacks nested inside a host pump or JSPI suspension. The
 // competing load must not replace even a single byte of an in-flight file.
 void reenter() {
+  dolphin_engine::SlotWait wait;
+  assert(wait.poll() == DOLPHIN_BUSY);
   uint8_t byte = 16;
   uint32_t count;
   assert(!dolphin_engine_ready());
@@ -177,8 +180,17 @@ static void queued_execution() {
 
   uint32_t count;
   int16_t pcm[] = {0, 0, 45, 56};
+  dolphin_engine::SlotWait wait;
+  frozen = true;
+  const double start = elapsed;
+  assert(wait.poll() == wait.pending && elapsed == start + 1000);
+  assert(dolphin_engine_ready() && hook->full());
   assert(dolphin_engine_mix(pcm, 2, &count) == DOLPHIN_OK && count == 1);
   assert(pcm[0] == 12 && pcm[1] == -34 && pcm[2] == 45 && pcm[3] == 56 && !idle);
+  frozen = false;
+  assert(wait.poll() == DOLPHIN_OK && !hook->full());
+  assert(wait.poll() == DOLPHIN_OK && elapsed == start + 2000);
+  assert(dolphin_engine_continue() == DOLPHIN_OK);
 
   uint8_t bytes[sizeof(state)];
   response = 2; // applied after advisory deadline
@@ -204,13 +216,21 @@ static void queued_execution() {
   assert(dolphin_engine_stop() == DOLPHIN_REJECTED && stops == 3);
 }
 
-static void stalled_queue() {
+static void stalled_queue(bool sliced) {
   boot(true);
   assert(dolphin_engine_start() == DOLPHIN_OK);
   assert(dolphin_engine_continue() == DOLPHIN_OK);
   frozen = true;
   uint32_t full;
-  assert(dolphin_engine_wait_slot(&full) == DOLPHIN_FIELD_TIMEOUT && full);
+  const double start = elapsed;
+  if (sliced) {
+    dolphin_engine::SlotWait wait;
+    for (int i = 0; i < 9; ++i) assert(wait.poll() == wait.pending);
+    assert(wait.poll() == DOLPHIN_FIELD_TIMEOUT);
+  } else {
+    assert(dolphin_engine_wait_slot(&full) == DOLPHIN_FIELD_TIMEOUT && full);
+  }
+  assert(elapsed == start + 10000);
   assert(!dolphin_engine_ready() && hook);
   assert(dolphin_engine_continue() == DOLPHIN_FIELD_TIMEOUT);
   assert(dolphin_engine_stop() == DOLPHIN_STOPPED_LATE && !hook);
@@ -239,7 +259,8 @@ int main(int argc, char** argv) {
   assert(dolphin_engine_enable_webgpu(42) == DOLPHIN_REJECTED);
   boot_failures();
   queued_execution();
-  stalled_queue();
+  stalled_queue(false);
+  stalled_queue(true);
   synchronous_execution();
 
   // The live VI callback and any pending file belong to the discarded

@@ -5,6 +5,7 @@
 #include "../platform/field-clock.h"
 #include <emscripten/emscripten.h>
 #ifdef DOLPHIN_GUEST_PROFILE
+#include "../engine/slot-wait.h"
 #include "guest-trace.h"
 #endif
 
@@ -36,6 +37,12 @@ ENTRY double browser_deadline(double now, double scheduled, [[maybe_unused]] dou
   return browser_next_deadline(&clock_state, now, game.pal ? 20.0 : 1001.0 / 60, recover);
 }
 ENTRY int browser_wait() { return dolphin_engine_wait_slot(nullptr); }
+#ifdef DOLPHIN_GUEST_PROFILE
+ENTRY int browser_wait_slice() {
+  static dolphin_engine::SlotWait wait;
+  return wait.poll();
+}
+#endif
 ENTRY int browser_pad(uint32_t port, uint32_t sequence, uint32_t connected, uint32_t buttons,
                       int x, int y, int cx, int cy, int l, int r, int a, int b) {
   const dolphin_pad pad{connected, buttons, x, y, cx, cy, l, r, a, b};

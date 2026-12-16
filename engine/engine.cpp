@@ -3,6 +3,7 @@
 #include "control.h"
 #include "field-control.h"
 #include "port.h"
+#include "slot-wait.h"
 #include <cstdio>
 
 namespace {
@@ -36,15 +37,18 @@ dolphin_status playable() {
 }
 
 template<class Predicate>
-bool wait_for(Predicate ready, Wait reason, int seconds) {
-  if (ready()) return true;
-  const double end = port::now_ms() + seconds * 1000;
+bool wait_until(Predicate ready, Wait reason, double end) {
   do {
     if (port::now_ms() >= end) return false;
     port::pump();
     port::pause(reason, fields);
   } while (!ready());
   return true;
+}
+
+template<class Predicate>
+bool wait_for(Predicate ready, Wait reason, int seconds) {
+  return ready() || wait_until(ready, reason, port::now_ms() + seconds * 1000);
 }
 
 dolphin_status stall() {
@@ -158,6 +162,23 @@ dolphin_status dolphin_engine_wait_slot(uint32_t* was_full) {
   const bool full = fields.full();
   if (was_full) *was_full = full;
   if (full && !wait_for([] { return !fields.full(); }, Wait::slot, 10)) return stall();
+  return DOLPHIN_OK;
+}
+
+dolphin_status dolphin_engine::SlotWait::poll() {
+  if (auto status = playable()) return status;
+  Command command;
+  if (fields.full()) {
+    const double now = port::now_ms();
+    if (!deadline) deadline = now + 10000;
+    const double until = now + 8 < deadline ? now + 8 : deadline;
+    if (!wait_until([] { return !fields.full(); }, Wait::slot, until)) {
+      if (port::now_ms() < deadline) return pending;
+      deadline = 0;
+      return stall();
+    }
+  }
+  deadline = 0;
   return DOLPHIN_OK;
 }
 
