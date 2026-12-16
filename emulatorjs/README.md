@@ -40,6 +40,21 @@ The fetch command stages missing [pinned checkouts](revisions.json) in temporary
 
 The archive contains the classic-script runtime, linked WASM, core and build metadata, and license text. The [demo configuration](player.js) selects `dolphin`, threads and WebGL 2, disables cue generation and uses a local blob URL. The [server](../scripts/serve-emulatorjs.mjs) binds to loopback, enables cross-origin isolation and allows the loader's blob script. The [staging script](../scripts/stage-emulatorjs.mjs) skips the CDN update ping, calls the 7z extractor with Emscripten's `ccall`, attaches the canvas before boot, awaits startup and forwards failures to the player. Use the staged frontend with the package. The vendor checkout and GameManager stay unchanged.
 
+### Stage a versioned local player package
+
+After the normal build, run `npm run bundle:emulatorjs` in the project root.
+This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-1/`.
+Pass `-- /path/to/new-directory` to select another empty destination path.
+The output directory must not exist. The same frontend asset map backs the
+standalone demo server and the package. The embedding player owns the HTML,
+input, save identity and startup hooks. Serve the contents under one path
+on the isolated player origin and configure the loader to use its `data/`.
+
+`manifest.json` records the frontend and integration revision plus SHA-256
+digests for local consistency checks. Use a trusted local build. These hashes
+do not authenticate a third-party download. Keep packages and game data
+outside Git. This development export does not prepare a distribution release.
+
 ## Verify with a local game
 
 ```sh

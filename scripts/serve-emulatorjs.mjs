@@ -2,10 +2,10 @@ import { readdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { serveFiles } from './serve.mjs';
 
-export function serveEmulatorJS(port = 0) {
+// The local demo and downstream players need the same patched frontend,
+// decoder, renderer modules and matching non-profiled RetroArch archive.
+export function emulatorAssets() {
   const routes = new Map([
-    ['/', 'emulatorjs/index.html'],
-    ['/player.js', 'emulatorjs/player.js'],
     ['/disc.js', 'dist/disc.js'],
     ['/data/cores/dolphin-thread-wasm.data', 'emulatorjs-build/dolphin-thread-wasm.data'],
     ['/data/cores/reports/dolphin.json', 'emulatorjs-build/report.json']
@@ -19,6 +19,13 @@ export function serveEmulatorJS(port = 0) {
   }
   routes.set('/data/src/emulator.js', 'emulatorjs-build/emulator.js');
   routes.set('/data/compression/extract7z.js', 'emulatorjs-build/extract7z.js');
+  return routes;
+}
+
+export function serveEmulatorJS(port = 0) {
+  const routes = emulatorAssets();
+  routes.set('/', 'emulatorjs/index.html');
+  routes.set('/player.js', 'emulatorjs/player.js');
   return serveFiles(routes, port, {blobScripts:true});
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
