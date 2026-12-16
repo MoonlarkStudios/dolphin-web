@@ -2,6 +2,43 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5K guarded rfi
+
+### What the compiler executed
+
+The [guarded compiler](ARCHITECTURE.md#phase-5k-guarded-return-from-interrupt)
+adds an isolated, terminal block for the canonical PowerPC return from
+interrupt. The common case sets only the recoverable interrupt bit (RI).
+The block still ends at the restored PC. Both a completed inline restore
+and a successful helper call return control to the CPU loop.
+
+We replayed D once per compiler on two cores with transition counters
+enabled and scheduler sampling off. XER is the [Phase 5I compiler](#phase-5i-guarded-mtxer).
+RFI adds only this experiment. Both installed 173 modules and produced
+1,439 fresh guest pictures. The new plan added eight entries and 2,534
+bytes of generated code. These runs contribute no timings.
+
+| D diagnostic | XER | RFI |
+| --- | ---: | ---: |
+| Unmapped successors beginning with `rfi` | 19,415,244 | 0 |
+| All unmapped successors | 20,517,929 | 1,102,455 |
+| Block chains stopping at region entries | 20,574,108 | 1,156,570 |
+| Calls from the CPU loop | 68,931,550 | 68,969,766 |
+| Successful region chains | 296,395,401 | 296,438,879 |
+| Share of active guest cycles in regions | 99.23% | 99.56% |
+
+The new block completed **19,390,352 inline restores** and 45,415
+restores through Dolphin's system helper. No helper halted. Inline
+execution accounted for 99.77% of the 19,435,767 completed compiled
+restores. The cached interpreter still executed 86,824 canonical
+returns. Other paths can enter the interpreter without a failed
+successor lookup.
+
+Unmapped successors fell by 94.63% while calls from the CPU loop rose
+by 0.055%. This is consistent with removing an interpreter detour and
+retaining the dispatch after each restore. Counts from separate runs
+cannot be matched instruction for instruction.
+
 ## Phase 5J dispatch returns
 
 **On D the XER guard explains 0.015% of calls back to the CPU loop.
