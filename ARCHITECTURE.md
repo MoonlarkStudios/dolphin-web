@@ -460,6 +460,31 @@ path and can change how many later lookups occur. The final difference
 is the net cost of that change. It cannot price a single guard in
 isolation.
 
+## Phase 4O compiled block entry
+
+The [direct replay experiment](test/desktop/README.md#compare-compiled-block-entry)
+keeps the four-block compiler and changes where the scanner decides to
+enter a path. Mode 18 (`join`) probes the first callback before scanning
+the block. On a miss the ordinary loop decodes the same callback again.
+Mode 19 (`entry`) waits for the existing `RunWasmBlock` branch to decode
+the callback. Only a complete compiled block at the original entry
+address can look up a plan. Interpreted blocks, prefixes and callbacks
+after a prologue continue through the scanner. A miss uses the operands
+already in hand.
+
+The scanner reads the training and lookup settings once per dispatch
+loop. During training a successful static link can carry the source
+handle to the next iteration. The scanner records an edge only when it
+sees a complete compiled target there. A fallback, helper call, changed
+machine state or ineligible source breaks the chain. No callback pointer
+survives the handoff.
+
+Both modes share the [guarded execution path](test/join/dispatch.inc).
+It reads the live cycle and performance charges on entry and resolves
+each internal link against the current cache. The [scanner fixture](test/dispatch/scan.cpp)
+counts lookups separately from hits and exercises interrupted training.
+Those extra counters stay out of the [timed engines](BENCHMARK.md#phase-4o-compiled-block-entry).
+
 ### Compiler and execution research
 
 Keep compiler policy fixed while comparing hosts. Separate changes to

@@ -2,6 +2,226 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4O compiled block entry
+
+**Keep ordinary dispatch as the default.** Reusing the decoded callback
+cut emulation-thread CPU time by 2.37% relative to the earlier four-block
+engine in A. In B the difference changed sign with run order. The new
+engine still needed 3.66% more CPU time in A and 8.29% more in B than
+ordinary dispatch. Ordinary dispatch took less CPU time in every matched
+period in both scenes.
+
+### What changed
+
+The [new scanner](ARCHITECTURE.md#phase-4o-compiled-block-entry)
+checks for a path when it sees the first complete compiled callback at
+block entry. It avoids a second callback decode on a miss. The experiment
+keeps the compiler, live link checks and timing charges fixed.
+
+The [matched runner](test/desktop/README.md#compare-compiled-block-entry)
+used the same two saved scenes and controller inputs as Phase 4N.
+The control (`both`) uses direct single-block dispatch and optimized
+exits. It and the original four-block build (`join`) matched the Phase 4N
+binaries byte for byte. Each four-block build trained for 240 fields,
+installed 128 paths and ran them for 60 warmup fields.
+Each trial then measured 1,440 fields, or 24.024 guest seconds.
+`-track` marks stateful helpers without looking up a path.
+`-lookup` also counts eligible starts and always uses ordinary dispatch.
+Both `join` and the new `entry` engine execute eligible paths when
+run without a suffix.
+
+Speed is percent of real time. CPU is total time on the emulation thread.
+The last column divides this time by compiled entries. It includes
+all work on the thread, including work outside compiled code. Means use
+the two trial orders per scene. Differences use unrounded data.
+
+| Scene | Engine | Speed % | CPU ms | CPU vs both % | ns per entry |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A | both | 80.16 | 26006 | 0.00 | 71.65 |
+| A | join-track | 79.27 | 26016 | 0.04 | 71.68 |
+| A | entry-track | 79.76 | 26080 | 0.28 | 71.85 |
+| A | join-lookup | 78.29 | 26692 | 2.64 | 73.54 |
+| A | entry-lookup | 80.47 | 26248 | 0.93 | 72.32 |
+| A | join | 75.39 | 27613 | 6.18 | 76.08 |
+| A | entry | 77.22 | 26958 | 3.66 | 74.27 |
+| B | both | 96.57 | 21658 | 0.00 | 67.30 |
+| B | join-track | 92.81 | 22703 | 4.83 | 70.54 |
+| B | entry-track | 93.78 | 22930 | 5.87 | 71.25 |
+| B | join-lookup | 92.12 | 23059 | 6.47 | 71.65 |
+| B | entry-lookup | 92.32 | 23091 | 6.61 | 71.75 |
+| B | join | 90.56 | 23476 | 8.39 | 72.94 |
+| B | entry | 90.11 | 23453 | 8.29 | 72.87 |
+
+### Did the change save CPU time?
+
+Each row subtracts the first engine from the second. Negative CPU
+differences and positive speed differences favor the second. The last
+column counts periods with less CPU time across the two orders, each
+split into six corresponding 240-field periods. Adjacent periods share
+one browser session and are correlated.
+
+| Scene | Comparison | Forward ms | Reverse ms | Mean ms | CPU % | Speed change in points | Lower CPU out of 12 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | join-track → entry-track | 132 | -6 | 63 | 0.24 | 0.49 | 4 |
+| A | join-lookup → entry-lookup | -545 | -344 | -444 | -1.66 | 2.18 | 11 |
+| A | join → entry | -1047 | -261 | -654 | -2.37 | 1.83 | 12 |
+| A | both → entry | 719 | 1186 | 952 | 3.66 | -2.95 | 0 |
+| B | join-track → entry-track | 121 | 332 | 227 | 1.00 | 0.97 | 3 |
+| B | join-lookup → entry-lookup | -174 | 237 | 32 | 0.14 | 0.19 | 5 |
+| B | join → entry | 254 | -298 | -22 | -0.09 | -0.45 | 7 |
+| B | both → entry | 1749 | 1841 | 1795 | 8.29 | -6.45 | 0 |
+
+In A, the new scanner recovered about 41% of the earlier four-block
+engine's excess CPU time. Speed rose from 75.39% to 77.22% of real time,
+still below the control's 80.16%. Even with execution disabled, the new
+lookup trial saved CPU time in both orders.
+
+In B, the new engine saved 298 ms in reverse order and cost 254 ms in
+forward order. Mean speed fell from 90.56% to 90.11% of real time. The
+control averaged 96.57%. The new Track trial alone used 1,272 ms more
+CPU time than the control, accounting for most of the 1,795 ms gap
+before any measured plan lookup. That difference includes the effects
+of warmup, code layout, helper tracking and scanner branches.
+
+### Where time went
+
+Within each engine, subtracting Track from Lookup includes the checks
+and hit counting. Execute replaces that bypass with guarded execution
+and can skip overlapping starts. The differences show the net effect
+of each policy. They do not measure individual instructions. Hits
+count bypasses in Lookup. Attempts, the percentage reaching all four
+blocks and the share of compiled entries handled by internal transfers
+come from Execute.
+
+| Scene | Engine | Lookup − Track ms | Execute − Lookup ms | Execute − Track ms | Hits M | Attempts M | Full % | Internal % |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | join | 676 | 920 | 1596 | 65.67 | 25.00 | 74.85 | 16.62 |
+| A | entry | 168 | 710 | 879 | 65.67 | 25.00 | 74.85 | 16.62 |
+| B | join | 355 | 417 | 772 | 21.48 | 12.66 | 68.07 | 8.70 |
+| B | entry | 161 | 363 | 523 | 21.48 | 12.66 | 68.07 | 8.70 |
+
+Only 16.62% of compiled entries in A and 8.70% in B ran through an
+internal transfer. At that coverage the new engine would need to save
+14.30 ns per interior check in A and 56.01 ns in B just to match
+ordinary dispatch, assuming nothing else changed. This divides excess
+CPU time by successful transfers plus rejected transitions, as in
+[Phase 4N](#what-would-faster-boundary-checks-need-to-save).
+The earlier [sampled cost of the two boundary functions](#cost-of-checking-each-boundary)
+was about 11–12 ns per check in another build.
+
+Before further tuning those checks, measure a build with the ordinary
+scanner unchanged for all unselected blocks. A dedicated callback for
+selected starts could isolate the cost paid by the rest of the stream.
+It would need the same live target validation, invalidation and charge
+tests as this experiment.
+
+### Replay checks and limits
+
+Each trial used a fresh Chromium 145 session with direct WebGPU, audio,
+two physical cores, full idle synchronization and a regular timer.
+Thread tracing was on and CPU sampling was off. Groups ran A forward,
+B reverse, B forward and A reverse. The [two lists](test/desktop/README.md#compare-compiled-block-entry)
+put `entry-lookup` in the middle for A and `entry-track` in the middle
+for B in both orders. Two orders on one machine cannot isolate browser
+compilation, code layout or other run-to-run variation.
+
+All 168 periods produced exactly 240 fresh pictures each, 40,320 total.
+No missing, duplicate or pending pictures, GPU readbacks, skipped draws,
+missing pipelines or missing bind groups were recorded. Controller
+input, guest clock and arithmetic mode matched. No captures were denied,
+observations missed, targets untracked or installations rejected.
+Audio underruns occurred only in the first five seconds. Fresh pictures
+do not guarantee smooth pacing. Canvas submission gaps over 50 ms
+remained, and the new engine's P99 field duration exceeded the control
+in both orders of both scenes.
+
+The [scanner tests](test/dispatch/scan.cpp) matched 252 cases per
+configuration across nine variants. They count plan lookups on compiled
+entries and break training at invalid links, helpers, changed machine
+state, prefixes, prologues and interpreted blocks. Differential checks
+matched 644 ordinary programs per engine, 176 C++ emitter cases per
+joined engine and 164 earlier JavaScript paths.
+
+<details>
+<summary>Timing and playback for all 28 trials</summary>
+
+F and R identify forward and reverse order. Slow counts fields taking
+over twice the nominal interval. P99 is field duration. Flush sums GPU
+waits. Gaps count canvas submission intervals over 50 ms including
+capture edges. Audio counts underruns over the capture and after
+the first five seconds.
+
+| Scene | Order | Engine | Speed % | CPU ms | Entries M | Slow | P99 ms | Flush ms | Gaps | Audio | After 5 s |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | both | 80.14 | 26064 | 362.95 | 3 | 29.00 | 1091 | 37 | 85 | 0 |
+| A | F | join-track | 78.88 | 26001 | 362.95 | 1 | 29.76 | 1045 | 41 | 78 | 0 |
+| A | F | entry-track | 79.64 | 26133 | 362.95 | 2 | 29.93 | 1121 | 33 | 82 | 0 |
+| A | F | join-lookup | 78.59 | 26593 | 362.95 | 3 | 29.79 | 1096 | 33 | 90 | 0 |
+| A | F | entry-lookup | 80.75 | 26049 | 362.95 | 2 | 28.90 | 1059 | 41 | 81 | 0 |
+| A | F | join | 74.66 | 27830 | 362.95 | 5 | 30.54 | 1131 | 47 | 66 | 0 |
+| A | F | entry | 77.29 | 26783 | 362.95 | 1 | 29.35 | 1053 | 37 | 86 | 0 |
+| A | R | both | 80.19 | 25948 | 362.95 | 2 | 28.46 | 1002 | 46 | 81 | 0 |
+| A | R | join-track | 79.67 | 26032 | 362.95 | 1 | 30.15 | 1035 | 42 | 86 | 0 |
+| A | R | entry-track | 79.88 | 26026 | 362.95 | 3 | 30.66 | 1058 | 41 | 93 | 0 |
+| A | R | join-lookup | 77.99 | 26791 | 362.93 | 3 | 29.64 | 1098 | 41 | 89 | 0 |
+| A | R | entry-lookup | 80.18 | 26447 | 362.95 | 1 | 28.06 | 1081 | 43 | 94 | 0 |
+| A | R | join | 76.12 | 27395 | 362.95 | 4 | 30.75 | 1067 | 44 | 93 | 0 |
+| A | R | entry | 77.15 | 27134 | 362.95 | 6 | 30.63 | 1014 | 35 | 85 | 0 |
+| B | F | both | 96.58 | 21674 | 321.83 | 7 | 29.14 | 704 | 15 | 0 | 0 |
+| B | F | join-track | 91.70 | 22886 | 321.83 | 14 | 31.55 | 633 | 21 | 19 | 0 |
+| B | F | entry-track | 93.44 | 23006 | 321.84 | 6 | 31.48 | 603 | 22 | 27 | 0 |
+| B | F | join-lookup | 92.01 | 23051 | 321.83 | 11 | 32.38 | 645 | 27 | 23 | 0 |
+| B | F | entry-lookup | 92.51 | 22878 | 321.83 | 10 | 29.88 | 622 | 20 | 43 | 0 |
+| B | F | join | 90.21 | 23170 | 321.83 | 11 | 31.63 | 604 | 22 | 27 | 0 |
+| B | F | entry | 91.00 | 23424 | 321.83 | 7 | 30.47 | 582 | 21 | 27 | 0 |
+| B | R | both | 96.55 | 21642 | 321.83 | 8 | 28.50 | 647 | 22 | 43 | 0 |
+| B | R | join-track | 93.93 | 22521 | 321.84 | 9 | 30.24 | 610 | 23 | 35 | 0 |
+| B | R | entry-track | 94.12 | 22854 | 321.83 | 11 | 32.20 | 590 | 17 | 39 | 0 |
+| B | R | join-lookup | 92.24 | 23066 | 321.83 | 10 | 31.13 | 586 | 24 | 11 | 0 |
+| B | R | entry-lookup | 92.12 | 23304 | 321.83 | 8 | 30.22 | 599 | 21 | 43 | 0 |
+| B | R | join | 90.92 | 23782 | 321.83 | 11 | 32.39 | 544 | 24 | 31 | 0 |
+| B | R | entry | 89.23 | 23483 | 321.83 | 8 | 31.56 | 600 | 20 | 27 | 0 |
+
+</details>
+
+<details>
+<summary>Training and execution counters for both four-block builds</summary>
+
+Bytes and omitted register loads describe the installed modules.
+Warm counts joined attempts in the final 60 warmup fields. The
+remaining columns cover the measured window. Inside counts successful
+internal transfers. Equal preparation totals do not establish bytewise
+identity of all generated paths.
+
+| Scene | Order | Engine | Installed | Bytes | Omitted loads | Warm | Helpers | Bypassed | Attempts | Inside | Full | Halts |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | join-track | 128 | 719090 | 1034 | 1073117 | 57106645 | 0 | 0 | 0 | 0 | 0 |
+| A | F | entry-track | 128 | 719090 | 1034 | 1073117 | 57106644 | 0 | 0 | 0 | 0 | 0 |
+| A | F | join-lookup | 128 | 719090 | 1034 | 1073117 | 57106644 | 65674933 | 0 | 0 | 0 | 0 |
+| A | F | entry-lookup | 128 | 719090 | 1034 | 1073117 | 57106645 | 65674933 | 0 | 0 | 0 | 0 |
+| A | F | join | 128 | 719090 | 1034 | 1073117 | 57106645 | 0 | 24998409 | 60337994 | 18711566 | 102 |
+| A | F | entry | 128 | 719090 | 1034 | 1073117 | 57106644 | 0 | 24998410 | 60337996 | 18711566 | 102 |
+| A | R | join-track | 128 | 719090 | 1034 | 1073117 | 57106646 | 0 | 0 | 0 | 0 | 0 |
+| A | R | entry-track | 128 | 719090 | 1034 | 1073117 | 57106644 | 0 | 0 | 0 | 0 | 0 |
+| A | R | join-lookup | 128 | 719090 | 1034 | 1073117 | 57106644 | 65674933 | 0 | 0 | 0 | 0 |
+| A | R | entry-lookup | 128 | 719090 | 1034 | 1073117 | 57106644 | 65674933 | 0 | 0 | 0 | 0 |
+| A | R | join | 128 | 719090 | 1034 | 1073117 | 57106645 | 0 | 24998410 | 60337995 | 18711565 | 102 |
+| A | R | entry | 128 | 719090 | 1034 | 1073117 | 57106644 | 0 | 24998410 | 60337996 | 18711566 | 102 |
+| B | F | join-track | 128 | 327126 | 1318 | 498943 | 271219718 | 0 | 0 | 0 | 0 | 0 |
+| B | F | entry-track | 128 | 327126 | 1318 | 499034 | 271219740 | 0 | 0 | 0 | 0 | 0 |
+| B | F | join-lookup | 128 | 327126 | 1318 | 499051 | 271219757 | 21483462 | 0 | 0 | 0 | 0 |
+| B | F | entry-lookup | 128 | 327126 | 1318 | 498939 | 271219740 | 21482632 | 0 | 0 | 0 | 0 |
+| B | F | join | 128 | 327126 | 1318 | 499054 | 271219716 | 0 | 12658821 | 28010861 | 8616589 | 0 |
+| B | F | entry | 128 | 327126 | 1318 | 498962 | 271219710 | 0 | 12658577 | 28010202 | 8616378 | 0 |
+| B | R | join-track | 128 | 327126 | 1318 | 499034 | 271228430 | 0 | 0 | 0 | 0 | 0 |
+| B | R | entry-track | 128 | 327126 | 1318 | 499035 | 271219758 | 0 | 0 | 0 | 0 | 0 |
+| B | R | join-lookup | 128 | 327126 | 1318 | 499043 | 271219745 | 21483211 | 0 | 0 | 0 | 0 |
+| B | R | entry-lookup | 128 | 327126 | 1318 | 498977 | 271219722 | 21482694 | 0 | 0 | 0 | 0 |
+| B | R | join | 128 | 327126 | 1318 | 499037 | 271219735 | 0 | 12658347 | 28009763 | 8616237 | 0 |
+| B | R | entry | 128 | 327126 | 1318 | 499055 | 271219738 | 0 | 12658838 | 28011097 | 8616707 | 0 |
+
+</details>
+
 ## Phase 4N four-block dispatch costs
 
 **Keep ordinary dispatch as the default.** Path lookup and joined

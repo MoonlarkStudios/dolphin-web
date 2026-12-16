@@ -328,6 +328,43 @@ average both orders per setting before computing differences. Check
 the sign of each difference in each order too. The [design notes](../../ARCHITECTURE.md#phase-4n-measuring-dispatch-costs)
 explain what each comparison can establish.
 
+### Compare compiled block entry
+
+Build the control, original four-block scanner and new scanner together.
+`entry` is a direct replay probe (mode 19). It shares the `join`
+compiler, training budget, execution policies and input checks. Only
+a complete compiled callback at the block's entry address can trigger
+lookup.
+
+```sh
+npm run build:browser-dispatch -- both join entry
+npm run test:dispatch
+node test/guest-oracle.mjs --direct both join entry
+```
+
+For the [Phase 4O comparison](../../BENCHMARK.md#phase-4o-compiled-block-entry),
+use the same local inputs and two physical CPU cores as above. Run each
+list in forward and reverse order. We ran A forward, B reverse, B
+forward and A reverse. Keep the same host and build for all four groups.
+
+```sh
+# Scene A, repeat with reverse
+taskset -c 2,3 node test/desktop/run.mjs matched forward \
+  both join entry entry-lookup join-lookup join-track entry-track
+
+# Scene B, repeat with forward
+taskset -c 2,3 node test/desktop/run.mjs matched reverse \
+  entry-lookup join-lookup join-track entry-track both entry join
+```
+
+The runner resolves `entry-track`, `entry-lookup` and `entry-idle` to
+the physical `entry` engine. They use the [same policies](#isolate-four-block-dispatch-costs)
+as the corresponding `join` trials. Use `row.target` to distinguish
+them. Check preparation totals, warmup and measured attempts, internal
+transitions, picture delivery and audio before interpreting speed.
+Compare `entry` with `join` for the effect on joined execution and
+with `both` for the remaining gap to ordinary dispatch.
+
 ### Compare timer policies
 
 Use the local disc, raw state and hardware setup above. Build the direct
