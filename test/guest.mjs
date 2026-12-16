@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {guestThreads} from './guest-trace.mjs';
 import {pictureIntervals} from './guest-pictures.mjs';
 import {checkSyncStats} from './sync-budget.mjs';
+import {checkCensus} from './guest-census.mjs';
 import {parseGuestSymbols} from './guest-cpu.mjs';
 import {packagedVariants, standaloneVariants} from '../scripts/guest-variants.mjs';
 import {browserVariants} from '../scripts/browser-engine.mjs';
@@ -162,9 +163,12 @@ function emissionDelta(first, last, maxGprs) {
 }
 
 export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused,
-  control:active, dispatch, speed, syncOnIdle, recovery, pictures:recording, syncStats}, control = 0,
+  control:active, dispatch, speed, syncOnIdle, recovery, pictures:recording, syncStats, census}, control = 0,
   {marks, linked = false, cpu, variant, pacing, expectedRecovery, pictures = false, syncBudgetUs = 0} = {}) {
   const direct = expectedRecovery !== undefined;
+  if (Boolean(variant?.diagnostic) !== (census !== undefined) ||
+      (variant?.diagnostic && (!direct || !pictures || pacing !== 'sync-idle' || recovery || cpu)))
+    throw Error('Unexpected block census or playback configuration');
   if (pictures !== (recording !== undefined) || (pictures && (!direct || !marks || !recording)))
     throw Error('Guest picture probe mismatch. Rebuild the direct probe.');
   if (recovery !== expectedRecovery || (direct && (!linked || typeof recovery !== 'boolean')))
@@ -214,6 +218,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   const totals = Object.fromEntries(Object.keys(periods[0]).map(key =>
     [key, periods.reduce((sum, row) => sum + row[key], 0)]));
   const seconds = totals.wallMs / 1000;
+  if (variant?.diagnostic) checkCensus(census, totals.blocks);
   if (direct) checkSyncStats(syncStats, syncBudgetUs, fields, totals.wallMs);
   if (unlimited && totals.sleepMs !== 0) throw Error('Unexpected throttle sleep in unlimited replay');
   const guestSeconds = totals.ticks / 486000000;
@@ -230,10 +235,11 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   }
   if (linked) totals.emitted = emissionDelta(samples[0], samples.at(-1), maxGprs);
   if (counting) totals.transitions = transitionDelta(samples[0], samples.at(-1), totals.blocks);
-  return {seconds, speedPercent:guestSeconds * 100 / seconds,
+  return {seconds, speedPercent:census ? null : guestSeconds * 100 / seconds,
     guest:{fields, warmup, polls, hash, mask, fused, dispatch, speed, syncOnIdle, guestSeconds, ...totals,
       slowThresholdMs, ...fieldStats(intervals, slowThresholdMs), periods,
-      ...(direct && {recovery, syncBudgetUs:syncStats.budgetUs, syncStats}), ...(thread && {thread})}};
+      ...(direct && {recovery, syncBudgetUs:syncStats.budgetUs, syncStats}), ...(census && {census}),
+      ...(thread && {thread})}};
 }
 
 export function compareGuest(first, next) {

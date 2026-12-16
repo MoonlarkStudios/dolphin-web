@@ -9,6 +9,9 @@
 #include "guest-replay.h"
 #include "guest-trace.h"
 #include "guest-emission.h"
+#ifdef DOLPHIN_GUEST_CENSUS
+#include "guest-census.h"
+#endif
 #include "guest-controls.h"
 #ifdef DOLPHIN_BROWSER_CLOCK
 #include "guest-pictures.h"
@@ -143,6 +146,9 @@ static void end_field() {
   }
   const double now = emscripten_get_now();
   const unsigned index = replay.field - warmup;
+#ifdef DOLPHIN_GUEST_CENSUS
+  if (!index) guest_census::table.begin();
+#endif
   if (trace) guest_trace::field(index, periods * period);
   const auto& h = DolphinWeb::Headroom::g_stats;
   replay.timeline[3 * index] = now;
@@ -187,6 +193,14 @@ static void end_field() {
 #endif
 #ifdef DOLPHIN_BROWSER_CLOCK
   const int recovery = int(guest_trace::recovery);
+#ifdef DOLPHIN_GUEST_CENSUS
+  const auto c = guest_census::table.summarize();
+  EM_ASM({
+    globalThis.dolphinCensus = ({entries:$0, ops:$1, locals:$2, present:$3, loaded:$4,
+      skipped:$5, shortBlocks:$6, hottest:$7, active:$8, errors:$9});
+  }, double(c.entries), double(c.ops), double(c.locals), double(c.present), double(c.loaded),
+     double(c.skipped), double(c.short_blocks), double(c.hottest), c.active, c.errors);
+#endif
   guest_pictures::finish();
   guest_sync::finish();
 #else
@@ -198,6 +212,7 @@ static void end_field() {
     console.log('[guest-profile]' + JSON.stringify({samples:globalThis.dolphinSamples, timeline,
       pictures:globalThis.dolphinPictureTrace,
       syncStats:globalThis.dolphinSyncStats,
+      census:globalThis.dolphinCensus,
       warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, headroom:$6, mask:$7, fused:$8, control:$9,
       dispatch:$10, speed:$11, syncOnIdle:!!$12, recovery:$13 < 0 ? undefined : !!$13}));
   }, warmup, index, replay.polls, replay.hash, replay.timeline.data(), replay.timeline.size(),

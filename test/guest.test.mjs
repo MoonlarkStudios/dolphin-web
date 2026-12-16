@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {packagedVariants, standaloneFiles} from '../scripts/guest-variants.mjs';
 import {browserDirectory, browserProbeNames} from '../scripts/browser-engine.mjs';
 import {checkSyncStats} from './sync-budget.mjs';
+import {checkCensus} from './guest-census.mjs';
 import {compareGuest, dispatchVariants, guestControls, guestMetrics, guestVariant, loadGuestAssets,
   standaloneVariants} from './guest.mjs';
 
@@ -97,8 +98,9 @@ test('direct build and oracle share dispatch defaults and reject invalid probe l
 test('browser dispatch builds are isolated from demos, standalone and RetroArch experiments', () => {
   const options = {guest:true, targets:['direct']};
   for (const [name, mode] of [['block', 8], ['exit', 9], ['both', 10],
-    ['masked', 11], ['lookup', 12], ['select', 13]]) {
-    const expected = {mode, linked:true, ...(name === 'masked' && {build:'guard'})};
+    ['masked', 11], ['lookup', 12], ['select', 13], ['loads', 14], ['frame', 15], ['chain', 16], ['census', 17]]) {
+    const expected = {mode, linked:true, ...(name === 'masked' && {build:'guard'}),
+      ...(name === 'census' && {diagnostic:true})};
     assert.deepEqual(guestVariant(name, options), expected);
     assert.deepEqual(guestVariant(name, {...options, control:'sync-idle'}), expected);
     assert.equal(browserDirectory(true, name), 'libretro-build/browser-probe-' + name + '/');
@@ -250,6 +252,20 @@ test('picture attribution requires an explicit direct trace and a rebuilt probe'
   assert.throws(() => guestMetrics(data, 0, {...opts, marks:undefined}), /picture probe/);
   assert.throws(() => guestMetrics(data, 0, {...opts, expectedRecovery:undefined}), /picture probe/);
   assert.throws(() => guestMetrics(data, 0, opts), /picture boundaries/);
+});
+
+test('block census checks coverage, local counts and diagnostic isolation', () => {
+  const census = {entries:3, ops:25, locals:29, present:7, loaded:5, skipped:2, shortBlocks:2,
+    hottest:2, active:2, errors:0};
+  checkCensus(census, 3);
+  assert.throws(() => checkCensus(census, 2), /census/);
+  for (const change of [{errors:1}, {ops:10}, {entries:0}, {active:3}, {hottest:1}, {shortBlocks:4},
+    {locals:27}, {locals:89}, {skipped:3}, {skipped:0}, {loaded:8}, {present:undefined}])
+    assert.throws(() => checkCensus({...census, ...change}, 3), /census/);
+  const variant = guestVariant('census', {guest:true, targets:['direct'], control:'sync-idle'});
+  assert.throws(() => guestMetrics({...replay(), census}), /census/);
+  assert.throws(() => guestMetrics(replay(), 0, {variant}), /census/);
+  assert.throws(() => guestMetrics({...replay(), census}, 0, {variant}), /census/);
 });
 
 test('direct idle synchronization keeps host pacing and must be confirmed by Dolphin', () => {

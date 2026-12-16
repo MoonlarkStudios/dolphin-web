@@ -57,6 +57,8 @@ if (syncBudgetUs && (!pictures || control !== undefined || recovery))
   throw Error('Use BENCH_SYNC_US with a direct picture trace, regular timer and no other control');
 const variantName = process.env.BENCH_VARIANT;
 const variant = guestVariant(variantName, {guest, targets, control});
+if (variant?.diagnostic && (!pictures || control !== 'sync-idle' || recovery || sampleCpu))
+  throw Error('Use the census only with a direct sync-idle picture trace without sampling');
 const directTargets = ['emulatorjs-webgpu', 'emulatorjs-worker'];
 const controls = new Map([['inline-jit', ['webgpu']]]);
 for (const key of gpuBudgets.keys()) controls.set(key, directTargets);

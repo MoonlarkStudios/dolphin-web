@@ -48,9 +48,11 @@ export function desktopMetrics(stdout, unlimited) {
   };
 }
 
+const timedProbe = name => browserVariants.has(name) && !browserVariants.get(name).diagnostic;
+
 export function players(unlimited, variants = [], direct = false) {
   if (direct && unlimited) throw Error('The direct browser host owns field pacing');
-  const known = name => standaloneVariants.has(name) || (direct && browserVariants.has(name));
+  const known = name => standaloneVariants.has(name) || (direct && timedProbe(name));
   if (new Set(variants).size !== variants.length || !variants.every(known))
     throw Error('Expected distinct standalone variants or browser variants with --direct');
   // RetroArch budgets VI fields even when Dolphin reports a zero speed cap.
@@ -70,7 +72,7 @@ export function browserPlayer(target) {
 }
 
 export function directTarget(variants) {
-  if (variants.length > 1 || (variants.length && !browserVariants.has(variants[0])))
+  if (variants.length > 1 || (variants.length && !timedProbe(variants[0])))
     throw Error('Use at most one direct compiler variant for timers or sync');
   return variants.length ? 'direct-' + variants[0] : 'direct';
 }
@@ -105,7 +107,8 @@ function checkDirectTrial(row, reference, target, sync, budgetUs) {
 }
 
 export function matchedTargets(variants) {
-  if (variants.length < 2) throw Error('Expected at least two direct variants for matched playback');
+  if (variants.length < 2 || !variants.every(timedProbe))
+    throw Error('Expected at least two timed direct variants for matched playback');
   return browserProbeNames(variants).map(name => 'direct-' + name);
 }
 

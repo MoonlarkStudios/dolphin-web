@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Local build check: node test/guest-oracle.mjs swap fp
 import assert from 'node:assert/strict';
+import {frameCases, checkFrame, entryLoads} from './guest-frame.mjs';
 import {mkdtempSync, readFileSync, rmSync, symlinkSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -50,7 +51,8 @@ const arithmetic = [
 ];
 const setFpr = (state, reg, value) => new DataView(state.buffer).setFloat64((48 + 4 * reg) * 4, value, true);
 
-function* cases() {
+function* cases(fused) {
+  yield* frameCases(randomState, makeRng, fused);
   const cr = makeRng(621);
   for (const [a, b] of [[-2147483648, 2147483647], [2147483647, -2147483648],
     [-1, -1], [0, 0], [-32768, 65535], [65535, 65536]]) {
@@ -251,10 +253,43 @@ async function loadCore(name, variant) {
   }
 }
 
+function checkEntryLoads(core, name) {
+  const rng = makeRng(621);
+  for (const [label, words, original, reduced, fault = false] of [
+    // addi r3,r4,1 / addi r4,r4,2 / ori r5,r3,3. Only r4 is live at entry.
+    ['forward', [0x38640001, 0x38840002, 0x60650003], [3, 4, 5], [4]],
+    // rlwimi reads the destination. An overwrite later cannot erase that use.
+    ['alias', [0x5083091a, 0x38640001, 0x38830002], [3, 4], [3, 4]],
+    // li r0,1 / ori r31,r0,1 / addi r31,r31,2
+    ['zero base', [0x38000001, 0x601f0001, 0x3bff0002], [0, 31], []],
+    ['load barrier', [0x80a10000, 0x38640001, 0x38830002], [1, 3, 4, 5], [1, 3, 4, 5]],
+    // Halt after the first write. The third op must leave r6 unchanged.
+    ['FP fault', [0x38640001, arithmetic[0], 0x38c50001], [3, 4, 5, 6], [4, 5, 6], true]
+  ]) {
+    const state = randomState(rng);
+    state[37] = fault ? 0x32 : 0x2032;
+    core.compileWithFp(fault);
+    for (const disabled of [false, true]) {
+      const mask = PRODUCTION_DISABLE_MASK | (disabled ? REGALLOC_OFF : 0);
+      const {bytes, result} = captureBlock(() => core.run([...words, blr], state, mask));
+      assert.equal(result.code, 0, label + ': ' + result.message);
+      assert.equal(result.compiledBlocks, 1, label);
+      assert.equal(result.compiledOps, words.length + 1, label);
+      assert.equal(result.jit[47], fault ? 0x800 : sentinel, label);
+      if (fault) assert.equal(result.jit[240], 0x80003004, label);
+      const expected = name === 'loads' || name === 'census' ? reduced : original;
+      const dense = name === 'frame' || name === 'census';
+      const indices = dense ? expected.map(gpr => original.indexOf(gpr)) : expected;
+      assert.deepEqual(entryLoads(bytes), disabled ? [] : indices, name + ' ' + label);
+    }
+  }
+}
+
 async function check(name, fused, variant, reference) {
   const core = await loadCore(name, variant);
   assert.ok(core, 'Missing pinned oracle in ' + name);
   core.setFusedMadd(fused);
+  if (direct) checkEntryLoads(core, name);
   checkRecordForms(core);
   const states = [];
   const guarded = variant?.build === 'guard';
@@ -262,12 +297,16 @@ async function check(name, fused, variant, reference) {
   let branchesChecked = false;
   for (const fprf of [false, true]) {
     core.setFprf(fprf);
-    for (const {name:probe, program, state, vector, nextPC, baselineCalls = 3, guardedCalls} of cases()) {
+    for (const {name:probe, program, state, vector, nextPC, frame, baselineCalls = 3, guardedCalls} of cases(fused)) {
       const label = name + ' ' + probe + ' fprf=' + fprf;
       core.compileWithFp(vector === 0x800);
       const run = () => core.run(program, state);
       let result;
-      if (program === soClear && comparisonBytes === undefined) {
+      if (frame) {
+        const block = captureBlock(run);
+        checkFrame(block.bytes, frame, name === 'frame' || name === 'census', label);
+        result = block.result;
+      } else if (program === soClear && comparisonBytes === undefined) {
         const block = captureBlock(run);
         comparisonBytes = block.bytes.length;
         result = block.result;

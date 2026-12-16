@@ -187,8 +187,10 @@ function syncRows() {
 test('matched comparisons require distinct direct builds, full sync and complete picture traces', () => {
   const names = ['both', 'lookup'];
   assert.deepEqual(matchedTargets(names), ['direct-both', 'direct-lookup']);
-  for (const invalid of [[], ['both'], ['both', 'both'], ['both', 'fp']])
+  for (const invalid of [[], ['both'], ['both', 'both'], ['both', 'fp'], ['both', 'census']])
     assert.throws(() => matchedTargets(invalid), /direct variants/);
+  assert.throws(() => directTarget(['census']), /compiler variant/);
+  assert.throws(() => players(false, ['census'], true), /variants/);
   const rows = names.map(name => {
     const row = syncRows()[1];
     row.target = 'direct-' + name;

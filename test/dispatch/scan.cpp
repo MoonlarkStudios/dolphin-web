@@ -99,7 +99,7 @@ bool s_sampling_lookups = false, s_ppc_block_profile_enabled;
 struct { u32 sample_every; } s_region_stats;
 double s_sampled_lookup_ms, s_clock_pair_ms;
 u32 s_ppc_profile_total_blocks, s_sampled_lookups, s_wasm_block_run_count;
-u32 indirect, sampled;
+u32 indirect, sampled, continuations;
 double ElapsedMicros(auto, auto) { return 0; }
 void RecordPpcBlockProfile(u32 pc, double) { sampled = pc; }
 
@@ -108,7 +108,12 @@ struct CachedInterpreter {
   CPU m_system;
   Cache m_block_cache;
   u32 miss = 0;
-  void Jit(u32 pc) { miss = pc; }
+  void Jit(u32 pc) {
+    // The miss path must restore the parent before invoking the compiler.
+    const auto* active = StaticExitLinks::active_context;
+    assert(active && active->owner == this && active->state == &m_ppc_state && !active->completed);
+    miss = pc;
+  }
   void ExecuteOneBlock(bool);
   #include "callbacks.inc"
   template<bool> struct EndBlockOperands;
@@ -137,6 +142,13 @@ using CI = CachedInterpreter;
 CI machine;
 Interpreter interpreter{machine.m_ppc_state};
 JitBlock::ProfileData profile;
+
+void execute(bool redispatch) {
+  StaticExitLinks::Scope outer(&machine, &machine.m_ppc_state);
+  const auto* parent = StaticExitLinks::active_context;
+  machine.ExecuteOneBlock(redispatch);
+  assert(StaticExitLinks::active_context == parent && !parent->completed);
+}
 
 void effect(State& state, u32 value) {
   state.value = state.value * 31 + value;
@@ -191,7 +203,7 @@ struct Block {
 void check(Body first, Body second) {
   machine = {};
   profile = {};
-  s_wasm_block_run_count = indirect = sampled = 0;
+  s_wasm_block_run_count = indirect = sampled = continuations = 0;
   s_ppc_block_profile_enabled = gate == Gate::Sampling;
   s_sampling_lookups = gate == Gate::Timed;
   State& state = machine.m_ppc_state;
@@ -211,13 +223,11 @@ void check(Body first, Body second) {
   if (gate != Gate::Miss)
     machine.m_block_cache.slots[2] = &target;
   a.build(first, links);
-  StaticExitLinks::Scope outer(&machine, &state);
-  auto* parent = StaticExitLinks::active_context;
-  machine.ExecuteOneBlock(gate != Gate::Step);
-  assert(StaticExitLinks::active_context == parent && !parent->completed);
+  execute(gate != Gate::Step);
 
   const bool halted = gate == Gate::Halt;
   const bool chained = gate < Gate::Budget;
+  assert(continuations == unsigned(DOLPHIN_GUEST_CHAIN && chained && second == Body::Compiled));
   const u32 completed = halted ? 0 : chained ? 2 : 1;
   assert(state.pc == 100 + 4 * completed && state.npc == (halted ? 104 : state.pc));
   auto apply = [](u32 value, Body body) {
@@ -246,6 +256,55 @@ void check(Body first, Body second) {
               profile.spent, s_wasm_block_run_count, unsigned(machine.m_system.status));
 }
 
+// Trigger each exit inside the first compiled continuation. Invalidation
+// requires a fresh lookup of C. A halt must leave the old PC unlinked.
+Gate middle;
+int compiledMiddle(int address) {
+  gate = middle;
+  return compiled(address);
+}
+
+void checkContinuation(Gate stop, Body third = Body::Compiled) {
+  machine = {};
+  gate = Gate::Linked;
+  middle = stop;
+  s_wasm_block_run_count = continuations = 0;
+  s_ppc_block_profile_enabled = s_sampling_lookups = false;
+  Block a, b, c;
+  c.build(third);
+  const bool invalidated = stop == Gate::Epoch || stop == Gate::Feature;
+  auto bc = StaticExitLinks::Fallthrough(stop == Gate::Halt ? 104 : 108);
+  if (stop != Gate::Miss)
+    StaticExitLinks::WriteEntry(&bc.cells[0], c.code);
+  b.emit(CI::RunWasmBlock, CI::WasmBlockOperands{
+      reinterpret_cast<s32>(compiledMiddle), 0, 5, 2, 3, 1, bc});
+  auto ab = StaticExitLinks::Fallthrough(104);
+  StaticExitLinks::WriteEntry(&ab.cells[0], b.code);
+  a.build(Body::Compiled, ab);
+  auto& state = machine.m_ppc_state;
+  const s32 budget = stop == Gate::Budget ? 10 : 15;
+  state.downcount = budget;
+  machine.m_block_cache = {a.code, invalidated ? c.code : nullptr};
+  execute(true);
+  const bool ran_c = stop == Gate::Linked || invalidated;
+  const bool miss = stop == Gate::Miss || stop == Gate::Halt;
+  const u32 completed = stop == Gate::Halt ? 1 : ran_c ? 3 : 2;
+  const bool chained_c = ran_c && third == Body::Compiled;
+  assert(continuations == (DOLPHIN_GUEST_CHAIN ? 1u + chained_c : 0u));
+  assert(machine.m_block_cache.lookups == 1u + (miss || invalidated));
+  assert(machine.miss == (miss ? state.pc : 0));
+  const bool compiled_c = ran_c && (third == Body::Compiled || third == Body::Prefix);
+  assert(s_wasm_block_run_count == 2u + compiled_c && state.pc == 100 + 4 * completed);
+  u32 value = (1 * 31 + 7) * 31 + 7;
+  if (compiled_c) value = value * 31 + 7;
+  if (ran_c && !chained_c) value = value * 31 + 13;
+  assert(state.value == value);
+  assert(state.downcount == budget - s32(5 * completed));
+  assert(state.cycles == 5 * completed && state.loads == 2 * completed && state.fp == 3 * completed);
+  std::printf("%u %u %d %u %u %u %u %u\n", state.pc, state.npc, state.downcount, state.value,
+              state.feature_flags, machine.m_block_cache.lookups, machine.miss, state.cycles);
+}
+
 // B replaces its own slot with C. Both lookups must hit the current slot
 // even though addresses 104 and 120 alias in the four-entry fallback map.
 void checkReplacement() {
@@ -270,7 +329,7 @@ void checkReplacement() {
   cache.slots[2] = &original;
   auto& state = machine.m_ppc_state;
   state.downcount = 15;
-  machine.ExecuteOneBlock(true);
+  execute(true);
   const bool fast = DOLPHIN_GUEST_FAST_LOOKUP && !DOLPHIN_WEB_FALLBACK_MAP_DIAGNOSTICS;
   assert(cache.lookups == (fast ? 1u : 3u) && cache.slots[2] == &replacement);
   assert(!machine.miss && s_wasm_block_run_count == 2 && state.pc == 124 && state.npc == 124);
@@ -295,7 +354,7 @@ void checkTail(u32 fault) {
       {interpreter, [](Interpreter& cpu, u32 bits) { cpu.state.Exceptions = bits; }, 104, fault}, manager, 3});
   block.emit(CI::EndBlock<false>, CI::EndBlockOperands<false>{5, 2, 3, {}});
   machine.m_block_cache = {block.code, nullptr};
-  machine.ExecuteOneBlock(false);
+  execute(false);
   const auto& state = machine.m_ppc_state;
   assert(s_wasm_block_run_count == 1 && state.value == 38);
   assert(state.pc == (fault || !write_pc ? 104u : 108u) && state.npc == (write_pc ? 108u : 104u));
@@ -318,6 +377,12 @@ int main() {
     }
   }
   checkReplacement();
+  for (Gate stop : {Gate::Linked, Gate::Epoch, Gate::Feature, Gate::Budget, Gate::Pause,
+                    Gate::Region, Gate::Miss, Gate::Halt})
+    checkContinuation(stop);
+  // The typed loop must hand C back to the scanner without skipping its tail.
+  checkContinuation(Gate::Linked, Body::Prefix);
+  checkContinuation(Gate::Linked, Body::Interpreted);
   for (u32 fault : {0u, EXCEPTION_PROGRAM, EXCEPTION_DSI}) {
     checkTail<false>(fault);
     checkTail<true>(fault);
