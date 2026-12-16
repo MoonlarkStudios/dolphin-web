@@ -3,8 +3,10 @@ import {checkReplay, pairs} from './compare-playback.mjs';
 import {comparePlans, regionShare} from './compare-regions.mjs';
 import {checkScheduler, schedulerTrials} from './compare-scheduler.mjs';
 
-export const compilerProbes = new Map([['fe','region-fe'], ['msr','region-msr'], ['xer','region-xer']]);
-export const compilerPairs = new Map([['region-msr',['fe','msr']], ['region-xer',['msr','xer']]]);
+export const compilerProbes = new Map([['fe','region-fe'], ['msr','region-msr'], ['xer','region-xer'],
+  ['returns','region-returns']]);
+export const compilerPairs = new Map([['region-msr',['fe','msr']], ['region-xer',['msr','xer']],
+  ['region-returns',['xer','returns']]]);
 
 function checkCpu(thread) {
   // The trace counts microseconds. Periods subdivide the exact same fields.
@@ -24,18 +26,19 @@ export function compilerComparison(candidate = 'region-msr') {
   if (!pair) throw Error('Unknown compiler pair');
   const [base, probe] = pair;
   const xer = probe === 'xer';
-  const orders = xer ? ['scheduler','diagnostic'] : ['forward','reverse','scheduler','diagnostic'];
-  const diagnostics = xer ? ['D'] : ['D','ABCDE'];
+  const attribution = probe === 'returns';
+  const orders = xer || attribution ? ['scheduler','diagnostic'] : ['forward','reverse','scheduler','diagnostic'];
+  const diagnostics = attribution ? ['ABCDE'] : xer ? ['D'] : ['D','ABCDE'];
   const references = new Map(), plans = new Map();
   let browser;
   return (read, {variant:campaign = candidate, order, scenes, affinity}) => {
     const diagnostic = order === 'diagnostic';
-    const scheduled = order === 'scheduler';
+    const scheduled = order === 'scheduler' || attribution;
     if (campaign !== candidate || !orders.includes(order) || scheduled !== (affinity !== undefined) ||
         (diagnostic ? !diagnostics.includes(scenes) : scenes !== 'ABCDE'))
       throw Error('Unknown compiler schedule');
     const orderPairs = order === 'reverse' ? pairs(probe, base) : pairs(base, probe);
-    const trials = scheduled ? schedulerTrials(affinity, probe) :
+    const trials = scheduled ? schedulerTrials(affinity, probe, diagnostic) :
       orderPairs.filter(([scene]) => scenes.includes(scene)).flatMap(([scene, cadence, ...arms]) =>
         arms.map(arm => ({scene, cadence, arm})));
     return trials.map(({scene, cadence, arm, cpus, suffix, pass}) => {
@@ -46,20 +49,31 @@ export function compilerComparison(candidate = 'region-msr') {
       if (row.target !== 'direct' || row.browser !== browser || profile?.display !== undefined ||
           scheduled !== (g.thread?.scheduler !== undefined) || scheduled !== (g.thread?.repeatContext !== undefined) ||
           profile?.startup !== undefined || diagnostic !== (g.regions?.transitions !== undefined) ||
-          (xer && diagnostic && !g.regions?.boundaries))
+          ((xer || attribution) && diagnostic && !g.regions?.boundaries))
         throw Error('Different compiler playback probes');
       if (!references.has(scene)) references.set(scene, row);
       checkReplay(row, references.get(scene), cadence, variant, diagnostic ? 'diagnostic' : 'on');
       checkCpu(g.thread);
+      // Tagging exits changes encoded sizes but must preserve the plan shape.
+      const reference = references.get(scene).preparation.prepared;
+      if (attribution && ['total','compiled','deferred','modules','entries'].some(k => p[k] !== reference[k]))
+        throw Error('Different return probe plan shape');
       const key = scene + '-' + arm;
       if (plans.has(key)) comparePlans(plans.get(key), p);
       plans.set(key, p);
       const {chainMissing, chainBreaks, transitions, boundaries, calls, stops, notEntry, chained} = g.regions;
+      const evidence = scheduled && checkScheduler(g.thread, cpus);
+      if (attribution && diagnostic) {
+        const {chainBudget, chainRefused, returns} = g.regions;
+        return {scene, order, arm, variant, pass, cpusAllowedList:evidence.scheduler.cpusAllowedList,
+          calls, stops, notEntry, chained, chainMissing, chainBreaks, chainBudget, chainRefused,
+          transitions, boundaries, returns, nonIdleRegionPercent:regionShare(g.regions)};
+      }
       return {scene, order, arm, variant, fresh:g.newPresents, duplicate:g.thread.pictures.duplicate.fields,
         modules:p.modules, entries:p.entries, codeBytes:p.codeBytes,
         speedPercent:scheduled || diagnostic || cadence === 'stress' ? null : row.speedPercent,
-        ...(scheduled && checkScheduler(g.thread, cpus)),
-        ...(xer && scheduled && {pass}),
+        ...evidence,
+        ...((xer || attribution) && scheduled && {pass}),
         ...(xer && diagnostic && {calls, stops, notEntry, chained}),
         ...(diagnostic ? {chainMissing, chainBreaks, transitions, ...(boundaries && {boundaries}),
           nonIdleRegionPercent:regionShare(g.regions)} :

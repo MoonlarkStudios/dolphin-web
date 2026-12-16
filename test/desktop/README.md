@@ -603,6 +603,43 @@ GAMECUBE_DISC="$INPUTS/D.iso" GAMECUBE_STATE="$INPUTS/D.sav" \
   BENCH_REGIONS=diagnostic taskset -c 2,3 node test/benchmark.mjs direct > "$OUT-transition.json"
 ```
 
+### Trace region dispatch returns
+
+Use the [Linux scheduler prerequisites](#trace-runnable-waits-and-picture-repeats)
+and the same five private input pairs. Choose two physical cores and then
+four including the first pair. Adapt both commands to that pair of masks.
+Use a private parent directory and two new output paths. Build all probes
+together. Leave the host, harness, build and inputs unchanged through the
+last run.
+
+```sh
+npm run build:direct-regions
+npm run build:browser-dispatch -- region-returns region-xer region-msr region-fe regions
+npm run test:region-returns
+npm run test:region-xer
+npm run test:region-msr
+npm run test:region-fe
+node test/guest-oracle.mjs --direct regions region-fe region-msr region-xer region-returns
+export DOLPHIN_LINUX_GPU=1
+node test/playback-suite.mjs run-returns-diagnostic "$OUT/exits" "$INPUTS" 2-3 2-5
+node test/playback-suite.mjs run-returns "$OUT/schedule" "$INPUTS" 2-3 2-5
+node test/playback-suite.mjs check-returns "$OUT/schedule" "$OUT/exits"
+```
+
+Each [schedule](../compare-scheduler.mjs) starts with D on both masks,
+then runs A, B, E and C with alternating mask order. D repeats with the
+masks reversed. The timing campaign uses the existing XER build. The
+diagnostic campaign reverses each mask pair and uses the return probe.
+Both verify the guest thread's CPU affinity. Only the XER runs supply
+timings. Neither campaign produces a speed score.
+
+The [offline checker](../playback-suite.mjs) requires 12 distinct reports
+per campaign from one build with matching inputs, guest settings and
+compilation plans. Tagged exits can change generated sizes. Module and
+entry counts must still match across builds, and the same compiler must
+reproduce its sizes. For the interpretation of the two independent
+`rfi` populations see [dispatch attribution](../../ARCHITECTURE.md#phase-5j-dispatch-attribution).
+
 ### Compare guarded XER writes
 
 Use the [scheduler prerequisites](#trace-runnable-waits-and-picture-repeats)

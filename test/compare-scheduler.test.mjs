@@ -9,7 +9,7 @@ import {checkScheduler, schedulerTrials} from './compare-scheduler.mjs';
 import {compilerComparison} from './compare-msr.mjs';
 import {guestThreads} from './guest-trace.mjs';
 import {replayTrial} from './playback-fixture.mjs';
-import {checkXer, checkSuite, playbackEnv} from './playback-suite.mjs';
+import {checkReturnCampaigns, checkXer, checkSuite, playbackEnv} from './playback-suite.mjs';
 
 const schedule = {order:'scheduler', scenes:'ABCDE', affinity:['2-3','2-5']};
 
@@ -29,7 +29,7 @@ test('stress pairs reverse around both cadences with unique report names', () =>
 });
 
 function capture(scene, arm, suffix, cpus) {
-  const row = replayTrial(scene, 'region-' + arm, {fe:23, msr:25, xer:26}[arm]);
+  const row = replayTrial(scene, 'region-' + arm, {fe:23, msr:25, xer:26, returns:27}[arm]);
   row.guest.hash = scene.charCodeAt(0);
   if (arm === 'xer') row.preparation.prepared.bytes++;
   if (suffix?.endsWith('-2')) row.preparation.prepared.ms++;
@@ -48,6 +48,17 @@ function capture(scene, arm, suffix, cpus) {
     repeatContext:true, scheduler:() => ({cpusAllowedList:cpus, startBracketMs:50, endBracketMs:51,
       runQueueMinMs:200, runQueueMaxMs:220, otherOffCpuMinMs:8420, otherOffCpuMaxMs:8440, polls:502, pollCpuMs:42,
       voluntaryMin:4, voluntaryMax:8, involuntaryMin:3, involuntaryMax:6})});
+  if (arm === 'returns') {
+    diagnostic(row, arm);
+    row.guest.regions.returns = {
+      continued:1, notEntry:1, stops:2, guestReturn:1, xer:2, msr:1, budget:2, staticExit:0, unknown:0,
+      xerGuard:{soOnly:1, pendingOnly:1, both:0, invalid:0, external:1, decrementer:0, bothInterrupts:0,
+        otherPending:0, pendingEE:0},
+      rfi:{total:0, userMode:0, sameMsr:0, eeOnly:0, otherMsr:0, translationChange:0, pending:0,
+        restoredEE:0, sameTarget:0, otherTarget:0, firstTarget:0, unaligned:0, mappedTarget:0},
+      executedRfi:{total:1, userMode:0, pending:0, matched:1, msrMismatch:0, npcMismatch:0}
+    };
+  }
   return row;
 }
 
@@ -129,27 +140,28 @@ test('XER requires matching probes, plans, input traces and complete diagnostics
   }, diag));
 });
 
-test('check-xer rejects incomplete, reversed, relabeled or reused campaigns', t => {
-  function save(pass) {
-    const dir = mkdtempSync(join(tmpdir(), 'xer-'));
-    t.after(() => rmSync(dir, {recursive:true, force:true}));
-    const digests = {};
-    compilerComparison('region-xer')((scene, arm, suffix = '', cpus) => {
-      const row = capture(scene, arm, suffix, cpus);
-      const file = scene + '-' + arm + suffix + '.json';
-      const bytes = JSON.stringify(row);
-      writeFileSync(join(dir, file), bytes);
-      digests[file] = createHash('sha256').update(bytes).digest('hex');
-      return row;
-    }, pass);
-    function update(changes = {}) {
-      writeFileSync(join(dir, 'suite.json'), JSON.stringify({...pass, inputs:'1'.repeat(64),
-        build:'2'.repeat(64), digests, ...changes}));
-    }
-    update();
-    return {dir, update, digests};
+function save(t, pass) {
+  const dir = mkdtempSync(join(tmpdir(), 'xer-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const digests = {};
+  compilerComparison(pass.variant)((scene, arm, suffix = '', cpus) => {
+    const row = capture(scene, arm, suffix, cpus);
+    const file = scene + '-' + arm + suffix + '.json';
+    const bytes = JSON.stringify(row);
+    writeFileSync(join(dir, file), bytes);
+    digests[file] = createHash('sha256').update(bytes).digest('hex');
+    return row;
+  }, pass);
+  function update(changes = {}) {
+    writeFileSync(join(dir, 'suite.json'), JSON.stringify({...pass, inputs:'1'.repeat(64),
+      build:'2'.repeat(64), digests, ...changes}));
   }
-  const run = save(xer), counters = save(diag);
+  update();
+  return {dir, update, digests};
+}
+
+test('check-xer rejects incomplete, reversed, relabeled or reused campaigns', t => {
+  const run = save(t, xer), counters = save(t, diag);
   const check = () => checkXer(run.dir, counters.dir);
   assert.equal(checkSuite(run.dir).length, 24);
   assert.equal(check().length, 26);
@@ -167,4 +179,55 @@ test('check-xer rejects incomplete, reversed, relabeled or reused campaigns', t 
   assert.throws(check, /Reused scheduler/);
   run.update({affinity:['1-2','1-4']});
   assert.throws(check, /affinity/);
+});
+
+const returns = {...schedule, variant:'region-returns'};
+const counters = {...returns, order:'diagnostic'};
+
+test('return diagnostics span both affinities with no timing or scheduler scores', () => {
+  const timing = schedulerTrials(schedule.affinity, 'returns');
+  const diagnostic = schedulerTrials(schedule.affinity, 'returns', true);
+  for (const rows of [timing, diagnostic]) {
+    assert.equal(rows.map(r => r.scene).join(''), 'DDAABBEECCDD');
+    assert.deepEqual(rows.slice(0,2).map(r => r.cpus), rows.slice(-2).reverse().map(r => r.cpus));
+    assert.equal(new Set(rows.map(r => r.scene + r.suffix)).size, 12);
+  }
+  assert.ok(timing.every((r,i) => r.arm === 'xer' && diagnostic[i].arm === 'returns' &&
+    r.cpus !== diagnostic[i].cpus && r.pass === diagnostic[i].pass));
+  const compare = compilerComparison(returns.variant);
+  const times = compare(capture, returns);
+  assert.ok(times.every(r => r.speedPercent === null && r.cpuMs > 0 && !('returns' in r)));
+  const counts = compare(capture, counters);
+  assert.ok(counts.every((r,i) => r.cpusAllowedList === diagnostic[i].cpus && r.returns.xer === 2 &&
+    !['cpuMs','wallMs','speedPercent','scheduler','prepareMs'].some(k => k in r)));
+  for (const change of [{scenes:'D'}, {order:'forward'}, {affinity:undefined}])
+    assert.throws(() => compare(capture, {...counters,...change}), /schedule/);
+  for (const mutate of [
+    row => delete row.guest.regions.returns, row => row.guest.regions.returns.budget++,
+    row => row.guest.dispatch = 26, row => row.guest.hash++,
+    row => { row.preparation.prepared.total++; row.preparation.prepared.deferred++; },
+    row => row.guest.thread.scheduler.cpusAllowedList = '0-3'
+  ]) assert.throws(() => compare((...args) => {
+    const row = capture(...args);
+    mutate(row);
+    return row;
+  }, counters));
+  assert.throws(() => playbackEnv({}, 'returns', 'disc', 'state'), /diagnostic/);
+  assert.equal(playbackEnv({}, 'returns', 'disc', 'state', true).BENCH_VARIANT, 'region-returns');
+});
+
+test('check-returns binds both passes to one build, inputs, affinity pair and report sequence', t => {
+  const timing = save(t, returns), probe = save(t, counters);
+  const check = () => checkReturnCampaigns(timing.dir, probe.dir);
+  assert.equal(check().length, 24);
+  assert.throws(() => checkReturnCampaigns(timing.dir), /campaigns/);
+  assert.throws(() => checkReturnCampaigns(probe.dir, timing.dir), /campaigns/);
+  for (const change of [{inputs:'4'.repeat(64)}, {build:'5'.repeat(64)}, {affinity:['0-1','0-3']},
+    {variant:'region-xer'}, {scenes:'D'}, {affinity:undefined},
+    {digests:Object.fromEntries(Object.entries(probe.digests).reverse())}]) {
+    probe.update(change);
+    assert.throws(check);
+  }
+  probe.update({digests:{...probe.digests, 'D-returns-four-2.json':probe.digests['D-returns-four-1.json']}});
+  assert.throws(check, /Reused scheduler/);
 });

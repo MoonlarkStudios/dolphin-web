@@ -21,7 +21,7 @@ function parseCpus(value, size) {
   return cpus;
 }
 
-export function schedulerTrials(affinity, candidate = 'msr') {
+export function schedulerTrials(affinity, candidate = 'msr', diagnostic = false) {
   if (!Array.isArray(affinity) || affinity.length !== 2) throw Error('Missing scheduler affinity pair');
   const [narrow, wide] = affinity;
   const base = parseCpus(narrow, 2), expanded = parseCpus(wide, 4);
@@ -32,9 +32,17 @@ export function schedulerTrials(affinity, candidate = 'msr') {
   // with XER puts every arm and mask in each of the four time slots once.
   const trial = (scene, cadence, arm, cpus, pass) =>
     ({scene, cadence, arm, cpus, pass, suffix:'-' + (cpus === narrow ? 'two' : 'four') + '-' + pass});
-  const scenes = pairs(narrow, wide).filter(([scene]) => scene !== 'D');
+  const masks = diagnostic ? [wide, narrow] : [narrow, wide];
+  const scenes = pairs(...masks).filter(([scene]) => scene !== 'D');
   let stress, rest;
-  if (candidate === 'xer') {
+  if (candidate === 'returns') {
+    // Separate binaries and processes. Reverse the mask order for attribution.
+    const arm = diagnostic ? 'returns' : 'xer';
+    stress = masks.map(cpus => [arm, cpus]);
+    rest = scenes.flatMap(([scene, cadence, first, second]) =>
+      [first, second].map(cpus => trial(scene, cadence, arm, cpus, 1)));
+  } else if (diagnostic) throw Error('Unexpected scheduler diagnostics');
+  else if (candidate === 'xer') {
     stress = [['msr',narrow], ['xer',narrow], ['xer',wide], ['msr',wide]];
     rest = scenes.flatMap(([scene, cadence, first, second]) => {
       const [a, b] = cadence === 'full' ? ['msr','xer'] : ['xer','msr'];

@@ -14,7 +14,8 @@ import {compilerPairs, compilerProbes, compilerComparison} from './compare-msr.m
 export function playbackEnv(parent, arm, disc, state, diagnostic = false) {
   const config = settings.get(arm);
   const compiler = compilerProbes.get(arm);
-  if (!compiler && (!config || diagnostic)) throw Error('Unknown playback arm');
+  if ((!compiler && (!config || diagnostic)) || (arm === 'returns' && !diagnostic))
+    throw Error('Unknown playback arm or missing diagnostic mode');
   const [split, audio, variant] = config ?? [];
   const env = Object.fromEntries(Object.entries(parent).filter(([key]) => !key.startsWith('BENCH_')));
   return {...env, GAMECUBE_DISC:disc, GAMECUBE_STATE:state, BENCH_PROFILE:'guest', BENCH_TRACE:'1',
@@ -117,7 +118,7 @@ function readManifest(out) {
   const manifest = JSON.parse(readFileSync(join(out, 'suite.json')));
   const {variant, build, digests, inputs} = manifest;
   if (compilerPairs.has(variant) &&
-      (Object.keys(manifest).length !== (manifest.order === 'scheduler' ? 7 : 6) ||
+      (Object.keys(manifest).length !== (manifest.order === 'scheduler' || variant === 'region-returns' ? 7 : 6) ||
         typeof inputs !== 'string' || !/^[0-9a-f]{64}$/.test(inputs)))
     throw Error('Invalid compiler manifest');
   if (typeof build !== 'string' || !/^[0-9a-f]{64}$/.test(build))
@@ -133,7 +134,7 @@ export function checkSuite(out, manifest = readManifest(out), comparison) {
   // Check the recorded sequence before comparing results in the claimed order.
   const recorded = Object.keys(digests);
   let index = 0;
-  if (manifest.order === 'scheduler' && new Set(Object.values(digests)).size !== recorded.length)
+  if (manifest.affinity && new Set(Object.values(digests)).size !== recorded.length)
     throw Error('Reused scheduler report');
   const results = compare((scene, arm, suffix = '') => {
     const file = scene + '-' + arm + suffix + '.json';
@@ -159,13 +160,19 @@ export function checkXer(...dirs) {
   return checkCompiler(dirs, 'region-xer', ['scheduler','diagnostic']);
 }
 
+export function checkReturnCampaigns(...dirs) {
+  if (dirs.length !== 2) throw Error('Expected return scheduler and diagnostic campaigns');
+  return checkCompiler(dirs, 'region-returns', ['scheduler','diagnostic']);
+}
+
 function checkCompiler(dirs, variant, orders) {
   const manifests = dirs.map(readManifest);
   const comparison = compilerComparison(variant);
   const seen = new Set();
   return manifests.flatMap((manifest, i) => {
     if (manifest.variant !== variant || manifest.order !== orders[i] ||
-        manifest.build !== manifests[0].build || manifest.inputs !== manifests[0].inputs)
+        manifest.build !== manifests[0].build || manifest.inputs !== manifests[0].inputs ||
+        (variant === 'region-returns' && JSON.stringify(manifest.affinity) !== JSON.stringify(manifests[0].affinity)))
       throw Error('Mismatched compiler campaigns');
     const rows = checkSuite(dirs[i], manifest, comparison);
     for (const digest of Object.values(manifest.digests)) {
@@ -180,6 +187,7 @@ function main([cmd, ...args]) {
   const [out, inputs, scenes] = args;
   if (cmd === 'check-msr') return checkMsr(...args);
   if (cmd === 'check-xer') return checkXer(...args);
+  if (cmd === 'check-returns') return checkReturnCampaigns(...args);
   if (cmd === 'check' && args.length === 1) return checkSuite(out);
   if (args.length === 2) {
     if (cmd === 'run') return launchSuite(out, inputs, 'region-fe');
@@ -191,12 +199,15 @@ function main([cmd, ...args]) {
     return launchSuite(out, inputs, 'region-msr', {order:'diagnostic', scenes});
   if (cmd === 'run-xer-diagnostic' && args.length === 3 && scenes === 'D')
     return launchSuite(out, inputs, 'region-xer', {order:'diagnostic', scenes});
+  if (['run-returns','run-returns-diagnostic'].includes(cmd) && args.length === 4)
+    return launchSuite(out, inputs, 'region-returns',
+      {order:cmd === 'run-returns' ? 'scheduler' : 'diagnostic', scenes:'ABCDE', affinity:args.slice(2)});
   if (['run-scheduler','run-xer'].includes(cmd) && args.length === 4)
     return launchSuite(out, inputs, cmd === 'run-xer' ? 'region-xer' : 'region-msr',
       {order:'scheduler', scenes:'ABCDE', affinity:args.slice(2)});
   throw Error('Use run|run-audio|run-msr|run-msr-reverse OUT INPUTS, run-msr-diagnostic OUT INPUTS D|ABCDE, ' +
-    'run-xer-diagnostic OUT INPUTS D, run-scheduler|run-xer OUT INPUTS TWO_CPUS FOUR_CPUS, ' +
-    'check OUT, check-msr FORWARD REVERSE [DIAGNOSTIC] or check-xer SCHEDULE DIAGNOSTIC');
+    'run-xer-diagnostic OUT INPUTS D, run-scheduler|run-xer|run-returns|run-returns-diagnostic OUT INPUTS TWO_CPUS FOUR_CPUS, ' +
+    'check OUT, check-msr FORWARD REVERSE [DIAGNOSTIC] or check-xer|check-returns SCHEDULE DIAGNOSTIC');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

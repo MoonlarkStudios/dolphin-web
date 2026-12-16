@@ -928,6 +928,71 @@ dirty source register, mixed guards, warm cross-module links and nested
 calls. The [five-scene comparison](test/desktop/README.md#compare-guarded-xer-writes)
 separates scheduler observations from compiler counters.
 
+## Phase 5J dispatch attribution
+
+The [diagnostic compiler](emulatorjs/patches/CachedInterpreter.cpp.patch)
+`region-returns` (27) uses the same eligibility rules as `region-xer` (26).
+It has its own version and layout hash. Only this build emits private
+return codes or exports the single-threaded test snapshot. The regular
+XER build supplies the timings in the [paired campaigns](test/desktop/README.md#trace-region-dispatch-returns).
+
+### One result per outer call
+
+A successful chain transfers control to another fragment within a call.
+Only the final return crosses the CPU dispatch boundary. Nested calls
+already propagate every status except a guest return to the expected
+continuation. This lets the [counters](test/guest-returns.h) observe the
+final reason once, then convert tags 5–8 to the original status zero.
+The [replay checker](test/guest-returns.mjs) reconciles the results
+against Dolphin's existing call, refusal, stop and chain totals.
+
+| Raw result | Meaning at the outer boundary |
+| --- | --- |
+| 0 | In chained gameplay modules, a missing, refused or out-of-time successor lookup |
+| 1 | The module did not accept the entry |
+| 2 | A helper stopped execution, for example by taking an interrupt |
+| 3 | A guest return propagated past all compiled callers |
+| 5 | The completed XER write left SO set, exceptions pending or both |
+| 6 | The machine-state guard stopped continuation |
+| 7 | A completed block exhausted its guest cycle budget |
+| 8 | A statically terminating block returned directly |
+
+A helper can stop execution before the block's normal tail. At the
+tail, the budget check precedes both dynamic guards. Guest cycle
+exhaustion is independent of host scheduling delays. An unchained
+single-step test module can return zero without calling the lookup
+helper. The exact chain reconciliation applies only to live playback.
+
+For XER exits the counters distinguish SO alone, pending flags alone
+and both together. Among pending cases the exact masks for the external
+interrupt, decrementer and both are disjoint. Mixed faults stay in
+the remaining bucket. The EE count overlaps these buckets. No flags
+are consumed or suppressed.
+
+### Observing return from interrupt
+
+The [miss observer](test/guest-region.h) checks for the canonical
+`rfi` instruction at a missing destination using a bounded MEM1 read.
+It projects the MSR change from SRR1, checks SRR0 against the live entry
+map without warming the lookup cache and compares the target with the
+previous observation. Only totals leave the CPU. Mapping alone cannot
+establish that dispatch would accept the restored mode.
+
+Independently, the cached interpreter samples MSR, SRR0 and SRR1 just
+before executing a canonical `rfi`. On return it checks the actual MSR
+and next PC against the expected restoration. User-mode traps are
+separate. One instruction can fail both comparisons. Pending flags here
+are sampled after execution. A miss need not execute immediately, and
+the interpreter can reach the same instruction from other paths.
+Neither observer pairs events or estimates the time saved by a future
+compiler change.
+
+The [differential cases](test/region-return-cases.mjs) exercise generated
+code, chained misses, priority, nested unwinds, snapshots and resets.
+The interpreter step used for comparison bypasses the cached callback.
+The [native fixture](test/guest-returns.cpp) tests its outcome accounting,
+and live replays exercise the callback itself.
+
 ## How to qualify a replacement
 
 1. **Establish the baselines.** Keep the [engine and frontend pins](emulatorjs/README.md#phase-3t-dependency-review)
