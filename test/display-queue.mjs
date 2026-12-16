@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Only applied to the instrumented replay in the local Playwright context.
+import {recoverSplit} from './display-split.mjs';
+
 export function queueMode(mode, display) {
   if (mode === undefined) return;
   if (!display || !['observe', 'bounded'].includes(mode))
@@ -14,8 +16,10 @@ export function preferOldest(decision, waiting, age, refresh) {
     refresh > 0 && age >= 0 && age <= Math.min(25, refresh * 1.5) ? 'due' : decision;
 }
 
-export function traceQueue(source, mode) {
+export function traceQueue(source, mode, split) {
   queueMode(mode, true);
+  if (split !== undefined && (mode !== 'bounded' || !['off', 'on'].includes(split)))
+    throw Error('Use BENCH_SPLIT=off|on with BENCH_QUEUE=bounded');
   function replace(needle, replacement) {
     if (source.split(needle).length !== 2) throw Error('Unexpected replay queue source');
     source = source.replace(needle, () => replacement);
@@ -30,7 +34,9 @@ export function traceQueue(source, mode) {
   replace('dropped:wgpuVsync.stats.dropped,', `dropped:wgpuVsync.stats.dropped,
     queue:{waitMs, kept, noEncoder, waiting:wgpuVsync.waiting, ...wgpuVsync.stats,
       produced:wgpuNewFrames.producedTotal, attempted:self._wgPresentCount,
-      rejected:self._wgPresentRejectedLogCount || 0},`);
+      rejected:self._wgPresentRejectedLogCount || 0${split ? `,
+      split:"${split}", eligible:split.eligible, recovered:split.recovered,
+      noProof:split.noProof, nonAdjacent:split.nonAdjacent` : ''}},`);
   source += '\nlet kept = 0, noEncoder = 0;\n';
   if (mode === 'bounded') source += preferOldest.toString() + `
 function boundedDecision(decision, frame, refresh) {
@@ -39,7 +45,17 @@ function boundedDecision(decision, frame, refresh) {
   if (next !== decision) ++kept;
   return next;
 }`;
-  return source;
+  return split ? recoverSplit(source, split === 'on') : source;
+}
+
+const reasons = ['eligible','recovered','noProof','nonAdjacent'];
+export function checkSplit(q, mode) {
+  if (mode === undefined && q.split === undefined && reasons.every(k => q[k] === undefined)) return;
+  if (!['off','on'].includes(mode) || q.split !== mode ||
+      reasons.some(k => !Number.isSafeInteger(q[k]) || q[k] < 0) ||
+      q.eligible + q.noProof + q.nonAdjacent !== q.noEncoder + q.recovered ||
+      q.recovered !== (mode === 'on' ? q.eligible : 0) || q.recovered > q.queued)
+    throw Error('Inconsistent split presentation evidence');
 }
 
 export function queueSummary(frames) {
@@ -47,15 +63,19 @@ export function queueSummary(frames) {
     'presentNoPass','produced','attempted','rejected','kept','noEncoder'];
   const waits = [];
   const base = frames[0].queue;
+  const split = base?.split;
+  if (split) keys.push(...reasons);
   let prior = base;
   for (const [i, {queue:q, dropped}] of frames.entries()) {
     if (!q || !Number.isFinite(q.waitMs) || q.waitMs < 0 || q.dropped !== dropped ||
         !Number.isSafeInteger(q.waiting) || q.waiting < 0 || q.waiting > 2 ||
         keys.some(k => !Number.isSafeInteger(q[k]) || q[k] < 0 || q[k] < prior[k]))
       throw Error('Invalid display queue samples');
+    checkSplit(q, split);
     if (i) {
       if (q.shown !== prior.shown + 1 || q.produced - prior.produced > q.queued - prior.queued ||
-          q.noEncoder - prior.noEncoder > q.rejected - prior.rejected || q.kept - prior.kept > 1)
+          q.noEncoder - prior.noEncoder > q.rejected - prior.rejected || q.kept - prior.kept > 1 ||
+          (split && q.recovered - prior.recovered > q.queued - prior.queued))
         throw Error('Inconsistent display queue progression');
       waits.push(q.waitMs);
     }
@@ -68,5 +88,5 @@ export function queueSummary(frames) {
       totals.attempted !== totals.queued + totals.presentNoPass + totals.rejected)
     throw Error('Unaccounted display queue work');
   waits.sort((a,b) => a-b);
-  return {...totals, waitingChange, waitP99Ms:waits[Math.ceil(waits.length * 0.99) - 1]};
+  return {...totals, ...(split && {split}), waitingChange, waitP99Ms:waits[Math.ceil(waits.length * 0.99) - 1]};
 }

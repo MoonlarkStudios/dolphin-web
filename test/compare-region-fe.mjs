@@ -2,14 +2,15 @@
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {checkRegionReplay, comparePlans, regionDelta, regionShare} from './compare-regions.mjs';
+import {checkSplit} from './display-queue.mjs';
 
-function cadenceFields(cadence) {
+export function cadenceFields(cadence) {
   if (cadence === 'full') return 1440;
   if (cadence === 'half') return 720;
   throw Error('Select full or half picture cadence before the replay');
 }
 
-function checkDisplay({profile}, policy, requireReasons = false) {
+export function checkDisplay({profile}, policy, requireReasons = false, split) {
   const d = profile?.display, q = d?.queue;
   if (!q || q.mode !== policy || !Number.isFinite(d.driftMs) || d.driftMs < 0 || d.driftMs > 1 ||
       !Number.isFinite(d.newHz) || d.newHz <= 0 || !Number.isSafeInteger(d.over50Ms) || d.over50Ms < 0 ||
@@ -22,6 +23,9 @@ function checkDisplay({profile}, policy, requireReasons = false) {
       q.attempted !== q.queued + q.presentNoPass + q.rejected ||
       q.queued !== q.shown + q.dropped + q.droppedNoBeginFrame + q.waitingChange)
     throw Error('Unexpected or incomplete display queue evidence');
+  checkSplit(q, split);
+  if (split === undefined && profile.startup !== undefined)
+    throw Error('Unexpected audio startup experiment');
   if (requireReasons || q.noEncoder !== undefined || q.kept !== undefined) {
     if (!Number.isSafeInteger(q.noEncoder) || q.noEncoder < 0 || q.noEncoder > q.rejected ||
         !Number.isSafeInteger(q.kept) || q.kept < 0 || q.kept > q.shown ||

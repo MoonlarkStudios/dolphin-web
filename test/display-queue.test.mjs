@@ -55,3 +55,22 @@ test('invalid intermediate samples cannot cancel before the final report', () =>
     assert.throws(() => queueSummary(frames), /progression/);
   }
 });
+
+test('split counters partition every missing encoder and only credit queued pictures', () => {
+  const common = {split:'on', eligible:0, recovered:0, noProof:1, nonAdjacent:0};
+  const frames = [sample(common), sample({...common, queued:11, shown:9, attempted:14,
+    produced:8, eligible:1, recovered:1})];
+  assert.equal(queueSummary(frames).recovered, 1);
+  for (const change of [{split:'off'}, {split:undefined}, {eligible:0}, {recovered:0},
+    {noProof:0}, {nonAdjacent:1}, {eligible:2, recovered:2}]) {
+    const copy = structuredClone(frames);
+    Object.assign(copy[1].queue, change);
+    assert.throws(() => queueSummary(copy));
+  }
+  for (const frame of frames) frame.queue.split = 'off';
+  assert.throws(() => queueSummary(frames));
+  Object.assign(frames[1].queue, {recovered:0, noEncoder:2, rejected:3, attempted:15});
+  assert.equal(queueSummary(frames).eligible, 1);
+  assert.throws(() => traceQueue('', 'bounded', 'yes'), /BENCH_SPLIT/);
+  assert.throws(() => traceQueue('', 'observe', 'on'), /BENCH_SPLIT/);
+});

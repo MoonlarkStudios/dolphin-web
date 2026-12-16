@@ -65,6 +65,9 @@ const regions = regionMode(process.env.BENCH_REGIONS, {variant, control, traceGu
 const directRegions = variant?.build === 'direct-regions';
 const display = process.env.BENCH_DISPLAY === '1';
 const queue = queueMode(process.env.BENCH_QUEUE, display);
+const split = process.env.BENCH_SPLIT;
+if (split !== undefined && (queue !== 'bounded' || variantName !== 'region-fe' || regions !== 'on'))
+  throw Error('Use BENCH_SPLIT only with bounded direct region-fe timing replays');
 if (process.env.BENCH_DISPLAY !== undefined && (!display || !directRegions || regions === 'diagnostic'))
   throw Error('Use BENCH_DISPLAY=1 only with direct region timing replays');
 const joinPolicy = process.env.BENCH_JOIN_POLICY;
@@ -195,7 +198,7 @@ function directAssets() {
   if (queue) {
     const path = '/player/devices/replay.js';
     const replay = readFileSync('libretro-build/host-regions/devices/replay.js', 'utf8');
-    assets.set(path, {headers, contentType:'text/javascript', body:traceQueue(replay, queue)});
+    assets.set(path, {headers, contentType:'text/javascript', body:traceQueue(replay, queue, split)});
   }
   if (directRegions && regions === 'off')
     assets.set('/player/region-build.js', {headers, contentType:'text/javascript',
