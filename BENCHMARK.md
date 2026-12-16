@@ -2,6 +2,205 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4N four-block dispatch costs
+
+**Keep ordinary dispatch as the default.** Path lookup and joined
+execution each increased emulation-thread CPU time in both scenes and
+both orders. The complete experiment used 4.30% more CPU time in A
+and 7.75% more in B than the control. Average speed fell from 80.53%
+to 77.79% of real time in A and from 95.21% to 91.86% in B.
+
+### Separating the work
+
+The [four policies](ARCHITECTURE.md#phase-4n-measuring-dispatch-costs)
+use the same experimental engine. Each trained until field 240, installed
+128 four-block paths and ran with joining enabled through field 300.
+The CPU then reset its counters and applied the selected policy for
+1,440 fields (24.024 guest seconds). The fifth setting is the existing
+`both` control. Its binary matched the [Phase 4M control](#phase-4m-four-block-gameplay)
+byte for byte. The new experimental binary adds policy branches, so
+compare settings within this phase.
+
+* **Control** uses direct block dispatch and optimized exits.
+* **Idle** keeps the experimental scanner and policy checks, with
+  helper marking and lookup disabled during measurement.
+* **Track** increments the stateful helper counter.
+* **Lookup** adds plan lookup and eligibility checks. It counts hits
+  and runs every block through the ordinary scanner.
+* **Execute** enters those paths. Every internal transition rechecks
+  the live link and the CPU state.
+
+These are means of two orders on one machine. Speed is percent of real
+time. CPU is time on the emulation thread. Each step compares mean CPU
+time with the previous setting in the same scene, using unrounded data.
+
+| Scene | Setting | Speed % | CPU ms | Step ms | Step % | vs control % |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| A | Control | 80.53 | 26021 | — | — | 0.00 |
+| A | Idle | 81.06 | 25687 | -335 | -1.29 | -1.29 |
+| A | Track | 81.18 | 25850 | 163 | 0.64 | -0.66 |
+| A | Lookup | 79.47 | 26365 | 515 | 1.99 | 1.32 |
+| A | Execute | 77.79 | 27139 | 775 | 2.94 | 4.30 |
+| B | Control | 95.21 | 21765 | — | — | 0.00 |
+| B | Idle | 92.91 | 22787 | 1022 | 4.69 | 4.69 |
+| B | Track | 93.62 | 22659 | -127 | -0.56 | 4.11 |
+| B | Lookup | 92.17 | 22930 | 270 | 1.19 | 5.35 |
+| B | Execute | 91.86 | 23451 | 522 | 2.27 | 7.75 |
+
+### Did the differences repeat?
+
+Each difference below subtracts the first setting from the second.
+Positive numbers mean more CPU time. The last column counts how many of
+the twelve corresponding 240-field periods had a positive difference.
+The six periods in a run share one process and do not provide six
+independent repetitions.
+
+| Scene | Change | Forward ms | Reverse ms | Mean ms | Mean % | Higher CPU periods / 12 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| A | Control → Idle | -806 | 136 | -335 | -1.29 | 5 |
+| A | Idle → Track | 532 | -206 | 163 | 0.64 | 6 |
+| A | Track → Lookup | 547 | 482 | 515 | 1.99 | 12 |
+| A | Lookup → Execute | 937 | 612 | 775 | 2.94 | 12 |
+| A | Control → Execute | 1211 | 1025 | 1118 | 4.30 | 12 |
+| B | Control → Idle | 985 | 1058 | 1022 | 4.69 | 12 |
+| B | Idle → Track | -121 | -134 | -127 | -0.56 | 3 |
+| B | Track → Lookup | 336 | 204 | 270 | 1.19 | 11 |
+| B | Lookup → Execute | 114 | 929 | 522 | 2.27 | 11 |
+| B | Control → Execute | 1315 | 2057 | 1686 | 7.75 | 12 |
+
+Lookup cost 515 ms in A and 270 ms in B on average. Running the
+joined paths added a further 775 ms and 522 ms respectively. In B the
+latter difference ranged from 114 ms to 929 ms and the speed change
+reversed direction. The CPU differences were more consistent in sign
+than the changes in speed.
+
+Helper marking showed no consistent penalty across scenes. A changed
+sign between orders. In B, Track took slightly less CPU time than Idle
+even though it marked about 271 million calls. The unmodified control
+in B was already faster than Idle in every period. That comparison
+includes the layout of the compiled code, the remaining scanner and
+helper branches and the effect of running joined code during warmup.
+It cannot identify a single cause.
+
+### What would faster boundary checks need to save?
+
+These figures divide differences in mean CPU time by the mean number of
+interior checks in Execute, including rejected checks. They show the
+savings required **if only the boundary changed** and all call counts
+stayed fixed. The last column uses the earlier 5% CPU improvement target.
+None of the columns measures the cost of an individual instruction.
+
+| Scene | Checks M | Match Lookup ns / check | Match Control ns / check | Beat Control by 5% ns / check |
+| --- | ---: | ---: | ---: | ---: |
+| A | 66.62 | 11.63 | 16.78 | 36.31 |
+| B | 32.05 | 16.27 | 52.61 | 86.56 |
+
+The [earlier samples](#cost-of-checking-each-boundary) put about 11–12 ns
+per check in the two boundary functions. Those estimates came from a
+different build. Even eliminating that amount of work would fall short
+of matching the control in both scenes at the observed coverage.
+
+The first change worth testing is to move plan lookup into the scanner's
+existing compiled-block branch. Reuse the decoded operands and require
+the first callback of a complete block. This avoids probing interpreted
+entries and decoding callbacks twice. Keep the CPU's live resolver.
+Moving prediction checks into generated WebAssembly alone would still
+require checking the current target and accounting for helper exits.
+
+### Workload and verification
+
+The [runner](test/desktop/README.md#isolate-four-block-dispatch-costs)
+used the same saves and controller sequence, Chromium 145, two physical
+cores, direct WebGPU, audio, full idle synchronization and regular timer.
+Every trial used a fresh browser with thread tracing and no CPU sampling.
+Groups ran A forward, B reverse, B forward and A reverse. A used the
+table order. B started with Track, Lookup, Execute, Control and Idle.
+The reverse orders inverted those lists. Track always occupied the middle
+position in A and Execute in B. These short runs cannot separate all
+order effects or browser compilation variability.
+
+Across twenty runs, all 120 periods delivered exactly 240 fresh pictures.
+Controller input, arithmetic mode and guest clock checks passed. No
+missing, pending or duplicate pictures, GPU readbacks, skipped draws,
+missing pipelines or missing bind groups were recorded. Audio underruns
+occurred during the first five seconds only. All sixteen experimental
+runs reported zero dropped captures, missing observations, untracked
+targets and rejected installations.
+
+The [staged scanner](test/dispatch/scan.cpp) matched 239 cases per
+configuration across eight variants. At each interior edge the tests
+remove a link, replace the target or keep the same code handle with a
+different timing charge, all without changing the cache epoch. A leading
+interpreted callback excludes a later compiled body from starting a
+joined path. Differential checks passed 176 C++ emitter cases, 164
+earlier synthetic paths and 644 ordinary programs per engine.
+
+<details>
+<summary>All twenty timing and playback measurements</summary>
+
+Step is CPU change from the preceding setting in table order for that
+scene and run. Slow counts fields longer than twice the nominal interval.
+P99 is field duration. Flush sums GPU waits. Gaps count canvas submission
+intervals over 50 ms including capture edges. Audio counts underruns
+over the capture and after the first five seconds.
+
+| Scene | Order | Setting | Speed % | CPU ms | Step % | Entries M | Slow | P99 ms | Flush ms | Gaps | Audio | After 5 s |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | Control | 79.68 | 26148 | — | 362.95 | 2 | 29.50 | 1076 | 41 | 109 | 0 |
+| A | F | Idle | 82.15 | 25343 | -3.08 | 362.95 | 3 | 29.32 | 1109 | 39 | 93 | 0 |
+| A | F | Track | 80.89 | 25875 | 2.10 | 362.95 | 3 | 29.34 | 1071 | 43 | 97 | 0 |
+| A | F | Lookup | 79.55 | 26422 | 2.11 | 362.95 | 1 | 28.75 | 1034 | 53 | 85 | 0 |
+| A | F | Execute | 77.29 | 27359 | 3.55 | 362.95 | 1 | 29.80 | 1114 | 44 | 98 | 0 |
+| A | R | Control | 81.37 | 25894 | — | 362.95 | 1 | 28.16 | 1140 | 37 | 90 | 0 |
+| A | R | Idle | 79.97 | 26030 | 0.53 | 362.95 | 3 | 29.43 | 1092 | 36 | 90 | 0 |
+| A | R | Track | 81.46 | 25825 | -0.79 | 362.95 | 0 | 28.82 | 1095 | 46 | 94 | 0 |
+| A | R | Lookup | 79.38 | 26307 | 1.87 | 362.95 | 2 | 29.32 | 1113 | 43 | 78 | 0 |
+| A | R | Execute | 78.28 | 26919 | 2.33 | 362.95 | 4 | 30.28 | 1039 | 53 | 86 | 0 |
+| B | F | Control | 94.94 | 21741 | — | 321.83 | 9 | 30.29 | 674 | 18 | 23 | 0 |
+| B | F | Idle | 92.06 | 22726 | 4.53 | 321.83 | 12 | 32.97 | 675 | 17 | 27 | 0 |
+| B | F | Track | 93.81 | 22605 | -0.53 | 321.83 | 9 | 30.80 | 594 | 18 | 35 | 0 |
+| B | F | Lookup | 91.52 | 22941 | 1.49 | 321.84 | 8 | 30.59 | 622 | 23 | 0 | 0 |
+| B | F | Execute | 93.41 | 23056 | 0.50 | 321.83 | 8 | 30.04 | 588 | 19 | 27 | 0 |
+| B | R | Control | 95.48 | 21790 | — | 321.83 | 6 | 29.57 | 663 | 15 | 27 | 0 |
+| B | R | Idle | 93.77 | 22848 | 4.86 | 321.83 | 10 | 31.32 | 582 | 28 | 15 | 0 |
+| B | R | Track | 93.44 | 22714 | -0.59 | 321.83 | 8 | 31.11 | 619 | 23 | 35 | 0 |
+| B | R | Lookup | 92.82 | 22918 | 0.90 | 321.83 | 9 | 30.52 | 622 | 17 | 0 | 0 |
+| B | R | Execute | 90.30 | 23847 | 4.05 | 321.83 | 9 | 30.88 | 574 | 23 | 39 | 0 |
+
+</details>
+
+<details>
+<summary>Preparation and activity for the shared experimental binary</summary>
+
+Bytes and omitted register loads describe the installed modules. Warm
+counts joined attempts in the final 60 warmup fields. Helpers counts
+marks during measurement. Bypassed counts eligible starts that continued
+through ordinary dispatch. Inside counts successful internal transfers.
+Lookup sees overlapping starts that Execute can skip by remaining inside
+a joined module. Equal preparation totals do not establish bytewise
+identity of the generated paths.
+
+| Scene | Order | Setting | Installed | Bytes | Omitted | Warm | Helpers | Bypassed | Attempts | Inside | Full | Halts |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | Idle | 128 | 719090 | 1034 | 1073117 | 0 | 0 | 0 | 0 | 0 | 0 |
+| A | F | Track | 128 | 719090 | 1034 | 1073117 | 57106644 | 0 | 0 | 0 | 0 | 0 |
+| A | F | Lookup | 128 | 719090 | 1034 | 1073117 | 57106644 | 65674933 | 0 | 0 | 0 | 0 |
+| A | F | Execute | 128 | 719090 | 1034 | 1073117 | 57106645 | 0 | 24998409 | 60337994 | 18711566 | 102 |
+| A | R | Idle | 128 | 719090 | 1034 | 1073117 | 0 | 0 | 0 | 0 | 0 | 0 |
+| A | R | Track | 128 | 719090 | 1034 | 1073117 | 57106644 | 0 | 0 | 0 | 0 | 0 |
+| A | R | Lookup | 128 | 719090 | 1034 | 1073117 | 57106646 | 65674933 | 0 | 0 | 0 | 0 |
+| A | R | Execute | 128 | 719090 | 1034 | 1073117 | 57106645 | 0 | 24998409 | 60337994 | 18711566 | 102 |
+| B | F | Idle | 128 | 327126 | 1318 | 498963 | 0 | 0 | 0 | 0 | 0 | 0 |
+| B | F | Track | 128 | 327126 | 1318 | 499050 | 271219431 | 0 | 0 | 0 | 0 | 0 |
+| B | F | Lookup | 128 | 327126 | 1318 | 499052 | 271219772 | 21481949 | 0 | 0 | 0 | 0 |
+| B | F | Execute | 128 | 327126 | 1318 | 499033 | 271219781 | 0 | 12659172 | 28012431 | 8617170 | 0 |
+| B | R | Idle | 128 | 327126 | 1318 | 499056 | 0 | 0 | 0 | 0 | 0 | 0 |
+| B | R | Track | 128 | 327126 | 1318 | 498930 | 271219752 | 0 | 0 | 0 | 0 | 0 |
+| B | R | Lookup | 128 | 327126 | 1318 | 499061 | 271219727 | 21482562 | 0 | 0 | 0 | 0 |
+| B | R | Execute | 128 | 327126 | 1318 | 499059 | 271219733 | 0 | 12658899 | 28011321 | 8616800 | 0 |
+
+</details>
+
 ## Phase 4M four-block gameplay
 
 **Keep the four-block compiler experimental.** The [live probe](ARCHITECTURE.md#phase-4m-four-block-gameplay)

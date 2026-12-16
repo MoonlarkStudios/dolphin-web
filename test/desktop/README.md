@@ -285,6 +285,49 @@ stops, so its invocation count is `inside + stops`. Code inlined into
 the outer scanner remains in `dispatch`. Samples in generated functions
 remain in `generated`, including any work inlined into them.
 
+### Isolate four-block dispatch costs
+
+Build `both` and `join` together as described above. The three additional
+names below are matched replay settings for the same `join` binary. Use
+the names only with `matched`. The build and oracle commands still take
+physical engine names.
+
+| Trial | Measured work after warmup | `guest.join.policy` |
+| --- | --- | ---: |
+| `both` | Direct block dispatch and optimized exits | — |
+| `join-idle` | Keep the scanner and helper branches, skip marking and lookup | 3 |
+| `join-track` | Also record stateful helper calls | 2 |
+| `join-lookup` | Also look up and count eligible paths, continue through ordinary dispatch | 1 |
+| `join` | Execute eligible paths with all boundary guards | 0 |
+
+Use fresh processes and the same local disc and state for both orders.
+For the [Phase 4N comparison](../../BENCHMARK.md#phase-4n-four-block-dispatch-costs)
+we ran A forward, B reverse, B forward and A reverse. The two lists
+put different settings in the middle position.
+
+```sh
+# Scene A
+for order in forward reverse; do
+  taskset -c 2,3 node test/desktop/run.mjs matched "$order" both join-idle join-track join-lookup join
+done
+# Scene B, after switching both input variables
+for order in reverse forward; do
+  taskset -c 2,3 node test/desktop/run.mjs matched "$order" join-track join-lookup join both join-idle
+done
+```
+
+Group by `row.target`. All four experimental settings have
+`row.variant === 'join'` and `guest.dispatch === 18`. The runner checks
+the policy reported by the CPU, real warmup attempts and measured
+activity. It also compares installation counts, rejected paths, module
+bytes and omitted initializers. These totals cannot establish identical
+machine code. Keep the same build and host scripts across orders.
+
+Use `guest.thread.all.cpuMs` for the emulation thread. For each scene
+average both orders per setting before computing differences. Check
+the sign of each difference in each order too. The [design notes](../../ARCHITECTURE.md#phase-4n-measuring-dispatch-costs)
+explain what each comparison can establish.
+
 ### Compare timer policies
 
 Use the local disc, raw state and hardware setup above. Build the direct

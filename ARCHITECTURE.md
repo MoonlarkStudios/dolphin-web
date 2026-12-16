@@ -433,6 +433,33 @@ The [scanner tests](test/dispatch/scan.cpp) compare the same loop with
 and without joining, including exits at each interior edge and faults
 at all four positions.
 
+## Phase 4N measuring dispatch costs
+
+The [matched runner](test/desktop/README.md#isolate-four-block-dispatch-costs)
+uses one `join` engine for four settings. The host reads the requested
+policy at boot. The guest CPU keeps executing joined paths until field
+300, including 60 fields after installation. At that boundary it records
+the warmup attempts, snapshots its helper counter, clears the execution
+counts and switches policy. This happens between calls to the scanner.
+Restoring a new scene starts again with joined execution enabled.
+
+The [session](test/join/session.h) suppresses helper marking only in
+`Idle`. Both `Idle` and `Track` return before plan lookup. In `Lookup`,
+the [scanner](test/join/dispatch.inc) checks the real plan, eligibility
+and function handle. A successful check increments `bypassed` and sends
+the block through ordinary dispatch. The count makes this work observable.
+The [validator](test/join/check.mjs) rejects any joined entries in those
+three settings and any bypass in `Execute`. Overlapping paths can produce
+more eligible starts in `Lookup` than attempts in `Execute`.
+
+Comparing `Idle` with `both` includes code layout, warmup and the
+remaining branches. `Track` adds the helper counter update. `Lookup`
+adds callback inspection, plan lookup, eligibility checks and hit
+counting. `Execute` replaces the bypass with the complete guarded
+path and can change how many later lookups occur. The final difference
+is the net cost of that change. It cannot price a single guard in
+isolation.
+
 ### Compiler and execution research
 
 Keep compiler policy fixed while comparing hosts. Separate changes to
@@ -448,12 +475,13 @@ the engine revision from changes to scheduling or generated code.
    target instructions. This mode prevents entry into the pinned region path.
    Measure covered guest cycles and entry refusals separately from installed
    region counts. Preserve the exception checks and cache identity.
-3. **Separate lookup cost from execution.** The [live probe](#phase-4m-four-block-gameplay)
-   checks every callback for a path and tracks ordinary helper calls.
-   A control with the same instrumentation and execution disabled after
-   lookup would separate that work from the cost of crossing an internal
-   boundary. Preserve each revalidation and fault charge when testing
-   cheaper ways to continue.
+3. **Preserve link validation.** A generated continuation still needs
+   the current link. The pinned block cache can rewrite a cell's entry
+   through `WriteLinkBlock` without advancing the invalidation epoch.
+   Comparing only an epoch and a predicted PC could enter the wrong
+   callback. Keep `Scope::Resolve` and the complete handle check until
+   a replacement covers same-epoch rewrites, helper invalidation,
+   signed cycle limits and partial faults.
 
 ## How to qualify a replacement
 
