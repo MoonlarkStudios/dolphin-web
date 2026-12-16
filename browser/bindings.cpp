@@ -2,6 +2,9 @@
 // One worker owns one module for its entire lifetime. JS only sees scalar
 // arguments and byte buffers, never pointers into a C struct or a guest.
 #include "../engine/engine.h"
+#ifdef DOLPHIN_GUEST_MIXER
+#include "mixer-provenance.h"
+#endif
 #include "../platform/field-clock.h"
 #include <emscripten/emscripten.h>
 #ifdef DOLPHIN_GUEST_PROFILE
@@ -66,5 +69,14 @@ ENTRY int browser_save(uint8_t* bytes, uint32_t capacity) {
   return dolphin_engine_save(bytes, capacity, &count);
 }
 ENTRY int browser_load(const uint8_t* bytes, uint32_t length) {
-  return dolphin_engine_load(bytes, length);
+  const auto status = dolphin_engine_load(bytes, length);
+#ifdef DOLPHIN_GUEST_MIXER
+  if (status == DOLPHIN_OK) mixer_provenance::begin_epoch();
+#endif
+  return status;
 }
+#ifdef DOLPHIN_GUEST_MIXER
+ENTRY uint32_t browser_audio_counter(unsigned fifo, unsigned metric) {
+  return mixer_provenance::counter(fifo, metric);
+}
+#endif

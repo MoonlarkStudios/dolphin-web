@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "mixer-provenance.h"
+#include <cassert>
+#include <thread>
+
+namespace mp = mixer_provenance;
+
+static void expect(unsigned fifo, uint32_t fresh, uint32_t replayed, uint32_t stale,
+                   uint32_t skipped, uint32_t published, uint32_t dropped) {
+  const uint32_t counts[] = {fresh, replayed, stale, skipped, published, dropped};
+  for (unsigned i = 0; i < mp::metric_count; ++i) assert(mp::counter(fifo, i) == counts[i]);
+}
+
+static void epochs() {
+  auto* dma = mp::channel(true, false);
+  auto* stream = mp::channel(false, true);
+  assert(dma && stream && dma != stream && !mp::channel(false, false));
+  assert(mp::counter(2, 0) == UINT32_MAX && mp::counter(0, 6) == UINT32_MAX);
+  mp::begin_epoch();
+  for (unsigned i = 0; i < 3; ++i) stream->publish(i);
+  stream->consume(2);
+  expect(1, 1, 0, 0, 0, 3, 0);
+  expect(0, 0, 0, 0, 0, 0, 0);
+
+  mp::begin_epoch();
+  stream->consume(2); // still seeded in the actual mixer before restore
+  stream->consume(99); // never seeded
+  stream->silence(); // mixer zero replacement
+  expect(1, 0, 0, 3, 0, 0, 0);
+  for (unsigned i = 0; i < 4; ++i) dma->publish(i);
+  dma->drop(); // no tag assigned on queue overflow
+  dma->consume(0);
+  dma->consume(1);
+  dma->consume(2);
+  dma->consume(3); // fill changes the NEXT tail, this copy is still fresh
+  expect(0, 2, 0, 2, 0, 4, 1);
+  dma->consume(2);
+  dma->consume(3);
+  dma->consume(1); // stale inputs remain stale even when reread
+  expect(0, 2, 2, 3, 0, 4, 1);
+}
+
+static void jumps() {
+  auto* dma = mp::channel(true, false);
+  mp::begin_epoch();
+  for (unsigned i = 0; i < 10; ++i) dma->publish(i);
+  dma->consume(4); // skipped two valid windows; five are still queued
+  expect(0, 1, 0, 0, 2, 10, 0);
+  dma->consume(3); // recover a previously skipped window
+  dma->consume(3);
+  dma->consume(4);
+  dma->consume(7);
+  expect(0, 3, 2, 0, 3, 10, 0);
+  mp::begin_epoch();
+  expect(0, 0, 0, 0, 0, 0, 0);
+}
+
+static void wrap() {
+  auto* stream = mp::channel(false, true);
+  mp::begin_epoch();
+  std::atomic<unsigned> head{0}, tail{0};
+  constexpr unsigned count = 32 * mp::slots;
+  std::thread producer([&] {
+    for (unsigned i = 0; i < count; ++i) {
+      while (i - tail.load(std::memory_order_acquire) >= mp::slots - 1) std::this_thread::yield();
+      stream->publish(i % mp::slots);
+      head.store(i + 1, std::memory_order_release);
+    }
+  });
+  for (unsigned i = 0; i < count; ++i) {
+    while (i == head.load(std::memory_order_acquire)) std::this_thread::yield();
+    stream->consume(i % mp::slots);
+    stream->consume(i % mp::slots);
+    tail.store(i + 1, std::memory_order_release);
+  }
+  producer.join();
+  expect(1, count - 2, count - 2, 4, 0, count, 0);
+  expect(0, 0, 0, 0, 0, 0, 0);
+}
+
+int main() {
+  epochs();
+  jumps();
+  wrap();
+}

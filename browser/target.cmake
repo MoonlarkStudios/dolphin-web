@@ -35,6 +35,12 @@ add_dispatch_probe(region-modes DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=
   DOLPHIN_GUEST_REGION_MODES=1)
 add_dispatch_probe(region-fe DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=1
   DOLPHIN_GUEST_REGION_FE=1)
+add_dispatch_probe(region-audio DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=1
+  DOLPHIN_GUEST_REGION_FE=1 DOLPHIN_GUEST_MIXER=1)
+# Only the provenance probe substitutes the instrumented mixer for the archive member.
+set(mixer_probe "${guest}/Mixer.cpp")
+set_source_files_properties("${mixer_probe}" PROPERTIES GENERATED TRUE)
+target_sources(dolphin_browser_region-audio PRIVATE "${mixer_probe}")
 # Change one thing at a time against the combined dispatch and exit control.
 add_dispatch_probe(masked DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_FP_GUARD)
 add_dispatch_probe(lookup DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_FAST_LOOKUP=1)

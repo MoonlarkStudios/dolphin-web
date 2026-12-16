@@ -26,6 +26,8 @@ test('C frontend drives real engine commands against a fake guest', async t => {
 });
 
 test('adapter handles late control and both GameCube gates', t => runFixture(t, 'adapter'));
+test('mixer distinguishes fresh input, rewinds and stale slots across restores',
+  t => runFixture(t, 'mixer-provenance', ['-pthread']));
 test('field control drains both slots and fences guest stops before resuming',
   t => runFixture(t, 'field-control', ['-pthread']));
 test('JIT emission counts stay on the guest thread and retain large totals',
