@@ -32,6 +32,8 @@ jobs:
           rustup target add wasm32-unknown-unknown
           cargo build --locked --offline --release --target wasm32-unknown-unknown --example workspace_probe
           node tests/wasm.mjs
+          cargo build --locked --offline --release --target wasm32-unknown-unknown -p region-policy
+          node tests/region-policy.mjs
       - name: Compare native and freestanding WASM pacing
         env:
           PACING_WASM_CLANG: /usr/lib/llvm-18/bin/clang

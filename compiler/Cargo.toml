@@ -5,6 +5,9 @@ edition = "2024"
 license = "GPL-2.0-or-later"
 publish = false
 
+[workspace]
+members = ["region-policy"]
+
 [[example]]
 name = "workspace_probe"
 crate-type = ["cdylib"]

@@ -4,6 +4,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod regions;
+
 /// A single job borrows the worker's storage until its output is consumed.
 /// Transport buffers and installed code require separate host limits.
 ///
