@@ -15,34 +15,50 @@ export function preferOldest(decision, waiting, age, refresh) {
 }
 
 export function traceQueue(source, mode) {
+  queueMode(mode, true);
   function replace(needle, replacement) {
     if (source.split(needle).length !== 2) throw Error('Unexpected replay queue source');
     source = source.replace(needle, () => replacement);
   }
   const call = 'wgpuGamePacer.due(frame, t, refreshMs)';
   if (mode === 'bounded')
-    replace(call, 'preferOldest(' + call + ', wgpuVsync.waiting, performance.now() - frame.at, refreshMs)');
+    replace(call, 'boundedDecision(' + call + ', frame, refreshMs)');
+  replace('self._wgPresentRejectedLogCount =',
+    'if (rejectionReason === "no-command-encoder") ++noEncoder;\n            self._wgPresentRejectedLogCount =');
   replace('reportPresentation(kind);', 'reportPresentation(kind, performance.now() - f.at);');
   replace('function reportPresentation(kind) {', 'function reportPresentation(kind, waitMs) {');
   replace('dropped:wgpuVsync.stats.dropped,', `dropped:wgpuVsync.stats.dropped,
-    queue:{waitMs, waiting:wgpuVsync.waiting, ...wgpuVsync.stats,
+    queue:{waitMs, kept, noEncoder, waiting:wgpuVsync.waiting, ...wgpuVsync.stats,
       produced:wgpuNewFrames.producedTotal, attempted:self._wgPresentCount,
       rejected:self._wgPresentRejectedLogCount || 0},`);
-  return mode === 'bounded' ? source + '\n' + preferOldest.toString() : source;
+  source += '\nlet kept = 0, noEncoder = 0;\n';
+  if (mode === 'bounded') source += preferOldest.toString() + `
+function boundedDecision(decision, frame, refresh) {
+  if (frame.tick >= wgpuVsyncTick - 1) return decision;
+  const next = preferOldest(decision, wgpuVsync.waiting, performance.now() - frame.at, refresh);
+  if (next !== decision) ++kept;
+  return next;
+}`;
+  return source;
 }
 
 export function queueSummary(frames) {
   const keys = ['queued','shown','caughtUp','dropped','droppedNoBeginFrame',
-    'presentNoPass','produced','attempted','rejected'];
+    'presentNoPass','produced','attempted','rejected','kept','noEncoder'];
   const waits = [];
   const base = frames[0].queue;
   let prior = base;
-  for (const {queue:q, dropped} of frames) {
+  for (const [i, {queue:q, dropped}] of frames.entries()) {
     if (!q || !Number.isFinite(q.waitMs) || q.waitMs < 0 || q.dropped !== dropped ||
         !Number.isSafeInteger(q.waiting) || q.waiting < 0 || q.waiting > 2 ||
         keys.some(k => !Number.isSafeInteger(q[k]) || q[k] < 0 || q[k] < prior[k]))
       throw Error('Invalid display queue samples');
-    if (q !== base) waits.push(q.waitMs);
+    if (i) {
+      if (q.shown !== prior.shown + 1 || q.produced - prior.produced > q.queued - prior.queued ||
+          q.noEncoder - prior.noEncoder > q.rejected - prior.rejected || q.kept - prior.kept > 1)
+        throw Error('Inconsistent display queue progression');
+      waits.push(q.waitMs);
+    }
     prior = q;
   }
   const totals = Object.fromEntries(keys.map(k => [k, prior[k] - base[k]]));

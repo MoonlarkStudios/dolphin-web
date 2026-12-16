@@ -194,9 +194,9 @@ function guardedTrials(half = false) {
       const {fresh, duplicate} = row.guest.thread.pictures;
       fresh.fields = duplicate.fields = 720;
     }
-    if (i < 4) row.profile = {display:{new:700, repeat:0, unknown:0, older:0, driftMs:0,
+    if (i < 4) row.profile = {display:{new:700, newHz:29.14, over50Ms:2, repeat:0, unknown:0, older:0, driftMs:0,
       dropped:10, queue:{mode:'observe', queued:710, shown:700, dropped:10, caughtUp:8,
-        attempted:716, produced:710, rejected:6, droppedNoBeginFrame:0, presentNoPass:0,
+        attempted:716, produced:710, rejected:6, kept:0, noEncoder:6, droppedNoBeginFrame:0, presentNoPass:0,
         waitingChange:0, waitP99Ms:18}}};
     return row;
   });
@@ -210,6 +210,8 @@ test('guarded region trials pin each plan and require the selected picture caden
     for (const change of [
       r => r[1].guest.dispatch--, r => r[1].guest.thread.pictures.duplicate.fields++,
       r => r[2].profile.display.queue.mode = 'bounded', r => r[3].profile.display.queue.rejected++,
+      r => { delete r[2].profile.display.queue.kept; delete r[2].profile.display.queue.noEncoder; },
+      r => r[2].profile.display.newHz = NaN,
       r => r[4].speedPercent = 100, r => r[5].preparation.prepared.bytes++,
       r => r[5].guest.hash++, r => r[1].guest.periods[1].newPresents--,
       r => r[2].guest.thread.pictures.noOutput.fields++, r => r.reverse()
@@ -227,6 +229,11 @@ test('presentation comparisons hold the compiler, plan and replay fixed', () => 
   assert.equal(compareQueue(pair, 'full').length, 2);
   assert.throws(() => compareQueue(pair, 'half'));
   assert.throws(() => compareQueue([...pair].reverse(), 'full'));
+  for (const change of [{noEncoder:7}, {kept:1}, {noEncoder:undefined}]) {
+    const bad = structuredClone(pair);
+    Object.assign(bad[0].profile.display.queue, change);
+    assert.throws(() => compareQueue(bad, 'full'));
+  }
   pair[1].preparation.prepared.bytes++;
   assert.throws(() => compareQueue(pair, 'full'));
 });

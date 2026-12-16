@@ -24,7 +24,7 @@ test('preserve game pacing and catch up after a long gap', () => {
 
 function sample(extra) {
   const queue = {queued:10, shown:8, dropped:1, caughtUp:1, waiting:1, produced:7,
-    presentNoPass:1, attempted:13, rejected:2, droppedNoBeginFrame:0, waitMs:12, ...extra};
+    presentNoPass:1, attempted:13, rejected:2, droppedNoBeginFrame:0, waitMs:12, kept:0, noEncoder:1, ...extra};
   return {queue, dropped:queue.dropped};
 }
 
@@ -42,5 +42,16 @@ test('the first report is the baseline and the change in waiting textures is acc
     const copy = structuredClone(frames);
     Object.assign(copy[2].queue, change);
     assert.throws(() => queueSummary(copy));
+  }
+});
+
+test('invalid intermediate samples cannot cancel before the final report', () => {
+  const reports = [sample({}), sample({shown:9, queued:11, attempted:14, produced:8, kept:1}),
+    sample({shown:10, queued:12, attempted:16, rejected:3, produced:9, kept:2, noEncoder:2})];
+  assert.equal(queueSummary(reports).shown, 2);
+  for (const change of [{shown:10}, {produced:7}, {noEncoder:2}, {kept:2}]) {
+    const frames = structuredClone(reports);
+    Object.assign(frames[1].queue, change);
+    assert.throws(() => queueSummary(frames), /progression/);
   }
 });
