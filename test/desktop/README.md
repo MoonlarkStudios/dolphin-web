@@ -132,11 +132,13 @@ npm run build:direct
 npm run build:browser-dispatch
 npm run --silent bench:desktop -- timers forward both
 npm run --silent bench:desktop -- timers reverse both
+taskset -c 2-5 npm run --silent bench:desktop -- timers forward both
+taskset -c 2-5 npm run --silent bench:desktop -- timers reverse both
 taskset -c 2,3 npm run --silent bench:desktop -- timers forward both
 taskset -c 2,3 npm run --silent bench:desktop -- timers reverse both
 ```
 
-Choose two logical CPUs on distinct physical cores for the restricted run.
+Choose logical CPUs on distinct physical cores for each restricted run.
 Use `both` for combined dispatch and exit shortcuts, `block` or `exit` for
 one shortcut, or omit the name to use the ordinary compiler. Forward runs
 the regular timer first, then bounded recovery. Reverse swaps them. Only
@@ -165,6 +167,15 @@ These estimates use the fractional requested delay and Chromium's trace
 timestamps. They include stalls and timer rounding. They measure neither
 worker CPU usage nor the delay after the resume request, which is recorded
 separately under `restart`.
+
+When a pair fails its picture gate, these single-player diagnostics retain
+the six period counts for inspection. Keep them separate from accepted
+comparisons. Clear any other `BENCH_*` variables before running.
+
+```sh
+BENCH_PROFILE=guest BENCH_TRACE=1 BENCH_HOLD_A=1 BENCH_VARIANT=both taskset -c 2,3 node test/benchmark.mjs direct
+BENCH_PROFILE=guest BENCH_TRACE=1 BENCH_HOLD_A=1 BENCH_VARIANT=both BENCH_RECOVERY=1 taskset -c 2,3 node test/benchmark.mjs direct
+```
 
 ### Sample CPU time or compare compiler variants
 

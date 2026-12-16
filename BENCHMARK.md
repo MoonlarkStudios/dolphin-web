@@ -2,6 +2,152 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4G field scheduling
+
+**Keep the regular timer.** Carrying an extra field of lateness reduced
+slow fields in B under two-core contention, but increased them in A
+with unrestricted CPU access. The strongest evidence in A points to
+guest work after a resume and the time until a field is scheduled.
+Late timer callbacks explain very little of the slow-field time there.
+
+### Experiment
+
+The [platform clock](ARCHITECTURE.md#phase-4g-field-scheduling) computes
+deadlines inside WASM. The browser still owns timer delivery and the
+engine admits at most one continuation. The ordinary player retains its
+existing deadline policy. Only the direct profiling builds can retain up
+to one period of debt after a late turn. Recovery resets after a gap over
+100 ms or a clock reversal. A short stall can produce two consecutive
+zero-delay timers. Each turn still runs at most one field.
+
+The [paired runner](test/desktop/README.md#compare-timer-policies) used
+the same [two checkpoints and hardware](#phase-4a-desktop-comparison) as
+[Phase 4F](#phase-4f-direct-dispatch-and-block-exits). Both arms loaded
+the same direct WebGPU probe with both dispatch shortcuts enabled.
+Only the timer policy changed. Each trial used fresh Chromium 145 with
+audio active, field tracing on and V8 sampling off. Trials ran serially.
+Each had 300 warmup fields and six measured periods of 240 fields.
+The browser and its children used either all 24 logical CPUs, CPUs 2–5
+or CPUs 2–3. The restricted sets use distinct physical cores.
+
+Each cell lists **forward / reverse**. Forward ran the regular timer
+first and reverse ran recovery first. The runner checked the active policy,
+engine build, host scripts, input, guest clock spans, arithmetic and fresh
+pictures. The tables include 20 trials across ten accepted pairs.
+We added the four-core tests after A failed the two-core picture check.
+They provide an intermediate load point. The failed comparison remains
+documented below.
+
+### Playback and field delivery
+
+Speed is emulated time as a percentage of elapsed time. Fresh counts
+nonduplicate XFB presentations in the measured window. Slow fields took
+more than twice the mean guest interval, about 33.4 ms. Stops count fields
+that started with a guest stop. CPU measures emulation-thread milliseconds
+per emulated second.
+
+| Scene | CPUs | Timer | Speed % | Fresh | Field p99 ms | Slow | Stops | Slow after stop | CPU ms / guest s |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 24 | Regular | 98.92 / 97.86 | 1367 / 1370 | 24.85 / 28.67 | 2 / 6 | 175 / 115 | 2 / 6 | 995.8 / 1008.7 |
+| A | 24 | Recovery | 97.90 / 97.95 | 1361 / 1355 | 25.33 / 31.79 | 7 / 10 | 69 / 121 | 4 / 10 | 1011.8 / 1004.0 |
+| A | 4 | Regular | 98.86 / 96.94 | 1370 / 1354 | 27.94 / 22.88 | 8 / 1 | 201 / 56 | 8 / 1 | 991.5 / 1022.5 |
+| A | 4 | Recovery | 96.53 / 98.25 | 1357 / 1367 | 22.54 / 28.66 | 2 / 7 | 4 / 161 | 0 / 6 | 1029.8 / 1001.5 |
+| B | 24 | Regular | 100.00 / 100.00 | 1440 / 1440 | 22.47 / 22.48 | 2 / 2 | 948 / 1097 | 2 / 2 | 922.0 / 907.3 |
+| B | 24 | Recovery | 100.00 / 100.00 | 1440 / 1440 | 23.09 / 23.05 | 2 / 3 | 1051 / 843 | 2 / 2 | 908.3 / 938.1 |
+| B | 4 | Regular | 100.00 / 100.00 | 1440 / 1440 | 22.33 / 22.78 | 2 / 2 | 1059 / 982 | 2 / 2 | 908.6 / 919.0 |
+| B | 4 | Recovery | 99.98 / 100.08 | 1440 / 1440 | 22.19 / 22.19 | 2 / 2 | 1028 / 1082 | 2 / 2 | 910.1 / 909.8 |
+| B | 2 | Regular | 99.66 / 99.61 | 1430 / 1425 | 27.25 / 29.83 | 7 / 10 | 348 / 429 | 5 / 9 | 878.1 / 883.8 |
+| B | 2 | Recovery | 98.41 / 99.48 | 1438 / 1436 | 27.78 / 26.06 | 4 / 3 | 183 / 329 | 1 / 2 | 901.8 / 886.3 |
+
+In A, recovery increased the total number of slow fields from 8 to 17
+on all CPUs. It reduced stops from 290 to 190. A lower stop count alone
+is a poor measure of pacing. With four cores, both policies produced
+nine slow fields and their relative speed changed with run order.
+
+In B, both policies reached the cap on all CPUs. On two cores, recovery
+cut slow fields from 17 to 7 and produced more fresh pictures in both
+orders. It ran 1.24 / 0.13 percentage points slower, calculated before
+rounding the table values. These short trials
+support a follow-up under contention, with no consistent case for enabling
+recovery by default.
+
+### Where slow fields spent time
+
+The [direct trace](test/guest-admission.mjs) tags each resume with the
+worker turn that requested it. This table **sums both runs** for each
+configuration and covers only slow fields that started with a stop.
+The first four time columns split the interval before a resume request.
+They represent previous-turn work before arming the timer, the requested
+wait, overshoot beyond the deadline, and current-turn work up to the
+request. The native guest timer classifies slow fields. Chromium trace
+marks estimate how that time was spent. The largest difference in elapsed
+time at a boundary was 6.30 ms in B on two cores. Browser timer rounding
+and marker precision also affect these estimates.
+Restart runs from request to first interpreter entry. The last two columns
+measure guest CPU and elapsed time from entry to field end, which overlap.
+All times are milliseconds. Values round independently.
+
+| Scene | CPUs | Timer | Fields | Previous | Requested | Overshoot | In turn | Restart | After entry CPU | After entry wall |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 24 | Regular | 8 | 0.0 | 82.9 | 0.0 | 0.1 | 0.23 | 230.9 | 231.8 |
+| A | 24 | Recovery | 14 | 0.0 | 118.6 | 0.0 | 0.3 | 0.30 | 444.1 | 447.3 |
+| A | 4 | Regular | 9 | 0.0 | 84.5 | 0.0 | 0.2 | 0.33 | 260.2 | 261.2 |
+| A | 4 | Recovery | 6 | 0.0 | 29.2 | 0.0 | 0.1 | 0.19 | 189.6 | 190.4 |
+| B | 24 | Regular | 4 | 0.0 | 6.3 | 0.0 | 0.1 | 0.06 | 137.2 | 137.9 |
+| B | 24 | Recovery | 4 | 0.0 | 9.3 | 0.1 | 0.1 | 0.08 | 135.8 | 136.5 |
+| B | 4 | Regular | 4 | 0.0 | 7.5 | 0.0 | 0.1 | 0.08 | 142.6 | 146.3 |
+| B | 4 | Recovery | 4 | 0.0 | 10.8 | 0.0 | 0.1 | 0.08 | 144.7 | 147.1 |
+| B | 2 | Regular | 14 | 0.0 | 106.1 | 9.2 | 0.2 | 4.59 | 407.0 | 505.8 |
+| B | 2 | Recovery | 3 | 0.0 | 33.1 | 0.2 | 0.0 | 0.06 | 95.1 | 98.1 |
+
+For the eight slow regular-timer fields in unrestricted A, about 83 ms
+elapsed during requested waits. The guest used 231 ms of CPU after
+entry, out of 232 ms elapsed there. Restart totaled 0.23 ms. In B on
+two cores, the regular timer's slow resumed fields spent about 99 ms
+off CPU after entry. This trace cannot distinguish preemption from blocking.
+The next question is which guest work gets delayed and whether those
+delays coincide with repeated pictures.
+
+### Canvas and audio
+
+The display and AudioWorklet capture includes warmup. Fresh canvas
+submissions differ from guest XFB presentations. One gap in sound can
+span several short worklet callbacks.
+
+| Scene | CPUs | Timer | Fresh swaps / wall s | Swap p99 ms | Gaps over 50 ms | Underruns | After 5 s |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| A | 24 | Regular | 50.8 / 50.8 | 50.02 / 50.05 | 24 / 28 | 11 / 11 | 0 / 0 |
+| A | 24 | Recovery | 50.8 / 50.6 | 50.03 / 50.04 | 27 / 29 | 15 / 15 | 0 / 0 |
+| A | 4 | Regular | 51.3 / 50.5 | 50.07 / 50.01 | 20 / 18 | 11 / 11 | 0 / 0 |
+| A | 4 | Recovery | 50.6 / 50.7 | 50.01 / 50.03 | 20 / 25 | 11 / 15 | 0 / 0 |
+| B | 24 | Regular | 56.9 / 56.7 | 33.39 / 33.39 | 7 / 7 | 0 / 0 | 0 / 0 |
+| B | 24 | Recovery | 56.3 / 56.5 | 33.38 / 33.38 | 7 / 4 | 0 / 0 | 0 / 0 |
+| B | 4 | Regular | 56.3 / 56.5 | 33.56 / 33.44 | 5 / 5 | 0 / 0 | 0 / 0 |
+| B | 4 | Recovery | 56.8 / 56.9 | 33.55 / 33.47 | 8 / 4 | 0 / 0 | 0 / 0 |
+| B | 2 | Regular | 52.2 / 51.4 | 50.08 / 50.05 | 18 / 16 | 0 / 0 | 0 / 0 |
+| B | 2 | Recovery | 51.8 / 51.8 | 50.41 / 49.66 | 17 / 13 | 0 / 0 | 0 / 0 |
+
+A had short audio callbacks in the first five seconds of capture with
+both policies. B reported none. The accepted runs had no framebuffer
+readbacks, missing pipelines, missing bind groups or skipped draws.
+These probes cannot establish audible quality or interactive controller
+latency. Two repetitions per mode on one machine cannot establish small
+differences in throughput.
+
+### Rejected two-core comparison
+
+The first two-core A trial ran recovery first and reported only 165 of
+240 fresh pictures in period one. The original minimum is 216 for
+each paced period. The comparison stopped immediately.
+
+Four separate diagnostic captures using the [single-player command](test/desktop/README.md#compare-timer-policies)
+confirmed the shortfall in **both** modes with matching input, guest time
+and fused arithmetic. The regular timer produced 1,071 and 1,098 fresh
+pictures out of 1,440. Recovery produced 1,124 and 1,105. Every measured
+period fell below the existing threshold. The shortfall was already
+visible in Dolphin's XFB counts before canvas delivery. These captures
+are excluded from speed comparisons and the underlying cause is unresolved.
+
 ## Phase 4F direct dispatch and block exits
 
 **Keep both shortcuts experimental.** Together they raised the direct
