@@ -5,7 +5,8 @@ import {pathToFileURL} from 'node:url';
 import {verifyProbeSet} from '../scripts/browser-engine.mjs';
 import {loadDirectOracle} from './direct-oracle.mjs';
 
-const names = ['regions', 'region-fe'];
+const msr = process.argv.includes('--msr');
+const names = msr ? ['region-fe', 'region-msr'] : ['regions', 'region-fe'];
 const probes = verifyProbeSet(names);
 const source = pathToFileURL((process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin') + '/');
 const upstream = file => import(new URL(file, source));
@@ -19,8 +20,8 @@ assert.ok(mask & (1 << 18)); // Chain cache.
 assert.ok(mask & (1 << 16)); // Fragment handles.
 const blr = 0x4e800020, addi = 0x38630001, fadd = 0xfc22182a, stw = 0x90610010;
 const modes = [0x800, 0x100, 0x900];
-const baseline = await loadDirectOracle('regions', loadAotCore);
-const core = await loadDirectOracle('region-fe', loadAotCore);
+const baseline = await loadDirectOracle(names[0], loadAotCore);
+const core = await loadDirectOracle(names[1], loadAotCore);
 const m = core.module;
 const fprf = !process.argv.includes('--no-fprf');
 
@@ -58,11 +59,11 @@ function state(fe, {fpscr = 0, pending = 0, values = [1.5, -2]} = {}) {
   return words;
 }
 
-function compile(words, at = pc, c = core, chain = false) {
+function compile(words, at = pc, c = core, chain = false, codegen = mask) {
   const ranges = [[at, at + 4 * words.length]];
   c.loadState(state(0), at);
   c.load(at, bigEndian(words));
-  const fragment = c.translate(at, {ranges, mask});
+  const fragment = c.translate(at, {ranges, mask:codegen});
   assert.ok(fragment, 'Expected an eligible prefix');
   const {bytes} = assembleRegion([fragment], {helpers:HELPER_SIGNATURES,
     pcOffset:c.pcOffset, memoryPages:c.memoryPages, fragmentEntries:true, chain});
@@ -76,9 +77,10 @@ function snapshot() {
   return {words:core.state(), budget:core.downcount(), npc:new Uint32Array(m.HEAPU8.buffer)[npc / 4]};
 }
 let trials = 0;
-function compare(words, steps, run, budget = 1000) {
+function compare(words, steps, run, budget = 1000, at = pc, prepare) {
   const reset = () => {
-    core.loadState(words, pc);
+    prepare?.();
+    core.loadState(words, at);
     core.setDowncount(budget);
   };
   reset();
@@ -95,7 +97,7 @@ const stock = compile(arithmetic, pc, baseline);
 const body = compile(arithmetic);
 for (const fe of modes) {
   baseline.loadState(state(fe), pc);
-  assert.equal(baseline.runRegion(stock.handle), 4);
+  assert.equal(baseline.runRegion(stock.handle), msr ? 0 : 4);
   for (const values of [[1.5,-2], [Infinity,-Infinity], [NaN,1], [-0,0], [Number.MIN_VALUE,1]]) {
     compare(state(fe, {values}), 4, () => assert.equal(core.runRegion(body.handle), 0));
   }
@@ -122,7 +124,9 @@ for (const fe of modes) {
 const fpscrOps = [0xfc000080, 0xfc00048e, 0xfc00008c, 0xfc00004c, 0xfc00010c, 0xfc00058e];
 const msrOps = [0x7c600124, 0x4c000064]; // mtmsr, rfi
 for (const op of [...fpscrOps, ...msrOps]) {
-  const prefix = compile([addi, op, 0x38600000, blr]);
+  // The candidate must still defer mtmsr when the feature bit is off.
+  const codegen = msr && op === msrOps[0] ? mask & ~(1 << 27) : mask;
+  const prefix = compile([addi, op, 0x38600000, blr], pc, core, false, codegen);
   assert.ok(!prefix.entries.includes(pc + 4));
   for (const fe of [0, ...modes]) {
     compare(state(fe), 1, () => {
@@ -208,5 +212,10 @@ core.invalidate(target, 4);
 compare(state(0x900), 2, () => assert.equal(core.dispatchRegion(), 1));
 assert.equal(core.pc(), target);
 assert.equal(core.dispatchRegion(), 0);
-console.log(trials, 'region FE trials matched, fprf=' + fprf);
+if (msr) {
+  const {checkMsr} = await import('./region-msr-cases.mjs');
+  const {makeRng, randomState} = await upstream('tests/helpers/jit-oracle.mjs');
+  checkMsr({baseline, core, mask, modes, pc, state, compile, compare, install, makeRng, randomState});
+}
+console.log(trials, msr ? 'region MSR' : 'region FE', 'trials matched, fprf=' + fprf);
 assert.ok(probes.equals(verifyProbeSet(names)), 'Probes changed during the oracle run');

@@ -627,7 +627,7 @@
  {
 +#ifdef DOLPHIN_GUEST_REGION_FE
 +  // Every entry and chain checks the live mode. With no enables, arithmetic
-+  // cannot set FEX. This build leaves before any FPSCR or MSR control op.
++  // cannot set FEX. No region continues across a change to the FE bits.
 +  if (ppc_state.msr.FE0 || ppc_state.msr.FE1)
 +    return !ppc_state.msr.LE && HID2(ppc_state).LSQE && !ppc_state.Exceptions &&
 +           !(ppc_state.fpscr.Hex & (FPSCR_ANY_E | FPSCR_FEX));
@@ -939,32 +939,60 @@
 +#endif
    StaticExitLinks::Descriptor static_links;
    if (fuse_end_block)
-@@ -14988,5 +15568,9 @@
+@@ -14988,5 +15568,14 @@
      h *= 0x01000193u;
    }
-+#ifdef DOLPHIN_GUEST_REGION_FE
++#if defined(DOLPHIN_GUEST_REGION_MSR) && !defined(DOLPHIN_GUEST_REGION_FE)
++#error The guarded mtmsr probe requires FE entry checks
++#endif
++#ifdef DOLPHIN_GUEST_REGION_MSR
++  h = (h ^ 0x4d535231u) * 0x01000193u;  // MSR1
++#elif defined(DOLPHIN_GUEST_REGION_FE)
 +  // CPU installation must also reject a module emitted under the old guards.
 +  h = (h ^ 0x46453031u) * 0x01000193u;
 +#endif
    return h != 0 ? h : 1;
  }
 
-@@ -15139,5 +15723,11 @@
+@@ -15139,5 +15728,21 @@
    {
      const PPCAnalyst::CodeOp& op = buffer[prefix];
 +#ifdef DOLPHIN_GUEST_REGION_FE
-+    // Include inline-interpreted operations in the restriction. The existing
-+    // prefix analysis restores liveness at this new dispatcher boundary.
-+    if (op.opinfo->type == OpType::SystemFP || (op.opinfo->flags & FL_SET_MSR))
++    // Cut before FPSCR control even when inline interpretation is possible.
++    if (op.opinfo->type == OpType::SystemFP)
 +      break;
++    if (op.opinfo->flags & FL_SET_MSR)
++    {
++#ifdef DOLPHIN_GUEST_REGION_MSR
++      // Only the direct, terminal mtmsr can use 0183's continuation guard.
++      // Keep EmitMtmsr's privilege, page table and exception slow paths.
++      if (op.inst.OPCD != 31 || op.inst.SUBOP10 != 146 || op.skip || !op.canEndBlock ||
++          prefix + 1 != block.m_num_instructions ||
++          !(DolphinWebDisableMask() & DOLPHIN_WEB_ENABLE_REGION_MTMSR_EE))
++#endif
++        break;
++    }
 +#endif
      if ((!IsPpcWasmDirectInstructionCandidate(op) && !RegionInterpretsInline(op)) ||
          ((op.opinfo->flags & FL_USE_FPU) != 0 && !ppc.msr.FP && !t_aot_translating) ||
          RegionMaySetSo(op))
-@@ -16032,5 +16622,10 @@
+@@ -15586,4 +16191,10 @@
+       EmitI32Const(code, static_cast<s32>(~0x8000u));
+       code.push_back(0x71);  // i32.and
++#ifdef DOLPHIN_GUEST_REGION_MSR
++      // EE may remain clear with an interrupt still pending. Return to
++      // dispatch even if the write left every other bit unchanged.
++      load_field(static_cast<u32>(reinterpret_cast<std::uintptr_t>(&ppc.Exceptions) - base));
++      code.push_back(0x72);  // i32.or
++#endif
+       out->relocs.push_back({static_cast<u32>(code.size()), 4, 0});  // mode changed: unlikely
+       code.insert(code.end(), {0x04, 0x40});  // if
+@@ -16032,5 +16643,12 @@
  extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_AotKeyParts(u32* out)
  {
-+#ifdef DOLPHIN_GUEST_REGION_FE
++#ifdef DOLPHIN_GUEST_REGION_MSR
++  out[0] = AOT_COMPILER_VERSION | 0x60000000u;
++#elif defined(DOLPHIN_GUEST_REGION_FE)
 +  // Distinct session compiler identity, even when the codegen mask matches.
 +  out[0] = AOT_COMPILER_VERSION | 0x40000000u;
 +#else

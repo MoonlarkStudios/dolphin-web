@@ -80,13 +80,13 @@ function checkTransitions(summary, expected) {
   }
 }
 
-export function checkRegions(r, mode, modes = false, mixer = false) {
+export function checkRegions(r, mode, modes = false, transitions = false) {
   if (!mode && r === undefined) return;
   const on = mode !== 'off', diagnostic = mode === 'diagnostic';
   if (!r || !mode || r.diagnostic !== diagnostic)
     throw Error('Region probe mode mismatch');
   if (modes !== (r.modes !== undefined)) throw Error('Unexpected region mode counters');
-  if (mixer && diagnostic) {
+  if (transitions && diagnostic) {
     if (Object.keys(r.transitions ?? {}).length !== 2) throw Error('Incomplete region transitions');
     checkTransitions(r.transitions?.exit, r.chainMissing);
     checkTransitions(r.transitions?.entry, r.chainBreaks);

@@ -35,9 +35,15 @@ test('the target selects the region binary and only the diagnostic can count sca
   assert.throws(() => resolve('region-fe', 'webgpu'), /BENCH_VARIANT/);
   assert.equal(resolve('region-audio', 'direct').mode, 24);
   assert.throws(() => resolve('region-audio', 'webgpu'), /BENCH_VARIANT/);
+  const msr = resolve('region-msr', 'direct');
+  assert.equal(msr.mode, 25);
+  assert.equal(msr.mixer, undefined);
+  assert.equal(msr.transitions, true);
+  assert.equal(fe.transitions, true);
+  assert.throws(() => resolve('region-msr', 'webgpu'), /BENCH_VARIANT/);
 });
 
-test('only diagnostic mixer trials report both complete transition histograms', () => {
+test('only diagnostic FE trials report both complete transition histograms', () => {
   const classes = {mtmsr:0,rfi:0,mftb:0,mffs:0,fpscrWrite:0,spr:0,cache:0,branch:0,load:0,
     store:0,fp:0,integer:0,other:0,unknown:0};
   const entry = {sites:0,total:0,top1:0,top8:0,top64:0,classes};

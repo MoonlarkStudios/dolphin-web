@@ -58,7 +58,7 @@ Summary summarize(const Map& counts, Classify classify) {
 }
 }  // namespace guest_region::transitions
 
-#ifdef DOLPHIN_GUEST_MIXER
+#ifdef DOLPHIN_GUEST_REGION_FE
 // Included by guest-region.h in the staged CachedInterpreter.cpp. Use the
 // decoder's immutable opcode metadata only. Unassigned slots are Unknown.
 namespace guest_region::transitions {

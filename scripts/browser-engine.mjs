@@ -20,8 +20,9 @@ export const browserVariants = new Map([
   ['entry', {mode:19, linked:true, joined:true}],
   ['regions', {mode:21, linked:true, build:'direct-regions'}],
   ['region-modes', {mode:22, linked:true, build:'direct-regions', modes:true}],
-  ['region-fe', {mode:23, linked:true, build:'direct-regions'}],
-  ['region-audio', {mode:24, linked:true, build:'direct-regions', mixer:true}]
+  ['region-fe', {mode:23, linked:true, build:'direct-regions', transitions:true}],
+  ['region-audio', {mode:24, linked:true, build:'direct-regions', transitions:true, mixer:true}],
+  ['region-msr', {mode:25, linked:true, build:'direct-regions', transitions:true}]
 ]);
 
 // The builder and differential oracle always include the direct baseline.
@@ -87,6 +88,7 @@ function linkedEngine(probe, name) {
   const js = read('js'), wasm = read('wasm');
   const names = WebAssembly.Module.exports(new WebAssembly.Module(wasm)).map(e => e.name);
   if (['browser_audio_counter','browser_audio_depth'].some(key => names.includes(key) !== (name === 'region-audio')) ||
+      names.includes('DolphinGuestPageTablePending') !== (name === 'region-msr') ||
       names.some(name => name.startsWith('retro_')) ||
       bindings.some(name => !names.includes('browser_' + name)))
     throw Error('Wrong browser engine exports');

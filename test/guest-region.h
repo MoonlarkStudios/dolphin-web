@@ -3,7 +3,7 @@
 // Both calls run on the CPU thread in CoreTiming::Advance, after the previous
 // slice has charged total_cycles and before the next slice reads stats_on.
 #pragma once
-#ifdef DOLPHIN_GUEST_MIXER
+#ifdef DOLPHIN_GUEST_REGION_FE
 #include "guest-transitions.h"
 #endif
 
@@ -93,7 +93,7 @@ extern "C" void DolphinGuestRegionFinish() {
   }, int(b.enabled), int(b.chain_enabled), b.installed, b.bytes, b.refused, b.hle_refused,
      b.dropped, b.live, b.mapped, b.queued, b.install_ms);
   if (!guest_region::diagnostic) return;
-#ifdef DOLPHIN_GUEST_MIXER
+#ifdef DOLPHIN_GUEST_REGION_FE
   guest_region::reportTransitions();
 #endif
 #ifdef DOLPHIN_GUEST_REGION_MODES

@@ -35,6 +35,9 @@ add_dispatch_probe(region-modes DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=
   DOLPHIN_GUEST_REGION_MODES=1)
 add_dispatch_probe(region-fe DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=1
   DOLPHIN_GUEST_REGION_FE=1)
+add_dispatch_probe(region-msr DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=1
+  DOLPHIN_GUEST_REGION_FE=1 DOLPHIN_GUEST_REGION_MSR=1)
+target_sources(dolphin_browser_region-msr PRIVATE "${RETRO_ROOT}/test/msr-oracle.cpp")
 add_dispatch_probe(region-audio DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=1
   DOLPHIN_GUEST_REGION_FE=1 DOLPHIN_GUEST_MIXER=1)
 # Only the provenance probe substitutes the instrumented mixer for the archive member.

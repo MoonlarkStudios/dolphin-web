@@ -30,7 +30,12 @@ extern "C" int DolphinGuestVariant()
 #ifdef DOLPHIN_GUEST_REGION_MODES
 #error Keep FE execution separate from the scanner
 #endif
+#ifdef DOLPHIN_GUEST_REGION_MSR
 #ifdef DOLPHIN_GUEST_MIXER
+#error Measure guarded mtmsr without the mixer probe
+#endif
+  return 25;
+#elif defined(DOLPHIN_GUEST_MIXER)
   return 24;
 #else
   return 23;
