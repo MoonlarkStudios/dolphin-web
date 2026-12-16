@@ -5,12 +5,12 @@
 
 int main() {
   using namespace guest_census;
-  table.install(13, {8, 9, 2, 1});
+  table.install(13, {8, 9, {3, 1, 2}});
   table.enter(13);
   table.begin();
   assert(table.summarize().entries == 0);
   table.enter(13);
-  table.install(21, {9, 11, 3, 3});
+  table.install(21, {9, 11, {7, 7, 0}});
   table.enter(21);
   table.enter(13);
   const auto c = table.summarize();
@@ -25,24 +25,25 @@ int main() {
   worker.join();
   table.enter(12);
   table.enter(100);
-  table.install(13, {1, 7, 0, 0});
-  table.install(22, {1, 7, 1, 1});
-  table.install(23, {2, 9, 1, 2});
-  table.install(Table::limit, {1, 8, 1, 1});
+  table.install(13, {1, 7});
+  table.install(22, {1, 7, {1, 1, 0}});
+  table.install(23, {2, 9, {1, 2, 0}});
+  table.install(Table::limit, {1, 8, {1, 1, 0}});
   table.begin();
   assert(table.summarize().errors == 6);
   Table dense;
-  dense.install(2, {34, 59, 32, 0});
+  dense.install(2, {34, 59, {UINT32_MAX, 0, 0}});
   dense.enter(2);
   assert(dense.summarize().locals == 59);
-  dense.install(3, {34, 60, 32, 32});
-  assert(dense.summarize().errors == 1);
+  dense.install(3, {34, 60, {UINT32_MAX, UINT32_MAX, 0}});
+  dense.install(4, {34, 8, {1, 0, 2}});
+  assert(dense.summarize().errors == 2);
 
   Table t;
   Chain chain;
-  t.install(1, {1, 7, 0, 0, 2});
-  t.install(2, {1, 7, 0, 0, 0});
-  t.install(3, {1, 7, 0, 0, 1});
+  t.install(1, {1, 7, {}, 2});
+  t.install(2, {1, 7});
+  t.install(3, {1, 7, {}, 1});
   t.link(chain, 1, 1);  // Boot must not train.
   t.restore();
   t.link(chain, 1, 3);
@@ -79,8 +80,80 @@ int main() {
   ranked.observe(chain, Pairs::budget + 1, 1, 0);
   ranked.observe(chain, Pairs::budget + 1, 1, 0);
   ranked.freeze();
-  ranked.observe(chain, Pairs::budget, Pairs::budget, 0);
+  assert(ranked.observe(chain, Pairs::budget, Pairs::budget, 0) == Prediction::Wide);
   assert(ranked.summarize().trained == Pairs::budget && !ranked.summarize().predicted);
-  ranked.observe(chain, Pairs::budget + 1, 1, 0);
+  assert(ranked.observe(chain, Pairs::budget + 1, 1, 0) == Prediction::Hot);
   assert(ranked.summarize().predicted == 1);
+  assert(ranked.summarize().trainedWide == Pairs::budget + 1);
+
+  Pairs full;
+  full.restore();
+  for (unsigned i = 1; i <= Pairs::wideBudget + 1; ++i) full.observe(chain, i, i, 0);
+  full.freeze();
+  assert(full.summarize().trainedWide == Pairs::wideBudget);
+  assert(full.observe(chain, 1, 1, 0) == Prediction::Hot);
+  assert(full.observe(chain, Pairs::wideBudget, Pairs::wideBudget, 0) == Prediction::Wide);
+  assert(full.observe(chain, Pairs::wideBudget + 1, Pairs::wideBudget + 1, 0) == Prediction::Miss);
+
+  bool bits[32]{};
+  bits[0] = bits[31] = true;
+  assert(mask_of(bits) == 0x80000001u);
+  Table paths;
+  paths.install(1, {4, 9, {3, 2, 1}, 1});
+  paths.install(2, {3, 9, {6, 6, 4}, 7});
+  paths.install(3, {5, 9, {5, 5, 0}, 2});
+  paths.restore();
+  for (unsigned i = 1; i <= 3; ++i) paths.link(chain, i, i % 3 + 1);
+  paths.begin();
+  // Linked 1 -> 2 -> 3. The second target can reuse a register from
+  // block one in addition to the one written by its direct predecessor.
+  paths.link(chain, 1, 2);
+  Boundary pure;
+  ++helpers.fma;
+  paths.link(chain, 2, 3, pure);
+  auto path = paths.coverage();
+  assert(path.admitted == 2 && path.hit == 2 && path.cold == 2 && path.fma == 1);
+  assert(path.two == 1 && path.four == 2 && path.loads == 4 && path.adjacent == 2);
+  assert(path.forwarded == 1 && path.retained == 3);
+  for (unsigned i = 2; i < 9; ++i) paths.link(chain, i % 3 + 1, (i + 1) % 3 + 1);
+  path = paths.coverage();
+  assert(path.two == 5 && path.four == 7 && path.eight == 8 && path.any8 == 8);
+  assert(path.wide4 == 7 && path.wide8 == 8 && path.wideHit == 9 && path.any4 == 7);
+  assert(path.starts == 2 && path.reach4 == 1 && path.reach8 == 1);
+  // A prediction miss only interrupts predicted paths.
+  paths.link(chain, 1, 3);
+  assert(chain.cursor.observed == 2 && !chain.cursor.wide && !chain.cursor.predicted && !chain.cursor.resident);
+  Boundary call;
+  ++helpers.other;
+  paths.link(chain, 3, 1, call);
+  assert(!chain.cursor.observed);
+  paths.link(chain, 1, 2);
+  call = {};
+  ++helpers.memory;
+  ++helpers.other;
+  paths.link(chain, 2, 3, call);
+  assert(!chain.cursor.observed && !chain.cursor.predicted && !chain.cursor.resident);
+  paths.link(chain, 3, 1, {helpers, false, true});
+  paths.link(chain, 1, 2, {helpers, true, true});
+  path = paths.coverage();
+  assert(path.stateful == 2 && path.memory == 1 && path.other == 2);
+  assert(path.mode == 1 && path.pending == 1 && path.admitted == 11);
+  paths.link(chain, 2, 3);
+  paths.link(chain, 3, 0);
+  assert(!chain.cursor.observed && !chain.cursor.resident);
+  assert(!paths.summarize().errors);
+  call = {};
+  ++helpers.other;
+  paths.link(chain, 1, 2, call);  // This block never emitted a system call.
+  assert(paths.summarize().errors == 1);
+  paths.restore();
+  paths.begin();
+  assert(!paths.coverage().linked && !paths.coverage().loads);
+
+  Paths mixed;
+  Cursor cursor;
+  for (auto prediction : {Prediction::Hot, Prediction::Wide, Prediction::Hot, Prediction::Hot})
+    mixed.observe(cursor, {}, 0, prediction, {}, {});
+  assert(mixed.hit == 3 && mixed.wideHit == 4 && mixed.starts == 2);
+  assert(mixed.four == 3 && mixed.wide4 == 3 && mixed.wide8 == 4);
 }

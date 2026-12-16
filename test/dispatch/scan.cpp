@@ -23,8 +23,12 @@ using u32 = std::uint32_t;
 using s32 = std::int32_t;
 using UGeckoInstruction = u32;
 constexpr u32 EXCEPTION_DSI = 0x08, EXCEPTION_PROGRAM = 0x80;
+#ifdef DOLPHIN_GUEST_CENSUS
+constexpr u32 FEATURE_FLAG_PERFMON = 4;
+#endif
 namespace PowerPC {
 struct PowerPCState {
+  struct { u32 Hex = 0; } msr;
   u32 pc = 100, npc = 104, feature_flags = 1, value = 1;
   u32 Exceptions = 0;
   s32 downcount = 10;
@@ -165,9 +169,21 @@ void effect(State& state, u32 value) {
   if (gate == Gate::Pause) machine.m_system.status = CPU::State::Paused;
 }
 
+#ifdef DOLPHIN_GUEST_CENSUS
+enum class Event { None, Memory, Mode, Pending };
+Event event;
+#endif
+
 int compiled(int address) {
   auto* state = reinterpret_cast<State*>(address);
   assert(state == &machine.m_ppc_state);
+#ifdef DOLPHIN_GUEST_CENSUS
+  if (state->pc == 100) {
+    if (event == Event::Memory) ++guest_census::helpers.memory;
+    if (event == Event::Mode) state->msr.Hex ^= 0x2000;
+    if (event == Event::Pending) state->Exceptions = EXCEPTION_DSI;
+  }
+#endif
   effect(*state, 7);
   return gate == Gate::Halt;
 }
@@ -385,8 +401,8 @@ void checkTail(u32 fault) {
 
 int main() {
 #ifdef DOLPHIN_GUEST_CENSUS
-  guest_census::table.install(reinterpret_cast<u32>(compiled), {1, 7, 0, 0});
-  guest_census::table.install(reinterpret_cast<u32>(compiledMiddle), {1, 7, 0, 0});
+  guest_census::table.install(reinterpret_cast<u32>(compiled), {1, 8, {1, 1, 1}, 1});
+  guest_census::table.install(reinterpret_cast<u32>(compiledMiddle), {1, 7});
   guest_census::table.restore();
   gate = Gate::Linked;
   Block a, b;
@@ -419,7 +435,9 @@ int main() {
     const p = report.pairs;
     return report.entries === $0 && report.errors === 0 && p.linked === 1 &&
       p.trained === 1 && p.predicted === 1 && p.disjoint === 1 &&
-      p.disjointNoCalls === 1 && p.disjointSimple === 1;
+      p.disjointNoCalls === 0 && p.disjointSimple === 1 &&
+      report.paths.linked === 1 && report.paths.cold === 1 && report.paths.hit === 1 &&
+      report.paths.forwarded === 1 && report.paths.retained === 1;
   }, double(c.entries)));
 #endif
   for (Gate stop : {Gate::Linked, Gate::Epoch, Gate::Feature, Gate::Budget, Gate::Pause,
@@ -433,6 +451,21 @@ int main() {
     checkTail<true>(fault);
   }
 #ifdef DOLPHIN_GUEST_CENSUS
+  gate = Gate::Linked;
+  s_ppc_block_profile_enabled = false;
+  for (auto action : {Event::Memory, Event::Mode, Event::Pending, Event::None}) {
+    machine = {};
+    machine.m_block_cache = {a.code, nullptr};
+    event = action;
+    const auto before = guest_census::table.coverage();
+    execute(true);
+    const auto after = guest_census::table.coverage();
+    assert(after.linked == before.linked + 1);
+    assert(after.memory == before.memory + (action == Event::Memory));
+    assert(after.mode == before.mode + (action == Event::Mode));
+    assert(after.pending == before.pending + (action == Event::Pending));
+    assert(after.hit == before.hit + (action == Event::None));
+  }
   assert(!guest_census::table.summarize().errors);
 #endif
 }

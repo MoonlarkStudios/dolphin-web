@@ -9,8 +9,10 @@
 // address or table index leaves the worker. Only the census build counts hits.
 namespace guest_census {
 struct Shape {
-  unsigned ops = 0, locals = 0, present = 0, loaded = 0;
-  unsigned calls = 0;  // 0 none, 1 integer memory or fma, 2 other, 3 both
+  unsigned ops = 0, locals = 0;
+  Registers gpr{};
+  // Bit 0 integer memory, bit 1 other stateful helpers, bit 2 pure FMA.
+  unsigned calls = 0;
 };
 
 struct Totals {
@@ -27,14 +29,15 @@ class Table {
   std::vector<Slot> slots;
   unsigned errors = 0;
   Pairs pairs;
+  Paths paths;
 
 public:
   static constexpr unsigned limit = 1 << 20;
 
   void install(unsigned handle, Shape shape) {
-    if (!handle || handle >= limit || !shape.ops || shape.loaded > shape.present ||
-        shape.present > 32 || shape.locals < 7 + shape.present || shape.locals > 27 + shape.present ||
-        shape.calls > 3) {
+    const unsigned present = size(shape.gpr.present);
+    if (!handle || handle >= limit || !shape.ops || !shape.gpr.valid() ||
+        shape.locals < 7 + present || shape.locals > 27 + present || shape.calls > 7) {
       ++errors;
       return;
     }
@@ -57,10 +60,11 @@ public:
   void restore() { pairs.restore(); }
   void begin() {
     for (auto& slot : slots) slot.hits = 0;
+    paths = {};
     pairs.freeze();
   }
 
-  void link(Chain& chain, unsigned source, unsigned target) {
+  void link(Chain& chain, unsigned source, unsigned target, Boundary edge = {}) {
     if (!source || !target) {
       chain = {};
       return;
@@ -72,10 +76,21 @@ public:
       return;
     }
     // Only the interior block would have to admit a continuation.
-    pairs.observe(chain, source, target, slots[source].shape.calls);
+    const auto& a = slots[source].shape;
+    const auto& b = slots[target].shape;
+    const unsigned kind = (a.calls & 2) ? 2 : static_cast<unsigned>(a.calls != 0);
+    if (edge.executed() & ~a.calls) {
+      ++errors;
+      chain = {};
+      return;
+    }
+    const auto prediction = pairs.observe(chain, source, target, kind);
+    if (pairs.measuring())
+      paths.observe(chain.cursor, edge, a.calls, prediction, a.gpr, b.gpr);
   }
 
   PairCounts links() const { return pairs.summarize(); }
+  Paths coverage() const { return paths; }
 
   Totals summarize() const {
     Totals total;
@@ -86,9 +101,9 @@ public:
       total.entries += hits;
       total.ops += hits * shape.ops;
       total.locals += hits * shape.locals;
-      total.present += hits * shape.present;
-      total.loaded += hits * shape.loaded;
-      if (shape.loaded < shape.present) total.skipped += hits;
+      total.present += hits * size(shape.gpr.present);
+      total.loaded += hits * size(shape.gpr.loaded);
+      if (shape.gpr.loaded != shape.gpr.present) total.skipped += hits;
       if (shape.ops <= 8) total.short_blocks += hits;
       total.hottest = std::max(total.hottest, hits);
     }

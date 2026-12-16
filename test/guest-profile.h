@@ -213,6 +213,24 @@ static void end_field() {
      double(pairs.simple), double(pairs.selfNoCalls), pairs.trained, double(pairs.untracked),
      double(pairs.predicted), double(pairs.disjoint),
      double(pairs.disjointNoCalls), double(pairs.disjointSimple));
+  const auto paths = guest_census::table.coverage();
+  EM_ASM({
+    globalThis.dolphinCensus.paths = ({linked:$0, memory:$1, other:$2, fma:$3, stateful:$4,
+      mode:$5, pending:$6, cold:$7, admitted:$8, emittedMemory:$9, emittedStateful:$10});
+  }, double(paths.linked), double(paths.memory), double(paths.other), double(paths.fma),
+     double(paths.stateful), double(paths.mode), double(paths.pending), double(paths.cold),
+     double(paths.admitted), double(paths.emittedMemory), double(paths.emittedStateful));
+  EM_ASM({
+    Object.assign(globalThis.dolphinCensus.paths, {hit:$0, any8:$1, two:$2, four:$3, eight:$4,
+      starts:$5, reach4:$6, reach8:$7, loads:$8, adjacent:$9, forwarded:$10, retained:$11});
+  }, double(paths.hit), double(paths.any8), double(paths.two), double(paths.four),
+     double(paths.eight), double(paths.starts), double(paths.reach4), double(paths.reach8),
+     double(paths.loads), double(paths.adjacent), double(paths.forwarded), double(paths.retained));
+  EM_ASM({
+    Object.assign(globalThis.dolphinCensus.paths, {trainedWide:$0, wideHit:$1, wide4:$2,
+      wide8:$3, any4:$4});
+  }, pairs.trainedWide, double(paths.wideHit), double(paths.wide4), double(paths.wide8),
+     double(paths.any4));
 #endif
   guest_pictures::finish();
   guest_sync::finish();

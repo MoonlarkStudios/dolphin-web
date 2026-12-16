@@ -257,11 +257,24 @@ test('picture attribution requires an explicit direct trace and a rebuilt probe'
 test('block census checks coverage, local counts and diagnostic isolation', () => {
   const pairs = {linked:2, self:0, returns:1, noCalls:1, simple:2, selfNoCalls:0,
     trained:2, untracked:0, predicted:2, disjoint:1, disjointNoCalls:1, disjointSimple:1};
+  const paths = {linked:2, memory:0, other:0, fma:0, stateful:0, mode:0, pending:0, cold:1,
+    admitted:2, emittedMemory:1, emittedStateful:1, hit:2, any8:2, two:1, four:2, eight:2,
+    starts:1, reach4:0, reach8:0, loads:4, adjacent:2, forwarded:1, retained:3,
+    trainedWide:2, wideHit:2, wide4:2, wide8:2, any4:2};
   const census = {entries:3, ops:25, locals:29, present:7, loaded:5, skipped:2, shortBlocks:2,
-    hottest:2, active:2, errors:0, pairs};
+    hottest:2, active:2, errors:0, pairs, paths};
   checkCensus(census, 3);
+  for (const change of [{memory:1}, {other:1}, {fma:2}, {cold:0}, {mode:1}, {linked:1},
+    {emittedStateful:2}, {emittedMemory:2}, {pending:1}, {hit:3}, {any8:1}, {two:0},
+    {four:1}, {eight:1}, {starts:0}, {reach4:1}, {reach8:1}, {loads:6}, {forwarded:3},
+    {adjacent:4}, {retained:5}, {stateful:undefined}, {trainedWide:1025}, {wideHit:1},
+    {wide4:1}, {wide8:1}, {any4:1}, {trainedWide:3}])
+    assert.throws(() => checkCensus({...census, paths:{...paths, ...change}}, 3), /path census/);
+  assert.throws(() => checkCensus({...census, paths:undefined}, 3), /path census/);
   const misses = {...pairs, predicted:0, disjoint:0, disjointNoCalls:0, disjointSimple:0};
-  checkCensus({...census, pairs:misses}, 3);
+  const noHits = {...paths, hit:0, two:0, four:0, eight:0, wideHit:0, wide4:0, wide8:0,
+    starts:0, loads:0, adjacent:0, forwarded:0, retained:0};
+  checkCensus({...census, pairs:misses, paths:noHits}, 3);
   assert.throws(() => checkCensus({...census, pairs:{...misses, trained:0}}, 3), /pair census/);
   for (const change of [{trained:257}, {trained:0}, {untracked:-1}, {predicted:3}, {linked:3},
     {disjoint:2}, {disjoint:0}, {self:2}, {returns:2}, {noCalls:3}, {simple:0}, {selfNoCalls:1},
