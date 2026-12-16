@@ -4,6 +4,8 @@ An experimental TypeScript library for running local GameCube discs in the brows
 
 The [browser host design](ARCHITECTURE.md) describes how Dolphin's execution and state handling are shared between a direct browser player and Libretro.
 
+**Phase 5E** — Across [five direct replay scenes](BENCHMARK.md#phase-5e-playback), the [playback probes](ARCHITECTURE.md#phase-5e-playback-probes) recovered all 184 eligible presentations and eliminated startup worklet underruns. Mixer fills increased and one scene took longer to produce nonzero output. The changes remain opt-in. [Run the suite](test/desktop/README.md#compare-direct-playback) with private inputs.
+
 **Phase 5D** — In [three direct replays](BENCHMARK.md#phase-5d-guarded-floating-point-regions), the [guarded compiler](ARCHITECTURE.md#phase-5d-floating-point-exception-modes) brought B to real time and cut emulation-thread CPU time by 52%. A used slightly more CPU and C showed no consistent change. The experiment runs only in the benchmark. Early audio underruns and presentation losses remain open.
 
 **Phase 5C** — The [experimental direct host](browser/README.md#experimental-region-compilation) compiles regions per session with a Rust limit on queue transfers. In [matched WebGPU replays](BENCHMARK.md#phase-5c-direct-region-execution), A reached real time with 49% less emulation-thread CPU time but dropped more pictures. B saw little change. Ordinary direct and EmulatorJS builds keep block dispatch.

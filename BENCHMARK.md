@@ -2,6 +2,126 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5E playback
+
+**All five scenes completed with zero presentation rejections and zero
+worklet underruns during the first five seconds after restore.**
+A and B gained 80 and 50 new canvas pictures respectively. C and E already
+had nearly all their fresh pictures. Audio startup was mixed. The first
+nonzero sample came later in E, and the mixer filled more often in all
+five scenes. Keep both changes experimental in the direct browser host.
+
+### Five scenes and twelve replays
+
+We used the [guarded compiler](#phase-5d-guarded-floating-point-regions)
+and the bounded queue in every arm. The [protocol](test/desktop/README.md#compare-direct-playback)
+uses fresh Chromium 145 processes with hardware WebGPU on the same two
+physical cores. We verified the original and converted discs, saves,
+staged engines and probe code. A private batch ran the individual
+benchmark commands serially. The [suite comparison](test/compare-playback.mjs)
+checked all twelve reports. Each measured interval follows 300 warmup
+fields and contains six periods of 240 fields, or 24.024 guest seconds.
+The Base arm observes both paths. The Both arm enables presentation
+recovery and audio service. GPU and Audio enable only the named change.
+
+A and B retained their full-rate saves. C and E delivered exactly 120
+fresh pictures per period plus explicit repeats. E is an outdoor lookout
+over water. D is an exterior first-person scene with effects. Two
+preliminary D checkpoints each repeated three pictures, in different
+periods. We designated the later checkpoint a stress test before the
+paired run. D repeated one picture in Base and three in Both.
+All four are explicit guest repeats. We withhold the speed comparison.
+No run had pending or missing output.
+
+We ran A, B, E, C and D in that order, alternating which arm went first
+and starting with Base. We then ran Audio and GPU on A. Each scene has
+one primary pair. This is directional evidence from short replays. It does not
+establish sustained behavior, native parity or individual title support.
+
+### Presentation
+
+Fresh counts new guest pictures. Eligible counts missing encoders with
+proof of a prior submission. Recovered counts those admitted to the
+queue. Cleanup is the subset crossing verified resource removals. Rejects
+remain outside the queue. Drops are lost inside it. Canvas counts new tags
+submitted to the canvas and Repeat counts resubmitted tags. Gaps count
+intervals over 50 ms between new tags, including the window edges. Wait
+is p99 time in the queue. The last reported swap at each field boundary
+anchors the counters. An in-flight picture can cross either boundary.
+
+| Scene | Arm | Fresh | Real time % | Eligible | Recovered | Cleanup | Rejects | Drops | Canvas | Repeat | Gaps | Wait ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | Base | 1440 | 100.12 | 76 | 0 | 0 | 76 | 11 | 1353 | 0 | 0 | 23.17 |
+| A | Both | 1440 | 100.04 | 61 | 61 | 40 | 0 | 6 | 1433 | 0 | 0 | 23.69 |
+| A | GPU | 1440 | 100.01 | 68 | 68 | 48 | 0 | 11 | 1429 | 0 | 0 | 23.73 |
+| A | Audio | 1440 | 100.02 | 56 | 0 | 0 | 56 | 9 | 1375 | 0 | 1 | 22.93 |
+| B | Base | 1440 | 100.00 | 48 | 0 | 0 | 48 | 13 | 1379 | 0 | 0 | 23.61 |
+| B | Both | 1440 | 99.97 | 40 | 40 | 20 | 0 | 11 | 1429 | 0 | 1 | 23.71 |
+| C | Base | 720 | 100.00 | 31 | 0 | 0 | 31 | 8 | 720 | 681 | 16 | 22.90 |
+| C | Both | 720 | 99.99 | 37 | 37 | 14 | 0 | 2 | 720 | 718 | 3 | 22.47 |
+| D | Base | 1439 | — | 19 | 0 | 0 | 19 | 1 | 1418 | 1 | 5 | 19.22 |
+| D | Both | 1437 | — | 12 | 12 | 2 | 0 | 0 | 1438 | 3 | 1 | 20.27 |
+| E | Base | 720 | 99.72 | 22 | 0 | 0 | 22 | 5 | 719 | 693 | 10 | 22.88 |
+| E | Both | 720 | 99.71 | 34 | 34 | 0 | 0 | 4 | 720 | 716 | 6 | 22.30 |
+
+Base rejected 196 presentations across the five scenes. The combined arm recovered
+184 of 184 eligible attempts, including 76 that crossed cleanup records.
+The numbers differ because command publication and consumption race
+between runs. The combined arm had zero rejections. The validation barrier
+passed in every run. Each recovered presentation enters the ordinary
+queue. New canvas tags increased by 151 in total. E gained just one new
+tag despite 34 recoveries, and C gained none. At half rate, recovering a
+present can deliver a repeated tag. In D the canvas window included one
+more new tag than the field window, consistent with the reporting boundary.
+
+### Audio after restore
+
+The worklet observes 240,000 stereo frames per replay, starting at the
+flush acknowledgement. Wait is the longest time spent awaiting field
+admission in the separate five-second worker window. First is time to
+the first nonzero worklet sample. Missing counts output frames the ring
+could not supply, with After giving the subset after first signal. Signal
+is time with nonzero PCM on either channel. Quiet is the longest run of
+zeros after first signal and includes any missing frames in that run.
+Skips and fills are Dolphin mixer events. Late counts output underrun
+callbacks after the first five seconds of the browser profile.
+The [three clocks](ARCHITECTURE.md#phase-5e-playback-probes) start at
+different points. All time columns below are milliseconds.
+
+| Scene | Arm | Wait | First | Missing | After | Signal | Quiet | Skips | Fills | Late |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | Base | 977.2 | 1046.5 | 872.0 | 0.0 | 3885.1 | 21.0 | 0 | 114 | 0 |
+| A | Both | 938.0 | 664.2 | 0.0 | 0.0 | 3919.4 | 33.0 | 2 | 161 | 0 |
+| A | GPU | 1002.5 | 1062.7 | 893.3 | 0.0 | 3870.0 | 20.7 | 0 | 114 | 0 |
+| A | Audio | 1056.0 | 279.2 | 0.0 | 0.0 | 3799.9 | 71.2 | 2 | 153 | 0 |
+| B | Base | 780.8 | 853.8 | 698.7 | 29.3 | 4056.5 | 29.3 | 1 | 94 | 0 |
+| B | Both | 772.2 | 737.2 | 0.0 | 0.0 | 4053.0 | 33.0 | 2 | 139 | 0 |
+| C | Base | 704.2 | 21.3 | 600.0 | 600.0 | 4376.9 | 584.0 | 2 | 51 | 0 |
+| C | Both | 699.7 | 10.7 | 0.0 | 0.0 | 4983.8 | 0.1 | 1 | 86 | 0 |
+| D | Base | 1468.3 | 10.7 | 1565.3 | 1565.3 | 3424.0 | 1352.0 | 0 | 154 | 0 |
+| D | Both | 1531.7 | 10.7 | 0.0 | 0.0 | 4638.2 | 6.2 | 0 | 239 | 0 |
+| E | Base | 289.2 | 202.3 | 344.0 | 336.0 | 4406.8 | 178.7 | 1 | 91 | 0 |
+| E | Both | 789.1 | 388.1 | 0.0 | 0.0 | 4306.4 | 34.3 | 1 | 146 | 0 |
+
+Without service the ring ran dry for 4.08 seconds across 25 seconds of
+observation. About 2.53 seconds occurred after first signal. With service
+the ring never ran dry. Field admission still stalled for as long as
+1.53 seconds, but the worker could refill while waiting. The target
+was 120 ms throughout the initial snapshots. Prefill took 10.7 ms except
+in C Base, where it took 21.3 ms.
+
+On A, changing only the GPU removed the rejections but left 893 ms of
+missing audio. Changing only audio kept the ring supplied but left 56
+rejections. On C and D the longest silent intervals after first signal
+fell from 584 to 0.1 ms and from 1,352 to 6.2 ms. On E first signal came
+186 ms later, even though the longest subsequent silence fell by 144 ms.
+
+The five paired runs had 504 mixer fills in Base and 771 in Both. Dolphin
+can repeat or fade buffered audio when guest samples run short. Nonzero
+output does not establish that the samples are new or that the transition
+sounds clean. The next audio check should compare mixer output with the
+guest source during cold stalls. Keep the two switches independent.
+
 ## Phase 5D guarded floating-point regions
 
 **B reached real time in both run orders.** Emulation-thread CPU

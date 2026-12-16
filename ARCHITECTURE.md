@@ -633,6 +633,64 @@ continues to bound submissions. Dolphin owns PowerPC exception semantics.
 The [replay protocol](test/desktop/README.md#compare-guarded-floating-point-regions)
 keeps compiler, presentation and diagnostic comparisons separate.
 
+## Phase 5E playback probes
+
+The direct benchmark keeps [presentation recovery](test/display-split.mjs)
+in the renderer and [audio service](test/audio-mixer.mjs) in the engine
+worker. Both run behind benchmark switches. The default demos, Libretro
+adapter, compiler policy and upstream source stay unchanged.
+
+### A present split across drains
+
+The producer can publish the end of the backbuffer pass, retire resources
+and publish the present in separate steps. The renderer can finish and
+submit the encoder at an intervening drain boundary. A subsequent present
+then finds no encoder even though the texture was submitted.
+
+The probe remembers a successful explicit backbuffer close only if its
+own encoder submits at the boundary. It checks the next command position,
+texture, device, command ring and restore epoch. It can advance the cursor
+over confirmed removals of unrelated resources on the queue transport,
+including a whole drain of those removals. Any other intervening command
+breaks the sequence. Restore clears the proof. A missing encoder with a
+valid proof goes through the ordinary queue once. The probe never repeats
+the render submission. An accepted picture can still be dropped or carry
+a repeated tag.
+
+Submission errors can arrive asynchronously. A [validation barrier](test/display-validation.mjs)
+after the measured window waits for the replay worker's outstanding error
+scopes. An error invalidates the trial, including any earlier recovery
+counts. No drain waits for validation. The probe checks API errors and
+picture tags. It makes no pixel comparison.
+
+### Audio during admission waits
+
+An occupied continuation slot can hold the engine worker longer than the
+entire PCM buffer. A JavaScript timer on that worker cannot run meanwhile.
+The [scheduler](engine/slot-wait.h) returns a pending status after about
+eight milliseconds of waiting. Pump and scheduling overhead can extend
+a slice. The original ten-second deadline spans all slices of one wait.
+The engine releases its command reservation before the direct worker
+refills the ring. The worker then retries admission on the same synchronous
+turn. It samples input and steps only after admission. No additional
+field, command or audio thread is created. The sliced export is compiled
+only into browser probes. Both arms boot normally before restoring.
+
+The [worklet](test/audio-startup.mjs) accounts for exactly 240,000 stereo
+frames at 48 kHz from the restore flush acknowledgement, including the
+flush quantum and prefill. First signal means either channel was nonzero.
+An uninterrupted ring can contain silence, repeated samples or a mixer
+fade. The longest quiet interval includes every consecutive pair of
+zero-valued channels after first signal. Initial ring fill is sampled
+just before the first consume and can race a producer write.
+
+Mixer skips and fills cover five worker-clock seconds from unmute.
+Attribute each pull by start time and clip wait durations at the end of
+that interval. Separately, the existing browser profile begins after
+restore and GPU epoch confirmation and includes guest warmup. Its late
+count starts five seconds into that profile. These three windows have
+different clocks and start points. None measures speaker latency.
+
 ## How to qualify a replacement
 
 1. **Establish the baselines.** Keep the [engine and frontend pins](emulatorjs/README.md#phase-3t-dependency-review)

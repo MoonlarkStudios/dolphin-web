@@ -1,7 +1,8 @@
 # Comparing native Dolphin with the browser players
 
-This local Linux x86-64 benchmark compares two NTSC GameCube scenes that
-normally produce one new picture per video field. Supply your own disc and
+The native comparison uses two NTSC GameCube scenes at one new picture per
+field. The [five-scene suite](#compare-direct-playback) exercises browser
+playback on Linux x86-64 at multiple cadences. Supply your own disc and
 a trusted raw state from the pinned browser player. Keep the state, disc
 and raw reports private. Use an isolated machine with no competing builds
 or GPU workloads when recording timings.
@@ -522,11 +523,52 @@ The [queue probe](../display-queue.mjs) runs in the Playwright worker
 only. It distinguishes rejected submissions, queue drops and hidden-tab
 losses. Report how long frames waited alongside the rate of new pictures.
 
-For broader coverage, add a checkpoint with a moving camera and frequent
-scene transitions, then one with a sustained outdoor view. Verify the
-input script actually exercises the desired scene. Startup and menu
-surveys cannot substitute for these comparisons. Keep checkpoints,
-images, identifiers and individual replay logs private.
+### Compare direct playback
+
+Use the [guarded build and both oracles](#compare-guarded-floating-point-regions).
+The [suite](../playback-suite.mjs) launches twelve fresh Chromium processes
+in sequence. Run on an idle host with two physical cores selected as above.
+In a private input directory, supply five matching pairs of uncompressed
+disc images and raw browser saves. Use filenames `A.iso` and `A.sav`
+through `E.iso` and `E.sav`. Symlinks work. Check the scenes and input
+response visually before timing. Keep the inputs, identifiers, captures
+and individual reports outside version control.
+
+| Scene | Replay | Required picture evidence |
+| --- | --- | --- |
+| A | Race in progress | 1,440 fresh |
+| B | Active fight | 1,440 fresh |
+| C | Indoor room | 120 fresh every 240 fields |
+| D | First-person exterior with effects | Stress only, count explicit repeats |
+| E | Outdoor lookout over water | 120 fresh every 240 fields |
+
+Set `INPUTS` to that directory and `OUT` to a new directory name. For example,
+with the Linux hardware adapter and the same affinity as the measurements,
+
+```sh
+DOLPHIN_LINUX_GPU=1 taskset -c 2,3 node test/playback-suite.mjs run "$OUT" "$INPUTS"
+node test/playback-suite.mjs check "$OUT"
+```
+
+The runner checks game headers and file identities, freezes the probe
+manifest and host sources, and writes a private digest list after a complete
+run. The offline check compares the saved reports with that list and repeats
+the evidence checks. Keep the whole directory together.
+
+Both arms use `region-fe`, regions on, sync on idle and the bounded queue.
+The control uses `BENCH_SPLIT=off BENCH_AUDIO_START=observe`. The candidate
+uses `BENCH_SPLIT=on BENCH_AUDIO_START=serviced`. A second pair on A changes
+one switch at a time. The [comparison](../compare-playback.mjs) fixes the
+schedule and cadence before launch. It requires the same input trace,
+arithmetic, guest clocks, browser, compiler plan and full CPU installation
+within a scene. D uses the existing paced picture check with at most 10%
+shortfall per period, accounts for all swaps and always suppresses speed.
+Missing or pending pictures fail all five scenes. Never reclassify a
+failed fixed-cadence scene as D.
+
+Compare first nonzero output, total signal and the longest stretch of zeros
+alongside underruns and mixer fills. See the [measurement boundaries](../../ARCHITECTURE.md#phase-5e-playback-probes)
+and [results](../../BENCHMARK.md#phase-5e-playback).
 
 ### Compare timer policies
 
