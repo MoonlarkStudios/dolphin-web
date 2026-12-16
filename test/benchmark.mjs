@@ -13,6 +13,7 @@ import { guestAssets, guestControls, guestVariant, dispatchVariants, compareGues
 import { beginGuestCpu, directEntry, supportsGuestCpu } from './guest-worker.mjs';
 import { parseGuestSymbols } from './guest-cpu.mjs';
 import { beginGuestTrace } from './guest-trace.mjs';
+import {traceDisplay} from './guest-display.mjs';
 import { parseSyncBudget } from './sync-budget.mjs';
 import { joinPolicyCode } from './join/check.mjs';
 import {regionMode, setRegionPolicy, waitForRegions} from './guest-regions.mjs';
@@ -61,6 +62,9 @@ const variantName = process.env.BENCH_VARIANT;
 const variant = guestVariant(variantName, {guest, targets, control});
 const regions = regionMode(process.env.BENCH_REGIONS, {variant, control, traceGuest, sampleCpu, pictures, recovery});
 const directRegions = variant?.build === 'direct-regions';
+const display = process.env.BENCH_DISPLAY === '1';
+if (process.env.BENCH_DISPLAY !== undefined && (!display || !directRegions || regions === 'diagnostic'))
+  throw Error('Use BENCH_DISPLAY=1 only with direct region timing replays');
 const joinPolicy = process.env.BENCH_JOIN_POLICY;
 if (joinPolicy !== undefined && (!variant?.joined || !pictures || control !== 'sync-idle' ||
     recovery || sampleCpu))
@@ -264,7 +268,7 @@ async function trial(target, url, browser) {
     await page.addInitScript(() => { window.EJS_dolphinDiagnostics = true; });
     await page.addInitScript(observeDiscWrite);
   }
-  else if (profile) await page.addInitScript(observeStandalone, control);
+  else if (profile) await page.addInitScript(observeStandalone, display ? {control, display} : control);
   if (stability) await page.addInitScript(observeAudioSchedule);
   await page.goto(url);
   await page.evaluate(() => {
@@ -331,7 +335,9 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const browserHost = target === 'direct';
   const gpuMode = browserHost || (linked && renderers.get(target) !== 'software');
   const finishCpu = symbols && await beginGuestCpu(browser, cdp, symbols, target);
-  const finishTrace = traceGuest && await beginGuestTrace(browser);
+  const trace = traceGuest && await beginGuestTrace(browser);
+  const screen = display && await traceDisplay(page, trace);
+  const finishTrace = screen ? screen.finish : trace;
   await page.evaluate(async () => {
     const bytes = await document.querySelector('#state').files[0].arrayBuffer();
     if (new TextDecoder().decode(new Uint8Array(bytes, 0, 6)) !== window.scene.gameId)
@@ -364,6 +370,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
       await page.waitForFunction(end => document.querySelector('#view iframe').contentWindow.swaps.at(-1)?.at > end, to);
       const frames = await page.evaluate(() => document.querySelector('#view iframe').contentWindow.swaps);
       metrics.profile.presentation = summarizePresentation({from, to, frames});
+      if (screen) metrics.profile.display = screen.summarize(frames, before.dropped);
       delete metrics.profile.from;
       delete metrics.profile.to;
     }

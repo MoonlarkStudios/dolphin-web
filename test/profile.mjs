@@ -12,6 +12,8 @@ export function setGpuBudget(microseconds) {
 // or exposing fork-specific counters on the public player API.
 export function observeStandalone(control) {
   if (window === window.top || location.pathname !== '/player/frame.html') return;
+  const display = control?.display;
+  if (display) control = control.control;
   const inline = control === 'inline-jit';
   const unlimited = control === 'unlimited';
   const sync = unlimited || control === 'sync-idle';
@@ -43,7 +45,8 @@ export function observeStandalone(control) {
         }
         if (window.directStats && data?.type === 'frame') ++window.directStats.readbacks;
         if (window.directStats && data?.type === 'presented') {
-          window.swaps.push({kind:data.kind, at:data.at});
+          window.swaps.push(display ? {kind:data.kind, at:data.at, dropped:data.dropped} :
+            {kind:data.kind, at:data.at});
           Object.assign(window.directStats, data, {frames:window.directStats.frames + 1});
         }
         if (!Number.isFinite(data?.presentationLifetimeFrameCount) ||

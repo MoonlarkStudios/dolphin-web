@@ -82,6 +82,19 @@ test('unlimited playback keeps the requested renderer and checks worker speed', 
   load(0);
 });
 
+test('opt-in display samples retain drop counters without changing the control', () => {
+  for (const display of [false, true]) {
+    const control = 'sync-idle';
+    const frame = standaloneFrame(display ? {control, display} : control);
+    assert.equal(frame.location.search, '?video=wgpu&synconidle=1');
+    const worker = new frame.Worker();
+    for (const data of [{type:'ready', direct:true}, {type:'presented', kind:'new', at:123, dropped:42}])
+      worker.dispatchEvent(new MessageEvent('message', {data}));
+    assert.equal(frame.swaps[0].dropped, display ? 42 : undefined);
+    assert.equal(frame.directStats.dropped, 42);
+  }
+});
+
 test('the sync-only control keeps the speed cap', () => {
   const frame = standaloneFrame('sync-idle');
   assert.equal(frame.location.search, '?video=wgpu&synconidle=1');
