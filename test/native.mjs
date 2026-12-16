@@ -1,11 +1,13 @@
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import './join/emit.mjs';
 import { fixture } from './build-fixture.mjs';
 
 function buildFixture(t, name, flags = []) {
-  const exe = join(fixture(t), name);
+  const exe = join(fixture(t), basename(name));
   execFileSync('c++', ['-std=c++17', '-Wall', '-Wextra', '-Werror', ...flags, 'test/' + name + '.cpp', '-o', exe]);
   return exe;
 }
@@ -35,6 +37,13 @@ test('block census separates warmup, execution counts and emitter threads',
   t => runFixture(t, 'guest-census', ['-pthread']));
 test('browser clocks absorb jitter and adapt audio demand during late fields', t => runFixture(t, 'pacing'));
 test('desktop checkpoint offsets and guest input replay', t => runFixture(t, 'guest-replay'));
+test('four-block training bounds and ranks eligible paths', t => runFixture(t, 'join/select'));
+test('joined execution isolates nested calls and rejects invalid exits', t => {
+  const exe = buildFixture(t, 'join/run', ['-pthread']);
+  execFileSync(exe);
+  for (const mode of ['orphan', 'identity', 'reentry', 'overflow', 'resume', 'early', 'halt', 'stop', 'unknown'])
+    assert.equal(spawnSync(exe, [mode]).status, 91, mode);
+});
 
 test('OpenAL handles partial packets, suspension under pressure and recovery', t => {
   const dir = fixture(t);
