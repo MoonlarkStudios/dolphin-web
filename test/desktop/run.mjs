@@ -3,21 +3,27 @@
 import {spawnSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {browserPlayer, checkPictures, comparePlayers, compareTimers, desktopMetrics, players, timerTarget} from './metrics.mjs';
+import {browserPlayer, checkPictures, comparePlayers, compareSync, compareTimers, desktopMetrics,
+  directTarget, players, syncModes} from './metrics.mjs';
+import {parseSyncBudget} from '../sync-budget.mjs';
 import {browserDirectory, timerScripts} from '../../scripts/browser-engine.mjs';
 
 const [mode, order = 'forward', ...variants] = process.argv.slice(2);
-if (!['paced', 'unlimited', 'timers'].includes(mode) || !['forward', 'reverse'].includes(order))
-  throw Error('Expected paced|unlimited|timers [forward|reverse] [trace|cpu] [--direct] [variants...]');
+if (!['paced', 'unlimited', 'timers', 'sync'].includes(mode) || !['forward', 'reverse'].includes(order))
+  throw Error('Expected paced|unlimited|timers|sync [forward|reverse] [trace|cpu] [--direct] [variants...]');
 const timers = mode === 'timers';
+const sync = mode === 'sync';
+const directOnly = timers || sync;
+const budgetUs = sync && variants.at(-1)?.startsWith('--budget-us=') ?
+  parseSyncBudget(variants.pop().slice('--budget-us='.length)) : 1000;
 const probe = ['trace', 'cpu'].includes(variants[0]) ? variants.shift() : undefined;
-const trace = timers || probe !== undefined;
+const trace = directOnly || probe !== undefined;
 const sampleCpu = probe === 'cpu';
 const unlimited = mode === 'unlimited';
-const direct = timers || variants[0] === '--direct';
+const direct = directOnly || variants[0] === '--direct';
 if (variants[0] === '--direct') variants.shift();
-if (timers && sampleCpu) throw Error('Timer comparisons require tracing without CPU sampling');
-const targets = timers ? [timerTarget(variants)] : players(unlimited, variants, direct);
+if (directOnly && sampleCpu) throw Error('Timer and sync comparisons require tracing without CPU sampling');
+const targets = directOnly ? [directTarget(variants)] : players(unlimited, variants, direct);
 const dir = 'emulatorjs-build/desktop';
 const exe = join(dir, 'runtime/dolphin-emu-nogui');
 const env = {...process.env};
@@ -36,7 +42,7 @@ const sources = ['GAMECUBE_DISC', 'GAMECUBE_STATE'].map(key => {
 
 // Each browser verifies its own assets. Also reject switching to a different
 // guest build between players, even if both builds have valid manifests.
-const inputs = timers ? [] : ['emulatorjs-build/guest/digests.json'];
+const inputs = directOnly ? [] : ['emulatorjs-build/guest/digests.json'];
 if (direct) inputs.push(...timerScripts.map(name => 'libretro-build/host/' + name));
 for (const {player, candidate} of targets.map(browserPlayer)) {
   if (player === 'direct') inputs.push(browserDirectory(true, candidate) + 'engine.json');
@@ -104,11 +110,13 @@ SkipDuplicateXFBs = False
   }
 }
 
-function browser(target, recovery) {
+function browser({target, recovery, policy}) {
   const {player, candidate} = browserPlayer(target);
   const output = launch(process.execPath, ['test/benchmark.mjs', player],
     {BENCH_PROFILE:'guest', BENCH_HOLD_A:'1', ...(unlimited && {BENCH_CONTROL:'unlimited'}),
       ...(candidate && {BENCH_VARIANT:candidate}), ...(trace && {BENCH_TRACE:'1'}),
+      ...(policy && {BENCH_PICTURES:'1'}), ...(policy === 'full' && {BENCH_CONTROL:'sync-idle'}),
+      ...(policy === 'bounded' && {BENCH_SYNC_US:String(budgetUs)}),
       ...(recovery && {BENCH_RECOVERY:'1'}), ...(sampleCpu && {BENCH_CPU:'1'})}, 200000);
   const row = JSON.parse(output);
   if (row.target !== player || row.variant !== candidate || !!row.guest?.thread !== trace)
@@ -117,20 +125,22 @@ function browser(target, recovery) {
 }
 
 const verify = () => launch('python3', ['-B', 'test/desktop/build.py', '--verify'], {}, 15000);
-if (!timers) verify();
-const trials = timers ? [false, true].map(recovery => ({target:targets[0], recovery})) :
-  targets.map(target => ({target}));
+if (!directOnly) verify();
+const trials = sync ? syncModes.map(policy => ({target:targets[0], policy})) :
+  timers ? [false, true].map(recovery => ({target:targets[0], recovery})) : targets.map(target => ({target}));
 if (order === 'reverse') trials.reverse();
-const results = [];
-for (const {target, recovery} of trials) {
+let results = [];
+for (const trial of trials) {
+  const {target, recovery, policy} = trial;
   for (const check of sources) check();
-  console.error('Measuring', mode, target, timers ? (recovery ? 'recovery' : 'regular') : '');
-  const result = target === 'desktop' ? desktop() : browser(target, recovery);
-  checkPictures(result, unlimited);
+  console.error('Measuring', mode, target, policy ?? (timers ? (recovery ? 'recovery' : 'regular') : ''));
+  const result = target === 'desktop' ? desktop() : browser(trial);
+  if (!sync) checkPictures(result, unlimited);
   results.push(result);
 }
 for (const check of sources) check();
-if (timers) compareTimers(results, targets[0], order === 'reverse');
+if (sync) results = compareSync(results, targets[0], order === 'reverse', budgetUs);
+else if (timers) compareTimers(results, targets[0], order === 'reverse');
 else {
   verify();
   comparePlayers(results, unlimited, {variants, sampleCpu, direct});

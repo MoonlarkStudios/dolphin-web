@@ -69,9 +69,9 @@ export function browserPlayer(target) {
   return {player, candidate, mode:catalog.get(candidate).mode};
 }
 
-export function timerTarget(variants) {
+export function directTarget(variants) {
   if (variants.length > 1 || (variants.length && !browserVariants.has(variants[0])))
-    throw Error('Use timers with at most one direct compiler variant');
+    throw Error('Use at most one direct compiler variant for timers or sync');
   return variants.length ? 'direct-' + variants[0] : 'direct';
 }
 
@@ -88,21 +88,54 @@ export function compareTimers(results, target, reversed) {
   compareGuest(results[0].guest, results[1].guest);
 }
 
+// Put the control between the default and the candidate so each runs
+// first and last when the order is reversed.
+export const syncModes = ['off', 'full', 'bounded'];
+
+// A missed picture threshold is itself useful evidence in this experiment.
+// Keep the rejected capture and suppress its speed. Other failures remain fatal.
+export function compareSync(results, target, reversed, budgetUs) {
+  const {mode, player, candidate} = browserPlayer(target);
+  if (player !== 'direct' || results.length !== syncModes.length) throw Error('Expected three direct sync trials');
+  const policies = reversed ? [...syncModes].reverse() : syncModes;
+  const reference = results[policies.indexOf('off')];
+  return results.map((row, i) => {
+    const sync = policies[i], full = sync === 'full', g = row.guest;
+    if (row.target !== target || row.variant !== candidate || g.dispatch !== mode ||
+        row.browser !== reference.browser || row.holdA !== true || g.mask !== reference.guest.mask ||
+        g.recovery !== false || g.speed !== 0 || g.syncOnIdle !== full ||
+        row.control !== (full ? 'sync-idle' : undefined) || g.syncBudgetUs !== (sync === 'bounded' ? budgetUs : 0) ||
+        !g.thread?.all || g.thread.all.cpuProfile || !g.thread.admission || !g.thread.pictures)
+      throw Error('Mismatched sync policy, direct engine or tracing configuration');
+    const pictureError = pictureMismatch(row, false);
+    compareGuest(reference.guest, g);
+    return {...row, sync, pictureError, speedPercent:pictureError ? null : row.speedPercent};
+  });
+}
+
 // These checkpoints produce one XFB per VI. Allow a GPU completion to
 // straddle a sample boundary. Throughput needs matched work. During paced
 // playback missed pictures are a result in their own right, so report them
 // but reject a sustained shortfall of more than 10% in any four-second span.
-export function checkPictures({target, guest}, unlimited, reference) {
+function pictureMismatch({target, guest}, unlimited, reference) {
   const tolerance = unlimited || target === 'desktop' ? 1 : period / 10;
   if (guest.periods?.length !== fields / period)
     throw Error('Missing fresh pictures for ' + target);
+  let mismatch = null;
   for (const [i, {newPresents}] of guest.periods.entries()) {
     const native = reference ? reference.guest.periods[i]?.newPresents : period;
-    if (!Number.isSafeInteger(newPresents) || !Number.isSafeInteger(native) ||
-        Math.abs(newPresents - period) > tolerance || Math.abs(newPresents - native) > tolerance)
-      throw Error(`Mismatched fresh pictures for ${target} in period ${i + 1} (${newPresents} of ${period}, ` +
-        `reference ${native}, tolerance ${tolerance})`);
+    if (!Number.isSafeInteger(newPresents) || newPresents <= 0 || !Number.isSafeInteger(native) || native <= 0)
+      throw Error('Invalid fresh pictures for ' + target);
+    if (Math.abs(newPresents - period) > tolerance || Math.abs(newPresents - native) > tolerance)
+      mismatch ??= `Mismatched fresh pictures for ${target} in period ${i + 1} (${newPresents} of ${period}, ` +
+        `reference ${native}, tolerance ${tolerance})`;
   }
+  return mismatch;
+}
+
+export function checkPictures(row, unlimited, reference) {
+  const mismatch = pictureMismatch(row, unlimited, reference);
+  if (mismatch) throw Error(mismatch);
 }
 
 export function comparePlayers(results, unlimited, {variants = [], sampleCpu = false, direct = false} = {}) {

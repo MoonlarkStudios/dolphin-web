@@ -4,7 +4,9 @@ import {execFileSync, spawnSync} from 'node:child_process';
 import {cpSync, mkdirSync, unlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fixture} from './build-fixture.mjs';
-import {browserPlayer, checkPictures, desktopMetrics, comparePlayers, compareTimers, players, timerTarget} from './desktop/metrics.mjs';
+import {browserPlayer, checkPictures, comparePlayers, compareSync, compareTimers, desktopMetrics,
+  directTarget, players} from './desktop/metrics.mjs';
+import {parseSyncBudget} from './sync-budget.mjs';
 
 test('desktop build verification binds the executable, probe and exact system data', t => {
   const cwd = fixture(t);
@@ -139,12 +141,16 @@ test('reject an incomplete native interval immediately and retain the paired pic
   assert.throws(() => checkPictures(direct, false, desktop), /direct in period 3 .*reference 241, tolerance 24/);
 });
 
-test('timer pairs change only the deadline policy and require two complete traces', () => {
-  const target = timerTarget(['both']);
+test('timer and sync comparisons select at most one direct compiler variant', () => {
+  const target = directTarget(['both']);
   assert.equal(target, 'direct-both');
-  assert.equal(timerTarget([]), 'direct');
-  assert.throws(() => timerTarget(['fast']), /compiler/);
-  assert.throws(() => timerTarget(['block', 'exit']), /compiler/);
+  assert.equal(directTarget([]), 'direct');
+  assert.throws(() => directTarget(['fast']), /compiler/);
+  assert.throws(() => directTarget(['block', 'exit']), /compiler/);
+});
+
+test('timer pairs change only the deadline policy and require two complete traces', () => {
+  const target = directTarget(['both']);
   const native = desktopMetrics(line(capture(false)), false);
   const run = recovery => ({target, guest:{...native.guest, dispatch:10, recovery, speed:0,
     thread:{all:{}, admission:{turns:1440}}}});
@@ -158,6 +164,62 @@ test('timer pairs change only the deadline policy and require two complete trace
     const pair = structuredClone(rows);
     Object.assign(pair[1].guest, change);
     assert.throws(() => compareTimers(pair, target, false), /Mismatched|controller/);
+  }
+});
+
+test('sync budgets must be positive canonical microsecond counts within the probe limit', () => {
+  for (const value of [1, 25, 1000, 1500]) assert.equal(parseSyncBudget(String(value)), value);
+  for (const invalid of [undefined, 1, '', '0', '-1', '1.1', '0100', '2e1', '+2', ' 25', '25\n', '1501'])
+    assert.throws(() => parseSyncBudget(invalid), /budget/);
+});
+
+function syncRows() {
+  return ['off','full','bounded'].map(policy => {
+    const row = desktopMetrics(line(capture(false)), false);
+    return {...row, target:'direct-both', variant:'both', browser:'145', holdA:true,
+      ...(policy === 'full' && {control:'sync-idle'}),
+      guest:{...row.guest, dispatch:10, mask:42, speed:0, recovery:false,
+        syncOnIdle:policy === 'full', syncBudgetUs:policy === 'bounded' ? 750 : 0,
+        thread:{admission:{}, all:{}, pictures:{}}}};
+  });
+}
+
+test('sync experiments retain missed picture intervals while suppressing ineligible speeds', () => {
+  const rows = syncRows();
+  rows[0].guest.periods[1].newPresents = 215;
+  rows[1].guest.periods[1].newPresents = 216;
+  const forward = compareSync(rows, 'direct-both', false, 750);
+  const reverse = compareSync([...rows].reverse(), 'direct-both', true, 750);
+  assert.deepEqual(reverse, [...forward].reverse());
+  assert.deepEqual(forward.map(r => r.sync), ['off','full','bounded']);
+  assert.equal(forward[0].speedPercent, null);
+  assert.equal(forward[0].guest.periods[1].newPresents, 215);
+  assert.throws(() => checkPictures(rows[0], false), {message:forward[0].pictureError});
+  for (const row of forward.slice(1)) {
+    assert.equal(row.pictureError, null);
+    assert.equal(row.speedPercent, rows[0].speedPercent);
+  }
+  rows[0].guest.periods[4].newPresents = undefined;
+  assert.throws(() => compareSync(rows, 'direct-both', false, 750), /Invalid fresh pictures/);
+});
+
+test('sync comparisons reject wrong order, settings and mismatched input even after a picture failure', () => {
+  const rows = syncRows();
+  rows[0].guest.periods[0].newPresents = 170;
+  assert.throws(() => compareSync(rows.slice(1), 'direct-both', false, 750), /three/);
+  assert.throws(() => compareSync(rows, 'direct-both', true, 750), /sync policy/);
+  assert.throws(() => compareSync(rows, 'direct-both', false, 1000), /sync policy/);
+  for (const edit of [
+    r => {r.target = 'direct';}, r => {r.variant = 'block';}, r => {r.browser = 'other';},
+    r => {r.control = 'sync-idle';}, r => {r.holdA = false;}, r => {r.guest.dispatch = 9;},
+    r => {r.guest.speed = 1;}, r => {r.guest.recovery = true;}, r => {r.guest.syncOnIdle = true;},
+    r => {r.guest.thread.all.cpuProfile = {};}, r => delete r.guest.thread.pictures,
+    r => delete r.guest.thread.admission, r => delete r.guest.syncBudgetUs, r => r.guest.mask++,
+    r => r.guest.hash++, r => r.guest.periods[0].ticks += 81001, r => {r.guest.fused = 0;}
+  ]) {
+    const copy = structuredClone(rows);
+    edit(copy[2]);
+    assert.throws(() => compareSync(copy, 'direct-both', false, 750), /sync policy|controller|clock|arithmetic/);
   }
 });
 

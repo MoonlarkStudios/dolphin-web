@@ -238,6 +238,53 @@ for (const row of rows) checkPictures(row, false);
 JS
 ```
 
+### Compare bounded idle synchronization
+
+Use the setup above with a freshly built direct probe. The following
+commands run three new browser processes in sequence, then reverse the
+order. The only player is the direct host. No native Dolphin or RetroArch
+runtime is required for this comparison.
+
+```sh
+npm run build:direct
+npm run build:browser-dispatch
+taskset -c 2,3 npm run --silent bench:desktop -- sync forward both
+taskset -c 2,3 npm run --silent bench:desktop -- sync reverse both
+```
+
+Forward runs the ordinary idle policy, full synchronization and then
+bounded waits. Reverse runs bounded waits first. Full synchronization
+stays in the middle as a reference. All three use the same engine,
+regular field timer and [picture trace](#trace-repeated-pictures).
+The runner checks disc and state identity, build manifests and timer
+scripts throughout. It verifies the active settings and matched guest
+progress after the run. Each `results` entry reports its `sync` policy.
+A picture-count failure sets `pictureError` and clears `speedPercent`.
+Other errors abort the comparison. The existing timed comparisons
+still reject a picture shortfall.
+
+The bounded policy defaults to 1,000 microseconds per field. Append
+`--budget-us=250` after the variant to change it. The supported range
+is 1–1,500 whole microseconds. To inspect one bounded replay, set
+`BENCH_SYNC_US` to the same value on a single direct picture trace.
+Leave `BENCH_CONTROL` and `BENCH_RECOVERY` unset. Replays with no
+bounded waits cannot establish that the candidate ran and are rejected.
+
+Read `guest.syncStats` over the measured interval only.
+
+| Metric | Meaning |
+| --- | --- |
+| `waitedFields`, `spentFields` | Fields with a wait and fields that exhausted the shared credit |
+| `waits`, `reached`, `timeouts`, `interrupted` | Waits and their outcomes across all idle calls |
+| `pauses`, `requestedUs` | Short sleeps and their total requested duration |
+| `elapsedUs`, `maxFieldUs` | Measured time inside the waits and the largest per-field sum |
+| `overshootUs` | Sum of per-field elapsed time above the budget |
+
+The budget bounds deliberate sleep requests. A worker can wake late.
+The existing `guest.gpuWaitMs` counts Dolphin's full flush waits separately.
+Reaching the sampled FIFO target establishes command consumption only.
+Check the picture, canvas and audio measurements alongside these counters.
+
 ### Sample CPU time or compare compiler variants
 
 Use `cpu` in place of `trace` for sampled browser CPU profiles. The profiler
