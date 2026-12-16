@@ -160,6 +160,11 @@ export function checkXer(...dirs) {
   return checkCompiler(dirs, 'region-xer', ['scheduler','diagnostic']);
 }
 
+export function checkRfi(...dirs) {
+  if (dirs.length !== 2) throw Error('Expected RFI scheduler and diagnostic campaigns');
+  return checkCompiler(dirs, 'region-rfi', ['scheduler','diagnostic']);
+}
+
 export function checkReturnCampaigns(...dirs) {
   if (dirs.length !== 2) throw Error('Expected return scheduler and diagnostic campaigns');
   return checkCompiler(dirs, 'region-returns', ['scheduler','diagnostic']);
@@ -187,6 +192,7 @@ function main([cmd, ...args]) {
   const [out, inputs, scenes] = args;
   if (cmd === 'check-msr') return checkMsr(...args);
   if (cmd === 'check-xer') return checkXer(...args);
+  if (cmd === 'check-rfi') return checkRfi(...args);
   if (cmd === 'check-returns') return checkReturnCampaigns(...args);
   if (cmd === 'check' && args.length === 1) return checkSuite(out);
   if (args.length === 2) {
@@ -197,17 +203,19 @@ function main([cmd, ...args]) {
   }
   if (cmd === 'run-msr-diagnostic' && args.length === 3 && ['D','ABCDE'].includes(scenes))
     return launchSuite(out, inputs, 'region-msr', {order:'diagnostic', scenes});
-  if (cmd === 'run-xer-diagnostic' && args.length === 3 && scenes === 'D')
-    return launchSuite(out, inputs, 'region-xer', {order:'diagnostic', scenes});
+  if (['run-xer-diagnostic','run-rfi-diagnostic'].includes(cmd) && args.length === 3 && scenes === 'D')
+    return launchSuite(out, inputs, cmd === 'run-rfi-diagnostic' ? 'region-rfi' : 'region-xer',
+      {order:'diagnostic', scenes});
   if (['run-returns','run-returns-diagnostic'].includes(cmd) && args.length === 4)
     return launchSuite(out, inputs, 'region-returns',
       {order:cmd === 'run-returns' ? 'scheduler' : 'diagnostic', scenes:'ABCDE', affinity:args.slice(2)});
-  if (['run-scheduler','run-xer'].includes(cmd) && args.length === 4)
-    return launchSuite(out, inputs, cmd === 'run-xer' ? 'region-xer' : 'region-msr',
-      {order:'scheduler', scenes:'ABCDE', affinity:args.slice(2)});
+  const scheduled = new Map([['run-scheduler','region-msr'], ['run-xer','region-xer'], ['run-rfi','region-rfi']]);
+  if (scheduled.has(cmd) && args.length === 4)
+    return launchSuite(out, inputs, scheduled.get(cmd), {order:'scheduler', scenes:'ABCDE', affinity:args.slice(2)});
   throw Error('Use run|run-audio|run-msr|run-msr-reverse OUT INPUTS, run-msr-diagnostic OUT INPUTS D|ABCDE, ' +
-    'run-xer-diagnostic OUT INPUTS D, run-scheduler|run-xer|run-returns|run-returns-diagnostic OUT INPUTS TWO_CPUS FOUR_CPUS, ' +
-    'check OUT, check-msr FORWARD REVERSE [DIAGNOSTIC] or check-xer|check-returns SCHEDULE DIAGNOSTIC');
+    'run-xer-diagnostic|run-rfi-diagnostic OUT INPUTS D, ' +
+    'run-scheduler|run-xer|run-rfi|run-returns|run-returns-diagnostic OUT INPUTS TWO_CPUS FOUR_CPUS, ' +
+    'check OUT, check-msr FORWARD REVERSE [DIAGNOSTIC] or check-xer|check-rfi|check-returns SCHEDULE DIAGNOSTIC');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

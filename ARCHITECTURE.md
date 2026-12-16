@@ -1004,6 +1004,67 @@ The interpreter step used for comparison bypasses the cached callback.
 The [native fixture](test/guest-returns.cpp) tests its outcome accounting,
 and live replays exercise the callback itself.
 
+## Phase 5K guarded return from interrupt
+
+The experimental [direct probe](browser/target.cmake) `region-rfi` (28)
+extends [guarded XER writes](#phase-5i-guarded-xer-writes). It uses its
+own compiler version and layout hash. The [staged Dolphin compiler](emulatorjs/patches/CachedInterpreter.cpp.patch)
+owns admission, code generation and exit semantics. Rust still limits
+the installation queue. No Libretro, browser presentation or player
+changes are needed for this experiment.
+
+### Admission and execution
+
+Only a canonical, unskipped `rfi` at the start of a one-instruction
+block can enter a region. An earlier prefix retains its existing cut
+before the machine-state write. Ordinary direct blocks retain their
+original eligibility rules. The restored address has no implicit
+fallthrough edge.
+
+The emitter computes the masked restoration from MSR and SRR1 and
+clears bit 18 using Dolphin's existing operation. It can update MSR,
+the derived feature flags and NPC inline only when all of the following
+hold.
+
+- The current state is privileged and RI is clear.
+- The restored value differs only by setting RI.
+- No exception or deferred page-table update is pending.
+- The saved target in SRR0 is word-aligned.
+
+All other admitted cases use Dolphin's existing system helper. This
+preserves privilege checks, updates to memory translation, the original
+SRR0 value including its low bits and Dolphin's interrupt timing.
+Restoring EE does not by itself trigger an immediate exception check
+like the one in `mtmsr`.
+
+### Returning to the CPU
+
+A completed restore commits PC, NPC and the two-cycle charge exactly
+once, even when it exhausts the remaining guest budget. The internal
+status 9 unwinds every compiled caller. A matching continuation address
+cannot turn it into a normal guest return. A helper that already took
+an exception exits earlier with status 2. The CPU loop dispatches
+the next instruction under fresh guards. The single-step test entry
+converts status 9 to its normal success result.
+
+The [CPU counters](test/guest-rfi.h) collect completions, helper calls,
+helper halts and cached interpreter executions in a separate diagnostic
+window. Each successful helper contributes a completion. Subtracting
+successful helpers from completions gives the inline count under the
+pinned direct-only block policy. The [validator](test/guest-regions.mjs)
+checks that the counts fit the existing call and stop totals. Timed
+runs turn collection off. The compiled terminal exit and the checks
+around the helper and interpreter hooks remain in the binary.
+
+The [differential suite](test/region-rfi-cases.mjs) compares the register
+and scratch image, NPC, budget, derived flags and pending page-table
+updates. It primes derived CPU state independently before both halves
+of the restore tests. A [test export](test/msr-oracle.cpp) classifies
+the selected memory base when one exists. The isolated CPU has no active
+base on this build, so these checks cannot establish live JIT memory
+remapping. The [paired replays](test/desktop/README.md#compare-guarded-return-from-interrupt)
+provide additional gameplay evidence.
+
 ## How to qualify a replacement
 
 1. **Establish the baselines.** Keep the [engine and frontend pins](emulatorjs/README.md#phase-3t-dependency-review)

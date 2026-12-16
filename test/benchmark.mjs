@@ -73,8 +73,8 @@ const display = process.env.BENCH_DISPLAY === '1';
 const scheduling = process.env.BENCH_SCHEDULER === '1';
 if (process.env.BENCH_SCHEDULER !== undefined && (!scheduling || display ||
     !(variant?.returns ? regions === 'diagnostic' :
-      regions === 'on' && ['region-fe','region-msr','region-xer'].includes(variantName))))
-  throw Error('Use BENCH_SCHEDULER=1 with direct FE, MSR or XER timing or return diagnostics without display sampling');
+      regions === 'on' && ['region-fe','region-msr','region-xer','region-rfi'].includes(variantName))))
+  throw Error('Use BENCH_SCHEDULER=1 with direct FE, MSR, XER or RFI timing or return diagnostics without display sampling');
 const queue = queueMode(process.env.BENCH_QUEUE, display);
 const split = process.env.BENCH_SPLIT;
 const audioStart = process.env.BENCH_AUDIO_START;

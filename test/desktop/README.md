@@ -603,6 +603,43 @@ GAMECUBE_DISC="$INPUTS/D.iso" GAMECUBE_STATE="$INPUTS/D.sav" \
   BENCH_REGIONS=diagnostic taskset -c 2,3 node test/benchmark.mjs direct > "$OUT-transition.json"
 ```
 
+### Compare guarded return from interrupt
+
+Use the [Linux scheduler prerequisites](#trace-runnable-waits-and-picture-repeats)
+and the same five private checkpoint and disc pairs. Select two physical
+cores and a group of four containing the same pair. Replace both example
+masks as needed. Use a private parent `OUT` and fresh child paths. Keep
+the build, scripts and inputs fixed throughout both campaigns.
+
+```sh
+npm run build:direct-regions
+npm run build:browser-dispatch -- region-rfi region-xer region-returns region-msr region-fe regions
+npm run test:region-rfi
+npm run test:region-returns
+npm run test:region-xer
+npm run test:region-msr
+npm run test:region-fe
+node test/guest-oracle.mjs --direct regions region-fe region-msr region-xer region-returns region-rfi
+export DOLPHIN_LINUX_GPU=1
+taskset -c 2-3 node test/playback-suite.mjs run-rfi-diagnostic "$OUT/exits" "$INPUTS" D
+node test/playback-suite.mjs run-rfi "$OUT/schedule" "$INPUTS" 2-3 2-5
+node test/playback-suite.mjs check-rfi "$OUT/schedule" "$OUT/exits"
+```
+
+The [paired schedule](../compare-scheduler.mjs) compares `region-xer`
+with `region-rfi`. Each of A, B, E and C runs once per combination of
+compiler and allocation. D runs all four combinations at the start and
+again in reverse at the end. The separate D pair collects diagnostics
+with scheduler tracing off. Use only scheduler runs for timing.
+
+The [offline check](../playback-suite.mjs) requires the same build and
+inputs, replay order, distinct reports, matched guest work and a stable
+compilation plan per compiler. In the candidate diagnostic, subtract
+successful helper calls (`slow - trapped`) from `completed` to get the
+inline count. `interpreted` counts separate cached callbacks. Compare
+the absolute CPU time and fresh pictures from both orders before
+interpreting a drop in unmapped lookups as a performance improvement.
+
 ### Trace region dispatch returns
 
 Use the [Linux scheduler prerequisites](#trace-runnable-waits-and-picture-repeats)

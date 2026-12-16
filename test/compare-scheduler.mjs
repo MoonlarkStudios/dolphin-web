@@ -21,6 +21,9 @@ function parseCpus(value, size) {
   return cpus;
 }
 
+// Adjacent compiler versions measured on every scene and affinity.
+export const pairedControls = new Map([['xer','msr'], ['rfi','xer']]);
+
 export function schedulerTrials(affinity, candidate = 'msr', diagnostic = false) {
   if (!Array.isArray(affinity) || affinity.length !== 2) throw Error('Missing scheduler affinity pair');
   const [narrow, wide] = affinity;
@@ -28,8 +31,8 @@ export function schedulerTrials(affinity, candidate = 'msr', diagnostic = false)
   if (![...base].every(cpu => expanded.has(cpu))) throw Error('Expected nested scheduler affinities');
 
   // Each scene starts on the opposite mask from its cadence partner. The
-  // XER pair reverses at the second mask. Starting the half-rate scenes
-  // with XER puts every arm and mask in each of the four time slots once.
+  // compiler pair reverses at the second mask. Starting the half-rate scenes
+  // with the candidate puts each arm and mask in every time slot once.
   const trial = (scene, cadence, arm, cpus, pass) =>
     ({scene, cadence, arm, cpus, pass, suffix:'-' + (cpus === narrow ? 'two' : 'four') + '-' + pass});
   const masks = diagnostic ? [wide, narrow] : [narrow, wide];
@@ -42,10 +45,11 @@ export function schedulerTrials(affinity, candidate = 'msr', diagnostic = false)
     rest = scenes.flatMap(([scene, cadence, first, second]) =>
       [first, second].map(cpus => trial(scene, cadence, arm, cpus, 1)));
   } else if (diagnostic) throw Error('Unexpected scheduler diagnostics');
-  else if (candidate === 'xer') {
-    stress = [['msr',narrow], ['xer',narrow], ['xer',wide], ['msr',wide]];
+  else if (pairedControls.has(candidate)) {
+    const control = pairedControls.get(candidate);
+    stress = [[control,narrow], [candidate,narrow], [candidate,wide], [control,wide]];
     rest = scenes.flatMap(([scene, cadence, first, second]) => {
-      const [a, b] = cadence === 'full' ? ['msr','xer'] : ['xer','msr'];
+      const [a, b] = cadence === 'full' ? [control,candidate] : [candidate,control];
       return [[a,first], [b,first], [b,second], [a,second]]
         .map(([arm, cpus]) => trial(scene, cadence, arm, cpus, 1));
     });

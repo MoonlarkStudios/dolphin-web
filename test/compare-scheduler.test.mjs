@@ -9,7 +9,7 @@ import {checkScheduler, schedulerTrials} from './compare-scheduler.mjs';
 import {compilerComparison} from './compare-msr.mjs';
 import {guestThreads} from './guest-trace.mjs';
 import {replayTrial} from './playback-fixture.mjs';
-import {checkReturnCampaigns, checkXer, checkSuite, playbackEnv} from './playback-suite.mjs';
+import {checkReturnCampaigns, checkRfi, checkXer, checkSuite, playbackEnv} from './playback-suite.mjs';
 
 const schedule = {order:'scheduler', scenes:'ABCDE', affinity:['2-3','2-5']};
 
@@ -29,7 +29,7 @@ test('stress pairs reverse around both cadences with unique report names', () =>
 });
 
 function capture(scene, arm, suffix, cpus) {
-  const row = replayTrial(scene, 'region-' + arm, {fe:23, msr:25, xer:26, returns:27}[arm]);
+  const row = replayTrial(scene, 'region-' + arm, {fe:23, msr:25, xer:26, returns:27, rfi:28}[arm]);
   row.guest.hash = scene.charCodeAt(0);
   if (arm === 'xer') row.preparation.prepared.bytes++;
   if (suffix?.endsWith('-2')) row.preparation.prepared.ms++;
@@ -89,6 +89,7 @@ function diagnostic(row, arm) {
     calls:10, notEntry:1, stops:2, modeRefusals:0, falseHits:0, chainBreaks:0, chained:3,
     chainBudget:0, chainMissing:total, chainRefused:0, le:0, fe0:0, fe1:0, lsqeOff:0,
     transitions:{entry, exit}, boundaries:{mtspr_xer:bucket}});
+  if (arm === 'rfi') row.guest.regions.rfi = {completed:5, slow:3, trapped:1, interpreted:2};
   return row;
 }
 
@@ -141,7 +142,7 @@ test('XER requires matching probes, plans, input traces and complete diagnostics
 });
 
 function save(t, pass) {
-  const dir = mkdtempSync(join(tmpdir(), 'xer-'));
+  const dir = mkdtempSync(join(tmpdir(), 'compiler-'));
   t.after(() => rmSync(dir, {recursive:true, force:true}));
   const digests = {};
   compilerComparison(pass.variant)((scene, arm, suffix = '', cpus) => {
@@ -179,6 +180,41 @@ test('check-xer rejects incomplete, reversed, relabeled or reused campaigns', t 
   assert.throws(check, /Reused scheduler/);
   run.update({affinity:['1-2','1-4']});
   assert.throws(check, /affinity/);
+});
+
+test('RFI compares the XER baseline and keeps terminal counters out of timed runs', t => {
+  const timing = {...schedule, variant:'region-rfi'};
+  const counters = {...diag, variant:'region-rfi'};
+  const trials = schedulerTrials(schedule.affinity, 'rfi');
+  assert.deepEqual(trials, schedulerTrials(schedule.affinity, 'xer').map(item =>
+    ({...item, arm:item.arm === 'msr' ? 'xer' : 'rfi'})));
+  const first = save(t, timing), second = save(t, counters);
+  const rows = checkRfi(first.dir, second.dir);
+  assert.equal(rows.length, 26);
+  assert.ok(rows.slice(0,24).every((r,i) => r.variant === 'region-' + trials[i].arm &&
+    r.cpuMs > 0 && !('rfi' in r) && r.speedPercent === null));
+  assert.deepEqual(rows.slice(24).map(r => r.arm), ['xer','rfi']);
+  assert.ok(rows.slice(24).every(r => !('cpuMs' in r) && r.speedPercent === null));
+  assert.equal(rows[24].rfi, undefined);
+  assert.equal(rows[25].rfi.completed, 5);
+  assert.throws(() => checkRfi(first.dir), /RFI scheduler/);
+  assert.throws(() => checkXer(first.dir, second.dir), /campaigns/);
+  assert.throws(() => checkRfi(second.dir, first.dir), /campaigns/);
+  for (const change of [{build:'3'.repeat(64)}, {inputs:'4'.repeat(64)}, {variant:'region-xer'},
+    {scenes:'ABCDE'}, {digests:{}}, {affinity:schedule.affinity}]) {
+    second.update(change);
+    assert.throws(() => checkRfi(first.dir, second.dir));
+  }
+  const compare = compilerComparison(timing.variant);
+  compare(capture, timing);
+  for (const change of [
+    r => delete r.guest.regions.rfi, r => r.guest.dispatch = 26,
+    r => r.guest.regions.rfi.trapped = 3, r => r.guest.hash++, r => r.preparation.prepared.bytes++
+  ]) assert.throws(() => compare((scene, arm) => {
+    const row = capture(scene, arm);
+    if (arm === 'rfi') change(row);
+    return row;
+  }, counters));
 });
 
 const returns = {...schedule, variant:'region-returns'};

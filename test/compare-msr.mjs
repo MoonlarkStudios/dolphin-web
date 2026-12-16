@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {checkReplay, pairs} from './compare-playback.mjs';
 import {comparePlans, regionShare} from './compare-regions.mjs';
-import {checkScheduler, schedulerTrials} from './compare-scheduler.mjs';
+import {checkScheduler, pairedControls, schedulerTrials} from './compare-scheduler.mjs';
 
 export const compilerProbes = new Map([['fe','region-fe'], ['msr','region-msr'], ['xer','region-xer'],
-  ['returns','region-returns']]);
-export const compilerPairs = new Map([['region-msr',['fe','msr']], ['region-xer',['msr','xer']],
-  ['region-returns',['xer','returns']]]);
+  ['returns','region-returns'], ['rfi','region-rfi']]);
+export const compilerPairs = new Map([['region-msr',['fe','msr']], ['region-returns',['xer','returns']],
+  ...Array.from(pairedControls, ([probe, control]) => [compilerProbes.get(probe), [control,probe]])]);
 
 function checkCpu(thread) {
   // The trace counts microseconds. Periods subdivide the exact same fields.
@@ -25,10 +25,10 @@ export function compilerComparison(candidate = 'region-msr') {
   const pair = compilerPairs.get(candidate);
   if (!pair) throw Error('Unknown compiler pair');
   const [base, probe] = pair;
-  const xer = probe === 'xer';
+  const paired = pairedControls.has(probe);
   const attribution = probe === 'returns';
-  const orders = xer || attribution ? ['scheduler','diagnostic'] : ['forward','reverse','scheduler','diagnostic'];
-  const diagnostics = attribution ? ['ABCDE'] : xer ? ['D'] : ['D','ABCDE'];
+  const orders = paired || attribution ? ['scheduler','diagnostic'] : ['forward','reverse','scheduler','diagnostic'];
+  const diagnostics = attribution ? ['ABCDE'] : paired ? ['D'] : ['D','ABCDE'];
   const references = new Map(), plans = new Map();
   let browser, detailed;
   return (read, {variant:campaign = candidate, order, scenes, affinity}) => {
@@ -49,7 +49,7 @@ export function compilerComparison(candidate = 'region-msr') {
       if (row.target !== 'direct' || row.browser !== browser || profile?.display !== undefined ||
           scheduled !== (g.thread?.scheduler !== undefined) || scheduled !== (g.thread?.repeatContext !== undefined) ||
           profile?.startup !== undefined || diagnostic !== (g.regions?.transitions !== undefined) ||
-          ((xer || attribution) && diagnostic && !g.regions?.boundaries))
+          ((paired || attribution) && diagnostic && !g.regions?.boundaries))
         throw Error('Different compiler playback probes');
       if (!references.has(scene)) references.set(scene, row);
       checkReplay(row, references.get(scene), cadence, variant, diagnostic ? 'diagnostic' : 'on');
@@ -75,8 +75,9 @@ export function compilerComparison(candidate = 'region-msr') {
         modules:p.modules, entries:p.entries, codeBytes:p.codeBytes,
         speedPercent:scheduled || diagnostic || cadence === 'stress' ? null : row.speedPercent,
         ...evidence,
-        ...((xer || attribution) && scheduled && {pass}),
-        ...(xer && diagnostic && {calls, stops, notEntry, chained}),
+        ...((paired || attribution) && scheduled && {pass}),
+        ...(paired && diagnostic && {calls, stops, notEntry, chained}),
+        ...(arm === 'rfi' && diagnostic && {rfi:g.regions.rfi}),
         ...(diagnostic ? {chainMissing, chainBreaks, transitions, ...(boundaries && {boundaries}),
           nonIdleRegionPercent:regionShare(g.regions)} :
           {cpuMs:g.thread.all.cpuMs, wallMs:g.wallMs, prepareMs:p.ms})};
