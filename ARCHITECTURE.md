@@ -790,6 +790,70 @@ exposes a [read-only flag](test/msr-oracle.cpp) for the deferred page-table
 update that the state snapshot omits. The [replay protocol](test/desktop/README.md#compare-guarded-machine-state-writes)
 measures live execution separately from transition counting.
 
+## Phase 5H scheduler and scanout evidence
+
+The [direct replay experiment](test/desktop/README.md#trace-runnable-waits-and-picture-repeats)
+keeps three measurements separate. All instrumentation stays in profiling
+builds and the local runner. The compiler, pacing policy and regular player
+are unchanged.
+
+### Time ready to run
+
+Chromium's User Timing marks give wall and thread CPU clocks at both
+ends of each field. Their difference includes time waiting for a core,
+time blocked and the player's own pacing. The [Linux sampler](test/guest-scheduler.mjs)
+opens scheduler and status files for tasks in this browser's renderers
+after restore. It holds the descriptors, so a recycled thread ID cannot
+silently replace a task. The trace identifies the emulation thread by
+renderer PID and TID. The kernel's `NSpid` list reconciles sandbox-local
+and host IDs. Missing or ambiguous matches invalidate the run.
+
+Every 50 ms the sampler timestamps both sides of a read. It brackets
+the first and last VI marks with completed and subsequent reads, rejecting
+brackets wider than 250 ms. At a mark the guest is running and Linux has
+already accounted for the preceding run-queue wait. Subtracting the
+inner counters gives a lower bound. Subtracting the outer counters gives
+an upper bound, capped at total off-CPU time. The sampler also checks
+affinity, monotonic counters and agreement with the thread CPU clock,
+allowing 10 ms for a delayed scheduler tick.
+
+The remainder is unclassified. Resume spans can overlap runnable delay
+and CPU work, so subtracting them again would double count time. The
+affinity change covers the whole browser and the Node benchmark child.
+The sampler reports its own synchronous polling CPU across the capture,
+including warmup. This experiment cannot identify which competing thread
+ran or assign a run-queue delay to a particular picture.
+
+### Scanout and replay
+
+The [picture tap](test/guest-pictures.h) compares each CPU scanout's
+buffer pointer, width, stride and height with the previous selection.
+Only a change code leaves the CPU. The video thread snapshots the copy
+counter at each VI `before_present_event`, including skipped duplicates
+and excluding immediate presents. The swap ring's release store publishes
+the corresponding count. The reader acquires the completed prefix and
+joins by VI number, using the last warmup swap as the first baseline.
+
+[Repeat cohorts](test/guest-repeats.mjs) compare fresh and repeated
+fields and their predecessors across period boundaries. A presenter
+duplicate, explicit stale hold, reused scanout target and absence of a
+copy between swaps describe different observations. Reusing a target
+does not establish identical contents. A copy can belong to a different
+target. With early XFB output, scanout can precede much of the CPU work
+in the same field.
+
+### Compiler destinations
+
+In a separate diagnostic replay, the [MSR classifier](test/guest-transitions.h)
+subdivides special-register moves, exception returns and other system
+instructions using the same aligned word as the original exit histogram.
+It decodes the swapped halves of the register field and exports counts,
+site totals and concentration at the busiest one and eight sites per
+group. [Reconciliation](test/guest-boundaries.mjs) checks the subtotals
+against the original classes. The destination is read after the measured
+window. A hit does not identify the preceding branch, measure instruction
+cost or establish that the compiler can safely continue past it.
+
 ## How to qualify a replacement
 
 1. **Establish the baselines.** Keep the [engine and frontend pins](emulatorjs/README.md#phase-3t-dependency-review)

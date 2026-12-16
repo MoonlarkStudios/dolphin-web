@@ -603,6 +603,37 @@ GAMECUBE_DISC="$INPUTS/D.iso" GAMECUBE_STATE="$INPUTS/D.sav" \
   BENCH_REGIONS=diagnostic taskset -c 2,3 node test/benchmark.mjs direct > "$OUT-transition.json"
 ```
 
+### Trace runnable waits and picture repeats
+
+Use the same build, differential checks, five input pairs and Linux GPU
+environment as [the compiler comparison](#compare-guarded-machine-state-writes).
+The scheduler campaign runs in fresh Chromium processes. It requires
+Linux per-task scheduler accounting, readable procfs for those renderers
+and four available physical cores. Choose canonical CPU lists as shown
+by `Cpus_allowed_list`. The second set must include the first pair.
+Keep Chromium's sandbox enabled.
+
+```sh
+node test/playback-suite.mjs run-scheduler "$OUT/schedule" "$INPUTS" 2-3 2-5
+node test/playback-suite.mjs check "$OUT/schedule"
+taskset -c 2-3 node test/playback-suite.mjs run-msr-diagnostic "$OUT/exits" "$INPUTS" D
+node test/playback-suite.mjs check "$OUT/exits"
+```
+
+The [scheduler runner](../compare-scheduler.mjs) sets `BENCH_SCHEDULER=1`
+and wraps each Node child in `taskset`. D runs with both compilers under
+both masks at the beginning and in reverse at the end. The other scenes
+use MSR with both masks and alternate the order within each cadence.
+Do not change the host, probes, test scripts or inputs between launches.
+Each output directory must be new and private. The separate exit diagnostic
+uses both compilers without scheduler sampling. Only MSR subdivides the
+exit classes by register and system instruction.
+
+Compare scheduler bounds, CPU and wall time, picture counts and copy
+patterns. Keep these instrumented runs out of speed comparisons. An absent
+clock or ambiguous thread invalidates the run. See the
+[measurement design](../../ARCHITECTURE.md#phase-5h-scheduler-and-scanout-evidence).
+
 ### Compare guarded machine-state writes
 
 Use the [same five checkpoints and affinity](#compare-direct-playback).
