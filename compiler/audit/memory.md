@@ -6,6 +6,14 @@ bytes. It never needs a live pointer to Dolphin's CPU or RAM.
 
 ## What the current probes account for
 
+The [Phase 5B standalone probe](../../BENCHMARK.md#what-the-regions-ran)
+counted **136.73 MiB in A and 151.21 MiB in B** at module installation.
+These are sums of accepted Wasm byte lengths. There were no drops in
+the measured replays. The browser can retain both source bytes and
+compiled code. Cache storage, active module references, table entries,
+worker memory and peak process memory still require separate accounting.
+Guest cycle coverage does not identify how many installed bytes were used.
+
 The [Phase 4O measurements](../../BENCHMARK.md#phase-4o-compiled-block-entry)
 retained compiled bodies during training and installed up to 128 paths.
 These are the two `entry` execution trials for each scene, excluding

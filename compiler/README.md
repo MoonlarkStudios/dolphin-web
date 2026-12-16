@@ -1,8 +1,10 @@
-# Phase 5A compiler audit
+# PowerPC-to-Wasm compiler
 
-**Use Rust for the new PowerPC-to-Wasm backend.** Start by testing
-whether we can keep guest registers live across one conditional branch.
-Keep Dolphin's analyzer, interpreter and execution services. The
+**Use the inherited region compiler as a performance reference.**
+The [Phase 5B replays](../BENCHMARK.md#phase-5b-region-execution-and-conditional-branches)
+found too few eligible integer fallthroughs to justify starting a Rust
+backend with that optimization. Keep the branch case as a correctness
+fixture. Dolphin owns analysis, interpretation and execution. The Rust
 [workspace prototype](src/lib.rs) is the first implementation. It
 does not yet translate instructions. Playback and package builds
 remain unchanged.
@@ -14,7 +16,7 @@ remain unchanged.
 | [JIT64](audit/jit64.md) | Analyzed PowerPC instructions lowered to x86-64 | A forked register cache can write back the taken exit while retaining values on fallthrough | Compute the values visible on each exit before eliminating writes |
 | [JITArm64](audit/jitarm64.md) | Analyzed instructions lowered to AArch64 | The taken exit can flush registers while keeping the compiler's current bindings | Separate the state a guest observes from the compiler's knowledge of live values |
 | [Browser block JIT](audit/wasm.md#block-jit) | One eligible block or prefix | A complete block returns to the scanner for accounting and link resolution | Reuse its fallback and timing rules |
-| [Optional regions](audit/wasm.md#region-compiler) | Function fragments assembled into region modules | Generated code can continue internally or transfer to another function | Measure actual execution under the current mode guards |
+| [Optional regions](audit/wasm.md#region-compiler) | Function fragments assembled into region modules | Generated code can continue internally or transfer to another function | Measure guest work reached per installed byte under each mode |
 | [Four-block probe](../ARCHITECTURE.md#phase-4m-four-block-gameplay) | Four previously emitted bodies | Each interior transfer checks a live target through an import | Select the compilation unit before emitting its instructions |
 
 Native references use the unpatched Dolphin commit and browser references
@@ -53,23 +55,29 @@ The second operation must never be charged on any of those exits.
    either source range. Check both paths against Dolphin's interpreter,
    including partial progress, invalidation and a stop before fallthrough.
 
-## What to measure before implementing it
+## Phase 5B decision
 
-Phase 5B should test two independent questions with the same checkpoints
-and inputs.
+The [standalone comparison](../test/desktop/README.md#compare-warm-regions-and-count-conditional-branches)
+found 97.66% coverage of non-idle guest cycles in A and 6.31% in B.
+Both scenes installed every cached module. In B, both floating-point
+exception bits were set at every recorded mode refusal. An integer-only
+fallthrough could remove at most 0.103% and 0.289% of compiled entries
+under the [measured restrictions](../ARCHITECTURE.md#phase-5b-compiler-measurements).
 
-- **How much execution can the inherited region compiler cover?** Run
-  the [standalone region comparison](audit/wasm.md#phase-4-evidence-and-phase-5b-checks)
-  first. The two linked hosts do not currently install regions. Report
-  installed bytes, guest cycles actually executed in regions, refusals
-  and exits separately. The sampled floating-point modes in B can exclude
-  even integer work under the current region guards.
-- **How often is the proposed fallthrough useful?** In a separate
-  diagnostic run count eligible starts, taken exits, continued
-  fallthroughs, observable writes and stores that a later overwrite
-  could avoid. Break out disqualifying causes. Compare the estimated
-  savings against the [real-time gap](../BENCHMARK.md#the-cost-of-reaching-real-time)
-  before expanding the instruction set.
+1. Test an opt-in region adapter in the direct host before committing to
+   a new emitter. Verify the build, layout, disc and code identities,
+   limit queued and installed bytes, and preserve ordinary dispatch for
+   unsupported images, stale code or unavailable browser features.
+   The two linked hosts currently install no regions.
+2. For B, measure the cost of mode changes and the work reachable
+   before the next sensitive instruction. A mode-specific path must
+   preserve exception behavior and return to ordinary execution before
+   unsupported operations. Test both exception bits, exact exit state,
+   memory faults, budget exhaustion and invalidation against Dolphin.
+3. Use Rust for bounded analysis of owned snapshots. Compare coverage
+   per installed byte for hot paths with guarded memory operations
+   before building another emitter. A successful tiny integer compiler
+   alone would say little about the workloads measured here.
 
 Use the [matched protocol](../test/desktop/README.md#compare-compiled-block-entry)
 for the direct control. Keep diagnostic runs separate from timings.

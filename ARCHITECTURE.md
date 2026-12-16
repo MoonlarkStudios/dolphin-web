@@ -560,12 +560,10 @@ the engine revision from changes to scheduling or generated code.
    saved guest CPU time but increased slow fields in A. Compare stop
    frequency, restart latency and fresh picture delivery under contention
    before enabling any dispatch shortcut by default.
-2. **Measure region eligibility.** Neither engine-linked host installs
-   ahead-of-time regions. In [scene B](BENCHMARK.md#guarded-single-precision-arithmetic)
-   both floating-point exception bits were set in all sampled calls to the
-   target instructions. This mode prevents entry into the pinned region path.
-   Measure covered guest cycles and entry refusals separately from installed
-   region counts. Preserve the exception checks and cache identity.
+2. **Preserve region eligibility checks.** The [standalone measurements](BENCHMARK.md#what-the-regions-ran)
+   show that installation counts alone cannot predict execution. Neither
+   engine-linked host installs ahead-of-time regions. Preserve exception
+   behavior and cache identity when evaluating an adapter.
 3. **Preserve link validation.** A generated continuation still needs
    the current link. The pinned block cache can rewrite a cell's entry
    through `WriteLinkBlock` without advancing the invalidation epoch.

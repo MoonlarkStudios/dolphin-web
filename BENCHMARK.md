@@ -2,6 +2,204 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5B region execution and conditional branches
+
+**Test region support in the direct host behind an experimental flag.**
+In the standalone WebGPU player the inherited region compiler cut
+emulation-thread CPU time by 52.8–53.3% in A and brought uncapped
+throughput above real time.
+In B the timing difference changed sign. Both linked players still use
+the block compiler. The [integer fallthrough census](#could-one-conditional-fallthrough-cover-enough-work)
+found fewer than three removable dispatches per thousand entries in
+either scene. Keep that example for Rust correctness tests and focus
+performance work on coverage, safe memory operations and mode changes.
+
+### Warm standalone replays
+
+We used [one instrumented build](test/desktop/README.md#compare-warm-regions-and-count-conditional-branches)
+for both arms. F runs off then on, R runs on then off. The groups ran
+A F, B R, B F, A R. Each invocation launched a fresh Chromium 145 on
+two logical CPUs on separate physical cores. The worker used WebGPU,
+off-thread compilation, full idle synchronization and audio. Each
+replay restored the same scene, warmed up for 300 fields and recorded
+six periods of 240 fields. Guest input, arithmetic mode and clocks
+matched. All periods produced 240 fresh guest pictures.
+
+The timing rows use thread tracing with execution diagnostics, CPU
+sampling and the background region sampler disabled. CPU is time
+scheduled on the emulation thread. Wall is elapsed time for 24.024
+emulated seconds. P99 and slow counts refer to field intervals. Slow
+means longer than two nominal fields, about 33.37 ms. Presents are
+worker presentations. Audio counts underruns, and late counts those
+after the first five seconds. Both browser counters include warmup.
+
+| Scene | Order | Regions | CPU s | Wall s | Real time % | P99 ms | Slow | Presents | Audio | Late |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | off | 27.159 | 30.116 | 79.77 | 30.12 | 6 | 1730 | 32 | 0 |
+| A | F | on | 12.828 | 16.425 | 146.26 | 19.82 | 0 | 1229 | 3 | 0 |
+| A | R | on | 12.593 | 16.156 | 148.70 | 20.73 | 0 | 1215 | 7 | 0 |
+| A | R | off | 26.940 | 29.898 | 80.35 | 30.05 | 4 | 1726 | 32 | 3 |
+| B | F | off | 22.984 | 25.097 | 95.72 | 31.30 | 11 | 1681 | 12 | 0 |
+| B | F | on | 23.101 | 25.413 | 94.53 | 31.51 | 12 | 1687 | 9 | 4 |
+| B | R | on | 23.136 | 25.615 | 93.79 | 30.80 | 11 | 1680 | 18 | 0 |
+| B | R | off | 23.549 | 25.855 | 92.92 | 31.02 | 10 | 1698 | 4 | 0 |
+
+In A, enabling regions cut elapsed time by 45.46% in F and 45.96% in R.
+Emulation-thread CPU fell by 52.77% and 53.25%. P99 field duration fell
+in both orders. The ordinary block counter fell from over 362 million
+entries to about 95 thousand. Region execution bypasses that counter.
+
+In B, elapsed time increased by 1.26% in F and decreased by 0.93% in R.
+CPU increased by 0.51% in F and decreased by 1.76% in R. P99 also changed
+direction. Four audio underruns occurred after the first five seconds in
+the enabled F run. A separate disabled A trial had three late underruns.
+These results do not establish an audio improvement.
+
+**Paced check.** One additional enabled run per scene used Dolphin's
+normal speed limit. A reached real time with zero recorded underruns.
+B fell short, with 15 slow fields and 24 early audio underruns.
+These checks are separate from the paired timings. In A the browser
+loaded 143 modules, but the CPU reported one drop and 142 live modules
+(140,595,609 installed bytes) before the first measured field. B had all
+207 installed. Both snapshots were stable throughout each run. There
+was no paced disabled control.
+
+| Scene | Order | Regions | CPU s | Wall s | Real time % | P99 ms | Slow | Presents | Audio | Late |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | paced | on | 13.455 | 23.993 | 100.13 | 20.07 | 0 | 1651 | 0 | 0 |
+| B | paced | on | 22.701 | 25.296 | 94.97 | 35.89 | 15 | 1674 | 24 | 0 |
+
+The standalone counter records Dolphin's fresh guest pictures, independent
+of how often the worker presents them. In A the uncapped enabled player
+presented fewer frames in a shorter interval. Browser samples bracket
+the replay, so these counts cannot identify which guest picture reached
+a display. Neither the input check nor the picture count establishes
+pixel or machine-state equivalence. The separate [direct trace](test/desktop/README.md#trace-repeated-pictures)
+is available only for the branch census here.
+
+### Preparation and memory
+
+The pinned optimizer reads the raw disc header to identify a title.
+The compressed originals booted but did not activate optimization. We
+made temporary full raw copies and compared each digest with Dolphin's
+logical disc digest. Both arms used the same raw copy. We checked file
+identity, size and modification time for each input and pinned build
+digests across the comparisons. The direct diagnostic used the original
+compressed images. We compare speeds only within the standalone player.
+
+Each process ran the cold planner and compiler first, even for the
+disabled arm. We then closed that player, reopened the same origin,
+waited for warm optimization when enabled and allowed three seconds
+before restoring the checkpoint. This compares the two complete warm
+configurations. Cache preparation, boot and pre-restore work are outside
+the timing window. The optimizer may overlap other startup work.
+
+Across the eight unlimited trials the optimizer reported 16.30–18.36 s
+of cold work in A and 18.98–21.55 s in B. The warm optimizer compiled
+zero new modules. The CPU recorded 463–517 ms of installation in A and
+291–297 ms in B, outside the measured periods. These are component
+times. They cannot be added to estimate user-visible startup delay.
+
+These costs matter for a first launch. Accepted Wasm payloads alone
+totaled 136.73 MiB in A and 151.21 MiB in B. See the
+[memory accounting limits](compiler/audit/memory.md#what-the-current-probes-account-for).
+Two orders on one machine and a short paced check cannot establish
+sustained performance or qualify a rollout.
+
+### What the regions ran
+
+Each diagnostic reset the counters on the emulation thread immediately
+before the first measured field. The [CPU probe](test/guest-region.h)
+also snapshots the four cumulative guard counters separately.
+In the diagnostics and all eight unlimited timing runs the browser
+loaded every compiled module from the cold pass. All were installed
+and live at both boundaries. Neither scene recorded an installation
+refusal, HLE refusal, dropped module or change in installed bytes during
+these runs. The separate paced check in A is described above.
+
+| Scene | Planned | Compiled | Deferred | Installed bytes | Mapped entries | Total cycles | Idle skips | Region cycles | Share of non-idle |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 149 | 143 | 6 | 143,367,378 | 149,711 | 11,776,322,961 | 6,422,181,256 | 5,228,917,336 | 97.66% |
+| B | 213 | 207 | 6 | 158,550,967 | 220,910 | 11,702,454,832 | 7,573,483,902 | 260,608,136 | 6.31% |
+
+The cycle columns use changes in Dolphin's instruction budget, including
+slice overshoot. Region share divides cycles charged inside region calls
+by total cycles less idle skips. The separate guest clock advanced
+11,675,664,000 ticks in both diagnostics. Coverage describes guest work.
+Host CPU savings must come from the clean timing runs.
+
+| Scene | Outer calls | No entry | Stops | Block chain breaks | Region chains | Missing target | Chain refused | Mode refusals |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 4,455,980 | 4,122 | 16,035 | 629,402 | 80,092,981 | 598,583 | 1 | 0 |
+| B | 233,773 | 4,809 | 0 | 186,810 | 762,284 | 182,004 | 0 | 291,021 |
+
+A block chain breaks when a region could take over. One outer call can
+chain many times. Neither diagnostic recorded a chain budget exit or
+filter false hit. In B, both FE0 and FE1 were set on every mode refusal.
+The reasons overlap. Neither little-endian mode nor disabled paired
+loads contributed. The mode check precedes the exact lookup, so these
+refusals cannot identify the number of additional executable regions
+or prove which check alone limited coverage. Keep the
+[exception and mode guards](compiler/audit/wasm.md#region-compiler).
+
+### Could one conditional fallthrough cover enough work?
+
+**Defer the integer-only pair as a performance project.** Two direct
+census runs per scene measured the [proposed subset](compiler/README.md#first-candidate)
+in A, B, B, A order. The census suppresses its speed and keeps the
+existing compiler and static resolver in control. The tables give
+arithmetic means of the two counts. Branches refer to descriptor tails,
+including bodies that may have stopped early.
+
+| Scene | Compiled entries | Full descriptors | Branch tails | Control excluded | Memory | Floating point | Other | Eligible |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 362,953,162 | 361,923,446 | 175,460,616 | 6,628,681 | 136,923,804 | 210,631 | 55,568 | 31,641,932 |
+| B | 321,834,609.5 | 321,799,919.5 | 156,370,011 | 3,993,997 | 138,621,071.5 | 105,546 | 178,578 | 13,470,818.5 |
+
+Memory was the first exclusion for 78.0% of branch tails in A and 88.6%
+in B. This does not imply that adding loads alone would admit those
+blocks. Other exclusions can apply to the same body.
+
+| Scene | Taken | Fallthrough | Out of budget | Unsafe | Unlinked | Partial target | Complex target | Continued | Disjoint |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 23,867,935 | 7,773,997 | 2,491 | 146,498 | 66 | 2,310,430 | 4,935,361 | 379,151 | 375,340 |
+| B | 8,566,420.5 | 4,904,398 | 1,908 | 152,292 | 57 | 2,230,647.5 | 1,588,197 | 931,296.5 | 931,296.5 |
+
+Neither scene had a separate stop on an eligible fallthrough.
+[Unsafe boundaries](ARCHITECTURE.md#phase-5b-compiler-measurements)
+include pending exceptions, helper activity and incompatible modes.
+A continuation needs a complete, supported successor on an existing
+live static link. Compiling across currently unlinked edges or stopping
+inside the second block would change the question.
+
+| Scene | Disjoint / all entries | Dirty GPR writes | Forwardable loads | Overwritten before load | Overwritten / dirty |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A | 0.103% | 857,089 | 41,602 | 193,470 | 22.57% |
+| B | 0.289% | 2,823,935.5 | 573,297 | 1,182,929 | 41.89% |
+
+The register counts include overlapping continuations. Each dirty source
+register counts once per edge. A later overwrite can eliminate the first
+store only along the continuation. Early exits still need the value.
+The disjoint column estimates how many dispatches a two-block compiler
+could remove at most under these restrictions.
+
+The [Phase 4O](#phase-4o-compiled-block-entry) `both` controls used the same
+direct engine bytes, original input files and replay. Divide the earlier
+wall deficit by the disjoint count to estimate the savings needed from
+each pair, assuming every CPU nanosecond saved reduces elapsed time by
+one nanosecond. That requires **15,816–15,859 ns** per pair in A and
+**913–923 ns** in B. Even a 5% CPU reduction would need 3,457–3,472 ns
+and 1,162–1,164 ns respectively. The earlier thread CPU time spread
+over all entries averaged about 72 ns and 67 ns. These are scale
+estimates. We did not time individual pairs or implement a new emitter.
+
+All four census runs also matched the controls and standalone diagnostics
+on input, clocks, fused arithmetic and fresh pictures. The direct picture
+trace recorded 5,760 fresh fields with no duplicates, missing output or
+pending pictures. It recorded no GPU readbacks, missing pipelines,
+missing bind groups or skipped draws. No audio underruns occurred after
+the first five seconds in those four runs.
+
 ## Phase 4O compiled block entry
 
 **Keep ordinary dispatch as the default.** Reusing the decoded callback
