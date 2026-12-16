@@ -72,6 +72,96 @@ executed more than eight times as many returns as the miss observer
 saw. Entry by other paths matters. The counts cannot be paired or
 subtracted to establish exactly which lookups executed.
 
+### Which bits changed on D
+
+The original probe established that EE alone never explained a projected
+restore. We added [MSR change counters](ARCHITECTURE.md#observing-return-from-interrupt)
+and repeated the D diagnostic once on four cores and once on two. Each
+supplement matched the corresponding input trace, guest clocks, compiler
+plan and CPU allocation. These two replays are separate from the first
+12 diagnostics and supply no timing data.
+
+| Cores | Population | Total | Set only RI | Set RI and toggle EE | Other changes | Bits changed at least once |
+| ---: | --- | ---: | ---: | ---: | ---: | --- |
+| 2 | Projected at miss | 19,412,668 | 19,372,080 | 11,623 | 28,965 | RI, EE, FP |
+| 2 | Executed | 19,511,560 | 19,383,848 | 11,630 | 116,082 | RI, EE, FP, IR, DR |
+| 4 | Projected at miss | 19,393,009 | 19,360,841 | 11,001 | 21,167 | RI, EE, FP |
+| 4 | Executed | 19,483,312 | 19,372,427 | 11,005 | 99,880 | RI, EE, FP, IR, DR |
+
+**Setting only the recoverable interrupt bit (RI) accounted for 99.35%
+of executed returns on two cores and 99.43% on four.** Both execution
+samples also included changes to the floating-point enable bit (FP)
+and the instruction and data translation bits (IR and DR). The union
+of changed bits does not say how often they changed together.
+
+### Next compiler experiment
+
+Test a terminal, single-instruction `rfi` block first. It could avoid
+an interpreter detour while still returning to ordinary dispatch.
+Keep privilege checks, saved-register masks, pending interrupt timing,
+page-table updates and guest cycle accounting intact. Use Dolphin's
+existing handling for state changes outside the verified case.
+Require differential checks of mode-dependent state as well as MSR,
+PC and NPC before testing gameplay. Direct chaining to SRR0 would
+require separate validation. Keep this work independent of the
+[first ROMD demo](ARCHITECTURE.md#first-romd-integration-checkpoint).
+
+### Two and four physical cores
+
+The [paired runner](test/desktop/README.md#trace-region-dispatch-returns)
+used fresh hardware WebGPU sessions in Chromium 145. The timing campaign
+ran the unchanged `region-xer` compiler. The separate diagnostic campaign
+reversed the order of each CPU pair. Both campaigns checked the guest
+thread's actual affinity, input trace, guest clocks, compiled plan and
+picture coverage. The scheduler sampler shared the same allocation.
+Neither campaign produced a speed score.
+
+CPU, wall time and the estimated bounds on runnable wait are mean
+milliseconds per measured field. Wait is part of wall time. P99 is
+the 99th percentile field duration in milliseconds. Slow counts fields
+over 33.37 ms. Fresh counts new guest pictures in 1,440 fields.
+C and E expect 120 in each 240-field period.
+
+| Scene and pass | Cores | CPU | Wall | Runnable wait | P99 | Slow | Fresh |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 2 | 9.31 | 16.68 | 2.63–2.64 | 24.71 | 1 | 1,440 |
+| A | 4 | 9.14 | 16.68 | 0.09–0.10 | 20.57 | 0 | 1,440 |
+| B | 2 | 7.27 | 16.69 | 2.20–2.22 | 27.83 | 4 | 1,440 |
+| B | 4 | 7.40 | 16.68 | 0.04–0.04 | 24.27 | 3 | 1,440 |
+| C | 2 | 5.29 | 16.68 | 1.90–1.90 | 34.92 | 48 | 720 |
+| C | 4 | 5.34 | 16.68 | 0.06–0.06 | 28.72 | 1 | 720 |
+| D 1 | 2 | 15.71 | 19.18 | 3.22–3.24 | 33.27 | 14 | 1,436 |
+| D 1 | 4 | 15.24 | 16.68 | 0.04–0.04 | 19.12 | 0 | 1,440 |
+| D 2 | 2 | 15.48 | 18.94 | 3.18–3.20 | 31.50 | 9 | 1,437 |
+| D 2 | 4 | 15.14 | 16.68 | 0.07–0.07 | 19.62 | 0 | 1,440 |
+| E | 2 | 10.70 | 16.73 | 0.93–0.94 | 28.87 | 3 | 720 |
+| E | 4 | 10.50 | 16.68 | 0.07–0.07 | 27.69 | 1 | 720 |
+
+D met its 16.68 ms field budget on four cores with no slow fields or
+repeats. With two cores, roughly 3.2 ms per field went to runnable
+wait and seven pictures repeated across the two passes. Every repeat
+selected the preceding scanout target. C reached its expected picture
+count on both allocations, yet had 48 slow fields on two cores and
+one on four. The other scenes have one observation per allocation.
+These are short direct-host measurements. Browser display delivery,
+audio continuity, EmulatorJS performance and native parity require
+separate tests.
+
+### Verification
+
+The [differential suite](test/region-return-cases.mjs) matched the
+interpreter on 138 return cases per floating-point result flag setting
+for the original campaign and 141 after adding the RI breakdown. The
+XER, MSR and FE suites matched on 996, 511 and 106 cases per setting.
+The [block oracle](test/guest-oracle.mjs) matched 322 programs per
+fused-arithmetic setting on the direct baseline and all five probes.
+
+All 24 reports passed the combined offline check. Their summaries
+matched the separate campaign outputs. The extended reader reproduced
+those reports and the archived 5F–5I summaries. The two supplemental
+replays passed strict validation with the new counters. No default
+compiler or player setting changed.
+
 ## Phase 5I guarded mtxer
 
 **The guarded XER write reduced emulation-thread CPU time on D by
