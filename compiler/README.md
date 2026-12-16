@@ -84,6 +84,22 @@ and elapsed time in both orders, tail field duration, audio continuity
 and [memory by owner](audit/memory.md). Keep a candidate experimental
 if its benefit reverses with order or costs playback quality.
 
+## Guarded region experiment
+
+The [Phase 5D probe](../ARCHITECTURE.md#phase-5d-floating-point-exception-modes)
+extends the pinned compiler under an explicit execution contract. This
+is separate from the direct region demo. A mode restriction at a hot
+entry can outweigh the cost of dispatch itself. Measure region cycles,
+live code and elapsed time together, and keep the block interpreter
+available at the first unsupported instruction.
+
+The [assembled-region tests](../test/region-fe-oracle.mjs) use small
+PowerPC programs with no commercial game assets. They cover more than
+individual arithmetic instructions. For example, a conversion sets
+an inexact flag inside a region, then a guest instruction enables that
+exception. Resuming one instruction too late would miss the trap.
+The test checks the exception vector and saved state against Dolphin.
+
 ## Verify the Rust workspace
 
 The dependency-free crate borrows one caller-supplied buffer. It checks

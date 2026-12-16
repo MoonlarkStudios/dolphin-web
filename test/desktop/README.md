@@ -469,6 +469,65 @@ and reported drops during the 1,440 fields. Substitute the pair in the same
 order in the comparison to recheck eligibility. Keep these runs separate
 from the primary timings. The ordinary profile includes warmup.
 
+### Compare guarded floating-point regions
+
+Start with the [direct setup](#compare-direct-region-execution), including
+the raw disc, matching checkpoint, private output directory, browser
+and CPU affinity. Pick a picture cadence from independent baseline
+replays **before** comparing builds. Use `full` for 240 new pictures per
+240 fields and `half` for 120. The latter requires the other 120 fields
+per period on average to be explicit duplicate decisions. A pending or
+missing picture fails either comparison.
+
+```sh
+npm run build:direct-regions
+npm run build:browser-dispatch -- region-fe regions region-modes both
+node test/guest-oracle.mjs --direct both regions region-fe region-modes
+npm run test:region-fe
+
+run_direct_region() {
+  BENCH_PROFILE=guest BENCH_TRACE=1 BENCH_HOLD_A=1 BENCH_PICTURES=1 \
+    BENCH_CONTROL=sync-idle BENCH_VARIANT="$1" BENCH_REGIONS="$2" \
+    taskset -c 2,3 node test/benchmark.mjs direct > "$OUT/$3.json"
+}
+observe_region() {
+  BENCH_DISPLAY=1 BENCH_QUEUE=observe run_direct_region "$1" on "$2"
+}
+cadence=full
+run_direct_region region-fe diagnostic fe-diag
+observe_region regions base-1
+observe_region region-fe fe-1
+observe_region region-fe fe-2
+observe_region regions base-2
+run_direct_region regions diagnostic base-diag
+node test/compare-region-fe.mjs compiler "$cadence" \
+  "$OUT/base-1.json" "$OUT/fe-1.json" "$OUT/fe-2.json" "$OUT/base-2.json" \
+  "$OUT/base-diag.json" "$OUT/fe-diag.json"
+
+observe_region region-fe queue-base
+BENCH_DISPLAY=1 BENCH_QUEUE=bounded run_direct_region region-fe on queue-bounded
+node test/compare-region-fe.mjs queue "$cadence" "$OUT/queue-base.json" "$OUT/queue-bounded.json"
+```
+
+Reverse pair order between scenes. The compiler comparison expects the
+baseline-first pair first, regardless of execution order. It checks plan
+consistency within each variant because the two compilers can emit
+different entries. Both variants enable region execution. `region-fe`
+is a probe available only in the direct benchmark. Its separate
+[region oracle](../region-fe-oracle.mjs) checks CPU state, memory, PC,
+NPC and cycle budget against Dolphin. Run it before replay.
+
+Use the final two trials to investigate the presenter independently.
+The [queue probe](../display-queue.mjs) runs in the Playwright worker
+only. It distinguishes rejected submissions, queue drops and hidden-tab
+losses. Report how long frames waited alongside the rate of new pictures.
+
+For broader coverage, add a checkpoint with a moving camera and frequent
+scene transitions, then one with a sustained outdoor view. Verify the
+input script actually exercises the desired scene. Startup and menu
+surveys cannot substitute for these comparisons. Keep checkpoints,
+images, identifiers and individual replay logs private.
+
 ### Compare timer policies
 
 Use the local disc, raw state and hardware setup above. Build the direct

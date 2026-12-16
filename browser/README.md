@@ -61,6 +61,8 @@ Inspect `declined`, `invalid` and `stale` for skipped submissions.
 Run `npm run test:direct-regions` with `GAMECUBE_DISC` set to a supported
 raw image and again with an RVZ to check both paths. For controlled
 timings use the [direct replay protocol](../test/desktop/README.md#compare-direct-region-execution).
+The [floating-point experiment](../test/desktop/README.md#compare-guarded-floating-point-regions)
+requires the separate benchmark engine. Neither demo enables it.
 
 ## Runtime ownership
 

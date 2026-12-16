@@ -112,6 +112,12 @@ Give these exit protocols distinct types in Rust.
   `EmitFpFastPathMsrCondition` emits constant true for region code
   (C 4224–4236). Dropping the entry restriction alone would break
   that assumption, even if every sampled FPSCR enable bit was clear.
+  The [separate probe](../../ARCHITECTURE.md#phase-5d-floating-point-exception-modes)
+  keeps every enable clear for the full span. See
+  `Interpreter/Interpreter_FPUtils.h` lines 28–50 for the FEX summary,
+  `PPCTables.cpp` lines 235–236, 369–370 and 445–453 for the excluded
+  control operations and C 15137–15165 for prefix reanalysis. These
+  two paths are relative to Dolphin's PowerPC directory.
 
 ## Phase 4 evidence and Phase 5B checks
 

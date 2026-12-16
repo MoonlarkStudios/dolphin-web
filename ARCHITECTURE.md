@@ -602,6 +602,37 @@ the engine revision from changes to scheduling or generated code.
    a replacement covers same-epoch rewrites, helper invalidation,
    signed cycle limits and partial faults.
 
+## Phase 5D floating-point exception modes
+
+The [direct probe](browser/target.cmake) reserves variant 23 for
+`region-fe`. The ordinary compiler, both demo builds and the scanner
+keep their original mode restrictions. The new code changes the
+compiler identity and salts the layout hash so the engine rejects old
+modules at installation. The [Rust transfer policy](compiler/src/regions.rs)
+continues to bound submissions. Dolphin owns PowerPC exception semantics.
+
+* **Admission.** With either MSR.FE bit set, entry requires a clear FPSCR
+  exception enable mask, clear FEX and no pending CPU exception. Existing
+  endian, translation, performance monitor, XER and paired-single checks
+  remain. The shared predicate covers entry, block chaining decisions
+  and both cached and uncached region links. Lazy FPU checks still apply.
+* **Translation.** Arithmetic can set sticky flags. Dolphin computes
+  FEX from those flags and the individual enables. To keep the enables
+  fixed, the [staged compiler](emulatorjs/patches/CachedInterpreter.cpp.patch)
+  cuts the prefix before every `OpType::SystemFP` and `FL_SET_MSR`
+  operation, including inline helpers. This also applies when FE is
+  clear. Reanalysis restores register liveness at the new boundary.
+  Ordinary dispatch handles the writer and any exception it triggers.
+* **Verification.** The [differential tests](test/region-fe-oracle.mjs)
+  check the 248-word state including scratch memory and exception
+  registers, plus NPC and downcount. They exercise both FPRF settings,
+  sticky exceptions, targeted control operations, MMU refusal, chain
+  caching and invalidation. Revisit the instruction classification and
+  exception summary in the pinned port on upgrades.
+
+The [replay protocol](test/desktop/README.md#compare-guarded-floating-point-regions)
+keeps compiler, presentation and diagnostic comparisons separate.
+
 ## How to qualify a replacement
 
 1. **Establish the baselines.** Keep the [engine and frontend pins](emulatorjs/README.md#phase-3t-dependency-review)

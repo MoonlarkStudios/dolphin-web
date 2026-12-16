@@ -2,6 +2,133 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5D guarded floating-point regions
+
+**B reached real time in both run orders.** Emulation-thread CPU
+time fell by about 52%. A and C were already paced at real time.
+A used slightly more CPU and C changed direction between pairs.
+Keep this a direct benchmark option. The short runs do not establish
+native parity, sustained audio quality or game-wide correctness.
+
+### Compiler comparison
+
+Base is the Phase 5C region compiler. FE is the [guarded probe](ARCHITECTURE.md#phase-5d-floating-point-exception-modes).
+Both use region execution, combined block dispatch, fast exits and
+the same Rust admission policy. We changed only the compiler and its
+entry checks. The comparison used the [direct protocol](test/desktop/README.md#compare-guarded-floating-point-regions)
+on the same two physical cores, with fresh Chromium 145 processes and
+hardware WebGPU. Each run prepared the disc in memory, restored the
+same checkpoint for that scene, warmed for 300 fields and measured
+1,440 fields, or 24.024 emulated seconds. We checked input file
+identities, engine digests, controller replay, arithmetic and clocks.
+
+A and B delivered 240 fresh guest pictures every 240 fields. The
+additional C checkpoint has a different cadence. An independent
+off/on pair with the previous engine yielded 120 in every period.
+We required that rate in advance, with 720 fresh pictures and 720
+explicit duplicates per run. Missing or pending pictures fail every
+scene. In the exploratory C pair ordinary block execution took 17.60
+CPU seconds and the Phase 5C regions took 7.62. Both reached real time.
+
+F runs Base then FE. R runs FE then Base. Pairs ran B F, A R, C F, C R,
+A F, B R. Both arms recorded presentation counters. CPU is time
+scheduled on the emulation thread. Slow counts field intervals over
+33.37 ms. Canvas counts new picture tags submitted by the worker.
+Rejects occur before queue admission. Drops occur in the queue,
+including repeated tags. These windowed counters use the reporting
+swap timestamp, so the picture queued for one boundary can appear
+on the other side. Audio counts output underruns including warmup,
+and late counts the subset after five seconds.
+
+| Scene | Order | Build | CPU s | Wall s | Real time % | Field p99 ms | Slow | Canvas | New/s | Rejects | Drops | Audio | Late |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | Base | 12.970 | 24.025 | 100.00 | 24.31 | 2 | 1313 | 54.65 | 57 | 69 | 260 | 0 |
+| A | F | FE | 13.050 | 24.025 | 100.00 | 25.25 | 0 | 1311 | 54.57 | 59 | 69 | 264 | 0 |
+| A | R | FE | 13.207 | 24.023 | 100.01 | 24.68 | 1 | 1323 | 55.07 | 74 | 43 | 284 | 0 |
+| A | R | Base | 13.013 | 24.016 | 100.03 | 25.73 | 0 | 1313 | 54.67 | 75 | 52 | 228 | 0 |
+| B | F | Base | 21.644 | 24.926 | 96.38 | 31.41 | 11 | 1333 | 53.48 | 38 | 69 | 35 | 0 |
+| B | F | FE | 10.352 | 24.027 | 99.99 | 27.70 | 3 | 1352 | 56.27 | 44 | 45 | 72 | 0 |
+| B | R | FE | 10.369 | 24.018 | 100.03 | 27.39 | 7 | 1344 | 55.96 | 38 | 58 | 88 | 0 |
+| B | R | Base | 21.543 | 25.257 | 95.12 | 30.60 | 10 | 1365 | 54.04 | 30 | 44 | 31 | 0 |
+| C | F | Base | 7.603 | 24.024 | 100.00 | 35.84 | 67 | 719 | 29.93 | 43 | 43 | 215 | 0 |
+| C | F | FE | 7.482 | 24.024 | 100.00 | 36.39 | 57 | 719 | 29.93 | 32 | 46 | 219 | 0 |
+| C | R | FE | 7.856 | 24.027 | 99.99 | 35.27 | 63 | 719 | 29.93 | 27 | 28 | 215 | 0 |
+| C | R | Base | 7.501 | 24.024 | 100.00 | 36.93 | 75 | 718 | 29.89 | 37 | 25 | 215 | 0 |
+
+* In B, FE cut CPU by 52.17% in F and 51.87% in R. Wall time fell
+  3.61% and 4.91%. Fewer fields ran long in both pairs. Early audio
+  underruns increased. The worker submitted more fresh pictures per
+  second in both orders but fewer over the full R replay.
+* A used 0.62% and 1.49% more CPU. Splitting regions at control
+  instructions also affects code running with FE clear.
+* In C the CPU change ranged from a 1.59% saving to a 4.74% increase.
+  The worker submitted 718–719 fresh pictures. A dropped repeat in
+  this scene need not represent a lost unique picture.
+
+### How much work moved into regions
+
+Separate diagnostic runs counted guest cycles in regions as a share
+of total downcount less idle skips. Refusals count outer attempts.
+The last two columns overlap. Module counts match even when the
+generated entry maps differ. All compiled modules were accepted,
+installed and live, with no module drops. Code MiB count submitted
+Wasm payloads and exclude VM overhead.
+
+| Scene | Build | Modules | Mapped PCs | Code MiB | Region cycles | Non-idle % | Refusals | FE0 | FE1 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | Base | 143 | 149711 | 136.73 | 5228917336 | 97.66 | 0 | 0 | 0 |
+| A | FE | 143 | 149711 | 136.72 | 5227364172 | 97.63 | 0 | 0 | 0 |
+| B | Base | 207 | 220910 | 151.21 | 260591490 | 6.31 | 297261 | 297261 | 297261 |
+| B | FE | 207 | 220907 | 151.20 | 4012758741 | 97.19 | 41282 | 41282 | 41282 |
+| C | Base | 113 | 102819 | 80.49 | 5141279322 | 92.61 | 0 | 0 | 0 |
+| C | FE | 113 | 102814 | 80.48 | 5141000664 | 92.60 | 0 | 0 | 0 |
+
+B moved from 6.31% to 97.19% active cycle coverage. When the exception
+enable mask and FEX are clear, the probe can continue through arithmetic
+even with the FE bits set. It stops before FPSCR control or MSR writes
+so ordinary dispatch can deliver an exception at the right instruction.
+The [assembled-region oracle](test/region-fe-oracle.mjs) matched Dolphin
+in 106 cases with FPRF enabled and 106 with it disabled. These are
+synthetic comparisons. Matched picture counts alone cannot verify
+gameplay state or pixels.
+
+### Presentation queue experiment
+
+A separate pair per scene kept FE fixed. Observe uses the pinned
+queue policy. Bounded lets the older of two waiting pictures go first
+if the presenter would otherwise discard it to catch up and its age
+is within 1.5 refresh intervals, capped at 25 ms. The change leaves
+intentional game pacing and the late-frame path alone. We measured
+submission gaps over 50 ms, decisions changed (Kept) and time from
+enqueue to canvas submission. Catch-up is a subset of queue drops.
+No encoder counts rejected submissions for which the renderer had no
+command encoder. The measurement does not infer whether an earlier
+drain submitted the matching texture.
+
+| Scene | Policy | Canvas | New/s | Gaps | Drops | Catch-up | Rejects | No encoder | Kept | Wait p99 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | observe | 1323 | 55.09 | 2 | 52 | 51 | 65 | 65 | 0 | 18.11 |
+| A | bounded | 1367 | 56.91 | 1 | 6 | 2 | 66 | 66 | 286 | 23.55 |
+| B | observe | 1349 | 56.15 | 2 | 47 | 47 | 44 | 44 | 0 | 18.70 |
+| B | bounded | 1384 | 57.6 | 1 | 13 | 10 | 44 | 44 | 215 | 24.33 |
+| C | observe | 720 | 29.97 | 23 | 18 | 18 | 31 | 31 | 0 | 17.31 |
+| C | bounded | 718 | 29.89 | 10 | 5 | 4 | 27 | 27 | 192 | 22.85 |
+
+A and C ran bounded first. B ran observe first. Bounded reduced queue
+drops but increased p99 queue wait. In A and B the worker submitted
+44 and 35 additional fresh pictures respectively. In C, many submitted
+tags repeat. Bounded delivered two fewer fresh pictures despite fewer
+drops. This is a single pair per scene. Queue wait does
+not measure end-to-end input latency.
+
+All pre-queue rejections in these pairs came from the missing encoder
+path. The decoder can end a drain between a backbuffer pass and its
+present command. Investigate whether the **same** texture was submitted
+successfully in the previous drain. Do not treat every missing encoder
+as success. A restore, a new pass or a different device could invalidate
+the earlier submission. Keep ordinary presentation unchanged until the
+ownership and latency checks hold across longer runs.
+
 ## Phase 5C direct region execution
 
 **Keep the [direct region build](browser/README.md#experimental-region-compilation)
