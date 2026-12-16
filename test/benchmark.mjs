@@ -58,7 +58,7 @@ const controls = new Map([['inline-jit', ['webgpu']]]);
 for (const key of gpuBudgets.keys()) controls.set(key, directTargets);
 if (guest) {
   controls.set('unlimited', ['webgpu']);
-  controls.set('sync-idle', ['webgpu']);
+  controls.set('sync-idle', ['webgpu', 'direct']);
   for (const key of [...guestControls.keys(), ...dispatchVariants.keys(), 'replay-4'])
     controls.set(key, ['emulatorjs-worker']);
 }
@@ -164,10 +164,20 @@ function directAssets() {
   const setup = 'globalThis.dolphinGuestTrace=' + traceGuest + ';globalThis.dolphinRecovery=' + recovery +
     ';globalThis.dolphinPictures=' + pictures + ';\n';
   const body = Buffer.concat([Buffer.from(setup), js]);
-  return {symbols, assets:new Map([
-    [directEntry, {body, headers, contentType:'text/javascript'}],
+  const script = {body, headers, contentType:'text/javascript'};
+  const assets = new Map([
+    [directEntry, script],
     ['/player/engine.wasm', {body:wasm, headers, contentType:'application/wasm'}]
-  ])};
+  ]);
+  if (control === 'sync-idle') {
+    // Pass the fork's existing module option before CoreInit. Keep both
+    // the generated glue and the ordinary runtime unchanged. The probe
+    // reads the active config back at the end of replay.
+    assets.set('/player/probe.js', script);
+    assets.set(directEntry, {headers, contentType:'text/javascript', body:
+      "import create from './probe.js'; export default options => create({...options, dolphinSyncOnSkipIdle:true});"});
+  }
+  return {symbols, assets};
 }
 
 async function trial(target, url, browser) {

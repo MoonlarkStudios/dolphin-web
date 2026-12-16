@@ -90,6 +90,7 @@ test('browser dispatch builds are isolated from demos, standalone and RetroArch 
   const options = {guest:true, targets:['direct']};
   for (const [name, mode] of [['block', 8], ['exit', 9], ['both', 10]]) {
     assert.deepEqual(guestVariant(name, options), {mode, linked:true});
+    assert.deepEqual(guestVariant(name, {...options, control:'sync-idle'}), {mode, linked:true});
     assert.equal(browserDirectory(true, name), 'libretro-build/browser-probe-' + name + '/');
     assert.throws(() => browserDirectory(false, name), /variant/);
     for (const change of [{guest:false}, {targets:['emulatorjs-worker']}, {targets:['webgpu']},
@@ -205,6 +206,22 @@ test('picture attribution requires an explicit direct trace and a rebuilt probe'
   assert.throws(() => guestMetrics(data, 0, {...opts, marks:undefined}), /picture probe/);
   assert.throws(() => guestMetrics(data, 0, {...opts, expectedRecovery:undefined}), /picture probe/);
   assert.throws(() => guestMetrics(data, 0, opts), /picture boundaries/);
+});
+
+test('direct idle synchronization keeps host pacing and must be confirmed by Dolphin', () => {
+  const data = {...replay(0), recovery:false, dispatch:10};
+  for (const s of data.samples) s.emitted = {modules:0, ops:0, bytes:0, body:0, gprs:0};
+  const options = {linked:true, expectedRecovery:false, pacing:'sync-idle',
+    variant:guestVariant('both', {targets:['direct'], guest:true, control:'sync-idle'})};
+  assert.throws(() => guestMetrics(data, 0, options), /GPU synchronization/);
+  data.syncOnIdle = true;
+  const {guest} = guestMetrics(data, 0, options);
+  assert.equal(guest.speed, 0);
+  assert.equal(guest.syncOnIdle, true);
+  assert.throws(() => guestMetrics(data, 0, {...options, pacing:undefined}), /GPU synchronization/);
+  assert.throws(() => guestMetrics(data, 0, {...options, pacing:'unlimited'}), /speed limit/);
+  assert.throws(() => guestMetrics({...data, recovery:undefined}, 0,
+    {linked:true, pacing:'sync-idle'}), /GPU synchronization/);
 });
 
 test('unlimited standalone replay rejects a speed cap, missing probe or throttle sleep', () => {

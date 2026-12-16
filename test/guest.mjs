@@ -23,8 +23,8 @@ export const dispatchVariants = new Map([
 export function guestVariant(name, {guest, targets, control}) {
   if (name === undefined) return dispatchVariants.get(control);
   if (browserVariants.has(name)) {
-    if (!guest || targets.length !== 1 || targets[0] !== 'direct' || control !== undefined)
-      throw Error('Use this BENCH_VARIANT only with a direct guest replay and no pacing control');
+    if (!guest || targets.length !== 1 || targets[0] !== 'direct' || ![undefined, 'sync-idle'].includes(control))
+      throw Error('Use this BENCH_VARIANT only with a direct guest replay and optional sync-idle control');
     return browserVariants.get(name);
   }
   const variant = standaloneVariants.get(name);
@@ -171,9 +171,10 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   // In both engine-linked builds the frontend owns pacing at zero Dolphin throttle.
   const unlimited = pacing === 'unlimited';
   const sync = unlimited || pacing === 'sync-idle';
-  if ((linked && sync) || speed !== (linked || unlimited ? 0 : 1))
+  if ((linked && unlimited) || speed !== (linked || unlimited ? 0 : 1))
     throw Error('Unexpected Dolphin speed limit. Rebuild the guest profile.');
-  if (syncOnIdle !== sync) throw Error('Unexpected guest GPU synchronization');
+  if (syncOnIdle !== sync || (linked && sync && !direct))
+    throw Error('Unexpected guest GPU synchronization');
   const expectedMask = control & 1 ? 0 : (0x8270000 | (control & 4 ? 1 << 28 : 0));
   if (mask !== expectedMask || ![0, 1].includes(fused) || ((control & 2) && fused))
     throw Error('Guest JIT configuration mismatch');

@@ -73,8 +73,8 @@ The runner checks the probe digest before substitution in a fresh Playwright
 context. Only this context sees the instrumented engine. The direct host and
 the EmulatorJS worker budget fields externally with Dolphin's throttle off.
 Both report the guest CPU clock, break and resume marks, and code generation
-counters. The direct target supports ordinary and trace runs. It has no CPU
-sampling or uncapped mode.
+counters. The direct target supports ordinary, traced and CPU-sampled
+runs with host pacing.
 
 Use the six guest intervals for speed and CPU comparisons. The browser profile
 also observes swaps and AudioWorklet underrun events after restore, including
@@ -177,6 +177,65 @@ comparisons. Clear any other `BENCH_*` variables before running.
 ```sh
 BENCH_PROFILE=guest BENCH_TRACE=1 BENCH_HOLD_A=1 BENCH_VARIANT=both taskset -c 2,3 node test/benchmark.mjs direct
 BENCH_PROFILE=guest BENCH_TRACE=1 BENCH_HOLD_A=1 BENCH_VARIANT=both BENCH_RECOVERY=1 taskset -c 2,3 node test/benchmark.mjs direct
+```
+
+### Trace repeated pictures
+
+Use the same local disc, checkpoint and hardware setup as the timer tests.
+Build with `npm run build:direct` and `npm run build:browser-dispatch`.
+Run a single instrumented direct player in a fresh browser each time.
+
+```sh
+unset BENCH_CPU BENCH_CONTROL BENCH_RECOVERY BENCH_SECONDS BENCH_SEGMENTS
+export BENCH_PROFILE=guest BENCH_HOLD_A=1 BENCH_TRACE=1 BENCH_VARIANT=both
+BENCH_PICTURES=1 taskset -c 2,3 node test/benchmark.mjs direct
+BENCH_PICTURES=1 BENCH_CPU=1 taskset -c 2,3 node test/benchmark.mjs direct
+BENCH_PICTURES=1 BENCH_CONTROL=sync-idle taskset -c 2,3 node test/benchmark.mjs direct
+```
+
+Use two distinct physical cores or omit `taskset` for unrestricted runs.
+Repeat in reverse order. The first command traces the guest thread. The
+second also samples V8 stacks on that thread. The third asks Dolphin to
+flush queued graphics work before skipping idle cycles. The browser still
+paces the guest. The runner checks the active settings after restore.
+All three turn on the port's swap diagnostics, including extra EFB timing.
+Keep the raw results private and use these runs for diagnosis only.
+
+`guest.thread.pictures` groups fields by the output the guest requested.
+
+| Group | Meaning |
+| --- | --- |
+| `fresh`, `duplicate` | The swap selected a changed or repeated XFB respectively. |
+| `noOutput`, `pending` | The field issued no output, or its swap was unfinished at capture end. |
+| `beforeFresh`, `afterFresh`, `beforeDuplicate`, `afterDuplicate` | Adjacent fields within the measured window. These overlap the four primary groups. |
+
+Use `fields` for average CPU time, guest idle cycles and block counts.
+Use `observedSwaps` for video statistics. `behind` counts swaps pulled
+while the video thread was short of the FIFO target. `held` counts
+explicit reuse of the last picture to avoid showing a stale buffer.
+`late` counts swaps still unpublished at the end of their source field
+that finished during capture. `copies` counts XFB copy events observed
+during the interval, which can belong to a different output.
+
+The single-player runner returns diagnostics even when fresh pictures
+fall short. Use the existing [picture checks](metrics.mjs) on each
+period before making speed comparisons. The asynchronous presentation
+counter can differ at a boundary from the count by source field.
+
+For example, redirect the first and third commands to two private JSON
+files outside the repository. Check the input, clock, arithmetic and
+picture counts before comparing the pair. A rejected pair can still
+help diagnose repeated output.
+
+```sh
+node --input-type=module - /path/to/trace.json /path/to/sync.json <<'JS'
+import {readFileSync} from 'node:fs';
+import {compareGuest} from './test/guest.mjs';
+import {checkPictures} from './test/desktop/metrics.mjs';
+const rows = process.argv.slice(2).map(path => JSON.parse(readFileSync(path)));
+compareGuest(rows[0].guest, rows[1].guest);
+for (const row of rows) checkPictures(row, false);
+JS
 ```
 
 ### Sample CPU time or compare compiler variants
