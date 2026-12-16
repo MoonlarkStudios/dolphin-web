@@ -640,6 +640,24 @@ entry counts must still match across builds, and the same compiler must
 reproduce its sizes. For the interpretation of the two independent
 `rfi` populations see [dispatch attribution](../../ARCHITECTURE.md#phase-5j-dispatch-attribution).
 
+To examine the additional machine-state counts alone, repeat the following
+single-scene diagnostic under each mask with the same build. Choose a fresh
+output file per launch. Keep the results separate from the paired suite.
+
+```sh
+for cpus in 2-5 2-3; do
+  GAMECUBE_DISC="$INPUTS/D.iso" GAMECUBE_STATE="$INPUTS/D.sav" \
+    BENCH_PROFILE=guest BENCH_TRACE=1 BENCH_HOLD_A=1 BENCH_PICTURES=1 \
+    BENCH_CONTROL=sync-idle BENCH_VARIANT=region-returns BENCH_REGIONS=diagnostic \
+    BENCH_SCHEDULER=1 taskset -c "$cpus" node test/benchmark.mjs direct > "$OUT/restore-$cpus.json"
+done
+```
+
+Read `guest.regions.returns.changes` for the projected and executed
+partitions. Compare the guest input hash, clocks, compiler plan and
+observed affinity with the corresponding D diagnostic before drawing
+conclusions. Keep all reports private.
+
 ### Compare guarded XER writes
 
 Use the [scheduler prerequisites](#trace-runnable-waits-and-picture-repeats)

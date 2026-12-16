@@ -231,3 +231,15 @@ test('check-returns binds both passes to one build, inputs, affinity pair and re
   probe.update({digests:{...probe.digests, 'D-returns-four-2.json':probe.digests['D-returns-four-1.json']}});
   assert.throws(check, /Reused scheduler/);
 });
+
+test('return campaigns keep one level of rfi detail across all scenes and masks', () => {
+  const zero = {same:0, eeOnly:0, riSetOnly:0, riSetWithEE:0, riCleared:0, other:0, changedBits:0};
+  function detailed(...args) {
+    const row = capture(...args);
+    row.guest.regions.returns.changes = {projected:zero, executed:{...zero,same:1}};
+    return row;
+  }
+  const compare = compilerComparison(returns.variant);
+  assert.equal(compare(detailed, counters).length, 12);
+  assert.throws(() => compare(capture, counters), /Mixed return/);
+});

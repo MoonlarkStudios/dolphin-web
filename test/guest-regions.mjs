@@ -83,7 +83,7 @@ function checkTransitions(summary, expected) {
   }
 }
 
-export function checkRegions(r, mode, {modes = false, transitions, boundaries, returns} = {}) {
+export function checkRegions(r, mode, {modes = false, transitions, boundaries, returns, archived} = {}) {
   if (!mode && r === undefined) return;
   const on = mode !== 'off', diagnostic = mode === 'diagnostic';
   if (!r || !mode || r.diagnostic !== diagnostic)
@@ -132,5 +132,5 @@ export function checkRegions(r, mode, {modes = false, transitions, boundaries, r
       r.regionCycles > r.totalCycles - r.idleCycles || r.notEntry + r.stops > r.calls ||
       (!r.calls && r.regionCycles) || Math.max(r.le,r.fe0,r.fe1,r.lsqeOff) > r.modeRefusals)
     throw Error('Invalid region execution counters');
-  if (returns) checkReturns(r);
+  if (returns) checkReturns(r, archived);
 }

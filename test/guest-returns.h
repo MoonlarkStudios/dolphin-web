@@ -39,20 +39,37 @@ constexpr std::uint32_t restoredMsr(std::uint32_t msr, std::uint32_t srr1) {
   return ((msr & ~mask) | (srr1 & mask)) & 0xfffbffffu;
 }
 
+// Summarize MSR differences without publishing any individual register values.
+struct MsrChanges {
+  std::uint64_t same{}, ee_only{}, ri_set_only{}, ri_set_with_ee{}, ri_cleared{}, other{};
+  std::uint32_t changed_bits{};
+
+  void add(std::uint32_t before, std::uint32_t after) {
+    constexpr std::uint32_t ri = 2, ee = 0x8000;
+    const auto delta = before ^ after;
+    changed_bits |= delta;
+    if (!delta) ++same;
+    else if (delta == ee) ++ee_only;
+    else if ((delta & ~ee) != ri) ++other;
+    else if (!(after & ri)) ++ri_cleared;
+    else if (delta & ee) ++ri_set_with_ee;
+    else ++ri_set_only;
+  }
+};
+
 struct Rfi {
-  std::uint64_t total{}, user_mode{}, same_msr{}, ee_only{}, other_msr{}, translation_change{};
+  std::uint64_t total{}, user_mode{}, translation_change{};
   std::uint64_t pending{}, restored_ee{}, same_target{}, other_target{}, first_target{};
   std::uint64_t unaligned{}, mapped_target{};
   std::uint32_t last_target{};  // Never exported.
+  MsrChanges changes;
 
   void add(std::uint32_t msr, std::uint32_t srr1, std::uint32_t srr0, bool has_pending, bool mapped) {
     // Projection only, before executing the destination. User mode would trap.
     constexpr std::uint32_t ee = 1u << 15;
     const auto restored = restoredMsr(msr, srr1);
+    changes.add(msr, restored);
     const auto delta = msr ^ restored;
-    if (!delta) ++same_msr;
-    else if (delta == ee) ++ee_only;
-    else ++other_msr;
     translation_change += (delta & 0x30) != 0;  // IR or DR
     user_mode += (msr & (1u << 14)) != 0;
     pending += has_pending;
@@ -70,6 +87,7 @@ struct Rfi {
 // including those reached by paths other than a missing chain lookup.
 struct ExecutedRfi {
   std::uint64_t total{}, user_mode{}, pending{}, matched{}, msr_mismatch{}, npc_mismatch{};
+  MsrChanges changes;
 
   void add(std::uint32_t before, std::uint32_t srr1, std::uint32_t srr0, std::uint32_t after,
            std::uint32_t npc, bool has_pending) {
@@ -79,6 +97,7 @@ struct ExecutedRfi {
       ++user_mode;
       return;
     }
+    changes.add(before, after);
     const bool wrong_msr = after != restoredMsr(before, srr1);
     const bool wrong_npc = npc != srr0;
     msr_mismatch += wrong_msr;
@@ -133,13 +152,24 @@ struct RfiInput {
   u32 msr, srr1, srr0;
 };
 
+static void reportChanges(const MsrChanges& c, bool executed) {
+  EM_ASM({
+    const result = globalThis.dolphinReturns.changes;
+    result[$7 ? 'executed' : 'projected'] = ({same:$0, eeOnly:$1, riSetOnly:$2, riSetWithEE:$3,
+      riCleared:$4, other:$5, changedBits:$6});
+  }, double(c.same), double(c.ee_only), double(c.ri_set_only), double(c.ri_set_with_ee),
+     double(c.ri_cleared), double(c.other), double(c.changed_bits), int(executed));
+}
+
 static void report(bool oracle) {
   const auto& c = counts;
   EM_ASM({
     globalThis.dolphinReturns = ({continued:$0, notEntry:$1, stops:$2, guestReturn:$3,
-      xer:$4, msr:$5, budget:$6, staticExit:$7, unknown:$8});
+      xer:$4, msr:$5, budget:$6, staticExit:$7, unknown:$8, changes:{}});
   }, double(c.continued), double(c.not_entry), double(c.stops), double(c.guest_return),
      double(c.xer), double(c.msr), double(c.budget), double(c.static_exit), double(c.unknown));
+  reportChanges(c.rfi.changes, false);
+  reportChanges(c.executed_rfi.changes, true);
   const auto& x = c.guard;
   EM_ASM({
     globalThis.dolphinReturns.xerGuard = ({soOnly:$0, pendingOnly:$1, both:$2, invalid:$3,
@@ -162,8 +192,9 @@ static void report(bool oracle) {
       globalThis.dolphinRegions.returns = globalThis.dolphinReturns;
       delete globalThis.dolphinReturns;
     }
-  }, double(r.total), double(r.user_mode), double(r.same_msr), double(r.ee_only),
-     double(r.other_msr), double(r.translation_change), double(r.pending), double(r.restored_ee),
+  }, double(r.total), double(r.user_mode), double(r.changes.same), double(r.changes.ee_only),
+     double(r.total - r.changes.same - r.changes.ee_only), double(r.translation_change),
+     double(r.pending), double(r.restored_ee),
      double(r.same_target), double(r.other_target), double(r.first_target),
      double(r.unaligned), double(r.mapped_target), int(oracle));
 }

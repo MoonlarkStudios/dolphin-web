@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import assert from 'node:assert/strict';
 
+const changes = {same:0, eeOnly:0, riSetOnly:0, riSetWithEE:0, riCleared:0, other:0, changedBits:0};
 const empty = {
+  changes:{projected:changes, executed:changes},
   continued:0, notEntry:0, stops:0, guestReturn:0, xer:0, msr:0, budget:0, staticExit:0, unknown:0,
   xerGuard:{soOnly:0, pendingOnly:0, both:0, invalid:0, external:0, decrementer:0,
     bothInterrupts:0, otherPending:0, pendingEE:0},
@@ -18,8 +20,9 @@ export function checkReturns({baseline, core, pc, state, compile, compare, insta
     delete globalThis.dolphinReturns;
     return result;
   }
-  function expect({xerGuard, rfi, ...counts}) {
+  function expect({xerGuard, rfi, projected, ...counts}) {
     const expected = {...empty, ...counts, xerGuard:{...empty.xerGuard, ...xerGuard},
+      changes:{projected:{...changes, ...projected}, executed:changes},
       rfi:{...empty.rfi, ...rfi}};
     assert.deepEqual(snapshot(), expected);
     assert.deepEqual(snapshot(), expected); // Reading must leave the window intact.
@@ -126,8 +129,9 @@ export function checkReturns({baseline, core, pc, state, compile, compare, insta
   }
   core.regionStats(0);
   const missing = core.regionChainStats().noRegion;
-  function land(target, change, mode = 0, pending = 0) {
+  function land(target, change, mode = 0, pending = 0, clearRi = false) {
     const words = state(mode, {pending});
+    if (clearRi) words[37] &= ~2;
     words[240] = target; // SRR0
     words[241] = words[37] ^ change; // SRR1
     compare(words, 1, dispatch, 1000, cut);
@@ -140,9 +144,15 @@ export function checkReturns({baseline, core, pc, state, compile, compare, insta
   compare(state(0), 1, dispatch, 1, cut); // Budget expires before lookup.
   compare(state(0), 1, dispatch, 1000, cut + 0x100); // Noncanonical encoding.
   assert.equal(core.regionChainStats().noRegion, missing + 4);
-  expect({continued:4, budget:1, rfi:{total:3, userMode:1, sameMsr:1, eeOnly:1, otherMsr:1,
+  expect({continued:4, budget:1, projected:{same:1, eeOnly:1, other:1, changedBits:0x8030},
+    rfi:{total:3, userMode:1, sameMsr:1, eeOnly:1, otherMsr:1,
     translationChange:1, pending:1, restoredEE:1, firstTarget:1, sameTarget:1, otherTarget:1,
     unaligned:1, mappedTarget:2}});
   land(link, 0);
-  expect({continued:1, rfi:{total:1, sameMsr:1, firstTarget:1, mappedTarget:1}});
+  expect({continued:1, projected:{same:1}, rfi:{total:1, sameMsr:1, firstTarget:1, mappedTarget:1}});
+  land(link, 2);  // The initial MSR has RI set.
+  land(link, 2, 0, 0, true);
+  land(link, ee | 2, 0, 0, true);
+  expect({continued:3, projected:{riCleared:1, riSetOnly:1, riSetWithEE:1, changedBits:0x8002},
+    rfi:{total:3, otherMsr:3, restoredEE:1, firstTarget:1, sameTarget:2, mappedTarget:3}});
 }

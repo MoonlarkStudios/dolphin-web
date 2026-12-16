@@ -30,7 +30,7 @@ export function compilerComparison(candidate = 'region-msr') {
   const orders = xer || attribution ? ['scheduler','diagnostic'] : ['forward','reverse','scheduler','diagnostic'];
   const diagnostics = attribution ? ['ABCDE'] : xer ? ['D'] : ['D','ABCDE'];
   const references = new Map(), plans = new Map();
-  let browser;
+  let browser, detailed;
   return (read, {variant:campaign = candidate, order, scenes, affinity}) => {
     const diagnostic = order === 'diagnostic';
     const scheduled = order === 'scheduler' || attribution;
@@ -65,6 +65,8 @@ export function compilerComparison(candidate = 'region-msr') {
       const evidence = scheduled && checkScheduler(g.thread, cpus);
       if (attribution && diagnostic) {
         const {chainBudget, chainRefused, returns} = g.regions;
+        detailed ??= 'changes' in returns;
+        if (detailed !== ('changes' in returns)) throw Error('Mixed return diagnostics');
         return {scene, order, arm, variant, pass, cpusAllowedList:evidence.scheduler.cpusAllowedList,
           calls, stops, notEntry, chained, chainMissing, chainBreaks, chainBudget, chainRefused,
           transitions, boundaries, returns, nonIdleRegionPercent:regionShare(g.regions)};

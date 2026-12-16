@@ -987,6 +987,17 @@ the interpreter can reach the same instruction from other paths.
 Neither observer pairs events or estimates the time saved by a future
 compiler change.
 
+The follow-up probe partitions MSR changes for each population.
+It distinguishes no change, EE alone, setting the recoverable interrupt
+bit (RI) alone, setting RI while toggling EE, clearing RI with or
+without an EE change, and all remaining combinations. When another
+bit changes, that observation always goes into the last group.
+The execution breakdown excludes user-mode traps. The union of changed
+bits across a run reveals which bits changed at least once without
+recording individual register values. The offline checker accepts
+the earlier campaign without this detail and rejects a mixture of
+the two report formats. New live captures require both partitions.
+
 The [differential cases](test/region-return-cases.mjs) exercise generated
 code, chained misses, priority, nested unwinds, snapshots and resets.
 The interpreter step used for comparison bypasses the cached callback.

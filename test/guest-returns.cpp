@@ -28,9 +28,22 @@ int main() {
   r.add(0, 0x8000, 0, false, true);
   r.add(0x4000, 0x20, 3, true, false);
   assert(r.total == 3 && r.user_mode == 1 && r.pending == 1 && r.restored_ee == 1);
-  assert(r.same_msr == 1 && r.ee_only == 1 && r.other_msr == 1 && r.translation_change == 1);
+  assert(r.changes.same == 1 && r.changes.ee_only == 1 && r.translation_change == 1);
   assert(r.first_target == 1 && r.same_target == 1 && r.other_target == 1);
   assert(r.unaligned == 1 && r.mapped_target == 1);
+  assert(r.changes.other == 1 && r.changes.changed_bits == 0xc020);
+  MsrChanges changes{};
+  changes.add(0, 0);
+  changes.add(0, 2);
+  changes.add(0, 0x8002);
+  changes.add(0x8000, 2);
+  changes.add(0x8002, 0);
+  changes.add(2, 0);
+  changes.add(0, 0x8000);
+  changes.add(2, 0x2000);
+  assert(changes.same == 1 && changes.ee_only == 1 && changes.ri_set_only == 1);
+  assert(changes.ri_set_with_ee == 2 && changes.ri_cleared == 2 && changes.other == 1);
+  assert(changes.changed_bits == 0xa002);
 
   auto& e = c.executed_rfi;
   e.add(0x4000, 0, 4, 0x4000, 8, true);  // privilege trap, no restore expected
@@ -40,7 +53,9 @@ int main() {
   e.add(0, 0, 4, 1, 8, false);
   assert(e.total == 5 && e.user_mode == 1 && e.pending == 2 && e.matched == 1);
   assert(e.msr_mismatch == 2 && e.npc_mismatch == 2);
+  assert(e.changes.same == 1 && e.changes.other == 3 && e.changes.changed_bits == 0x48001);
 
   c = {};
   assert(!c.xer && !x.invalid && !r.total && !r.last_target && !e.total);
+  assert(!e.changes.changed_bits && !r.changes.other);
 }

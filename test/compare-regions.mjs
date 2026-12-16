@@ -62,7 +62,8 @@ function checkRegionEvidence(row, reference, mode, variant, fresh) {
   // Archived MSR diagnostics predate the detailed exit counts. Live captures
   // require them, and offline comparisons always validate them when present.
   const legacyMsr = variant === 'region-msr' && stats?.boundaries === undefined;
-  checkRegions(stats, mode, {modes:scan, transitions:!legacy && probe?.transitions,
+  // The first dispatch campaign predates the RI breakdown. New live captures require it.
+  checkRegions(stats, mode, {modes:scan, archived:true, transitions:!legacy && probe?.transitions,
     boundaries:!legacyMsr && probe?.boundaries, returns:probe?.returns});
   if (direct) directEvidence(row, mode, fresh);
 }
