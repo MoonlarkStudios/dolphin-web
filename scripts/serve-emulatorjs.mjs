@@ -11,6 +11,7 @@ export function emulatorAssets() {
     ['/data/cores/reports/dolphin.json', 'emulatorjs-build/report.json']
   ]);
   for (const path of readdirSync('vendor/emulatorjs/data', {recursive:true})) {
+    if (path === 'emulator.min.js') continue; // Only the staged sources have Dolphin hooks.
     if (/\.(js|css|wasm|json)$/.test(path) && !path.startsWith('cores/'))
       routes.set('/data/' + path, 'vendor/emulatorjs/data/' + path);
   }
@@ -18,6 +19,7 @@ export function emulatorAssets() {
     if (path.endsWith('.js')) routes.set('/data/cores/dolphin-webgpu/' + path, 'emulatorjs-build/dolphin-webgpu/' + path);
   }
   routes.set('/data/src/emulator.js', 'emulatorjs-build/emulator.js');
+  routes.set('/data/src/GameManager.js', 'emulatorjs-build/GameManager.js');
   routes.set('/data/compression/extract7z.js', 'emulatorjs-build/extract7z.js');
   return routes;
 }

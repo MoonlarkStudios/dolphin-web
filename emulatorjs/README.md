@@ -36,9 +36,10 @@ The fetch command stages missing [pinned checkouts](revisions.json) in temporary
 | `report.json` | `data/cores/reports/dolphin.json` |
 | `dolphin-webgpu/` | `data/cores/dolphin-webgpu/` for WebGPU |
 | `emulator.js` | `data/src/emulator.js` |
+| `GameManager.js` | `data/src/GameManager.js` |
 | `extract7z.js` | `data/compression/extract7z.js` |
 
-The archive contains the classic-script runtime, linked WASM, core and build metadata, and license text. The [demo configuration](player.js) selects `dolphin`, threads and WebGL 2, disables cue generation and uses a local blob URL. The [server](../scripts/serve-emulatorjs.mjs) binds to loopback, enables cross-origin isolation and allows the loader's blob script. The [staging script](../scripts/stage-emulatorjs.mjs) skips the CDN update ping, calls the 7z extractor with Emscripten's `ccall`, attaches the canvas before boot, awaits startup and forwards failures to the player. Use the staged frontend with the package. The vendor checkout and GameManager stay unchanged.
+The archive contains the classic-script runtime, linked WASM, core and build metadata, and license text. The [demo configuration](player.js) selects `dolphin`, threads and WebGL 2, disables cue generation and uses a local blob URL. The [server](../scripts/serve-emulatorjs.mjs) binds to loopback, enables cross-origin isolation and allows the loader's blob script. The [staging script](../scripts/stage-emulatorjs.mjs) skips the CDN update ping, calls the 7z extractor with Emscripten's `ccall`, attaches the canvas before boot, awaits startup and forwards failures to the player. Use the staged frontend with the package. Set `EJS_DEBUG_XX = true` to select the staged sources. Dolphin declines CDN core fallback and uses worker retirement on exit. The vendor checkout stays unchanged.
 
 ### Stage a versioned local player package
 

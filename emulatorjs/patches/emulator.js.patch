@@ -15,7 +15,13 @@
 +        window.EJS_onGameError?.(message);
          console.log(message);
          this.textElem.innerText = message;
-@@ -820,5 +820,8 @@
+@@ -614,4 +614,5 @@
+             }, false, { responseType: "arraybuffer", method: "GET" });
+             if (res === -1) {
++                if (this.getCore() === "dolphin") return this.startGameError("Missing local Dolphin core");
+                 console.log("File not found, attemping to fetch from emulatorjs cdn.");
+                 console.error("**THIS METHOD IS A FAILSAFE, AND NOT OFFICIALLY SUPPORTED. USE AT YOUR OWN RISK**");
+@@ -820,5 +821,8 @@
                      }
                      if (fileName === "!!notCompressedData") {
 -                        this.gameManager.FS.writeFile(altName, fileData);
@@ -25,7 +31,7 @@
 +                        });
                          fileNames.push(altName);
                      } else {
-@@ -943,5 +946,6 @@
+@@ -943,5 +947,6 @@
              preRun: [],
              postRun: [],
 -            canvas: this.canvas,
@@ -33,14 +39,14 @@
 +                ? document.createElement("canvas") : this.canvas,
              callbacks: {},
              parent: this.elements.parent,
-@@ -979,5 +983,5 @@
+@@ -979,5 +984,5 @@
          });
      }
 -    startGame() {
 +    async startGame() {
          try {
              const args = [];
-@@ -985,5 +989,9 @@
+@@ -985,5 +990,9 @@
              args.push("/" + this.fileName);
              if (this.debug) console.log(args);
 -            this.Module.callMain(args);
@@ -51,14 +57,14 @@
 +            if (this.Module.presentation?.stats.active === false) throw Error("Dolphin WebGPU stopped during boot");
              if (typeof this.config.softLoad === "number" && this.config.softLoad > 0) {
                  this.resetTimeout = setTimeout(() => {
-@@ -1008,5 +1016,5 @@
+@@ -1008,5 +1017,5 @@
              this.game.classList.remove("ejs_game");
              this.game.classList.add("ejs_canvas_parent");
 -            this.game.appendChild(this.canvas);
 +            this.canvas.style.visibility = "";
              this.handleResize();
              this.started = true;
-@@ -5952,5 +5960,5 @@
+@@ -5952,5 +5961,5 @@
              this.gameManager.screenshot().then(screenshot => {
                  const blob = new Blob([screenshot], { type: "image/png" });
 -                if (imageUpscale === 0) {

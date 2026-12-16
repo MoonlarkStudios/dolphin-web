@@ -26,6 +26,7 @@ GROUPS = {
     ),
     'browser': (
         'emulatorjs/data/src/emulator.js',
+        'emulatorjs/data/src/GameManager.js',
         'emulatorjs/data/compression/extract7z.js',
     ),
     'replay': (
