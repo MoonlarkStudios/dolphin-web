@@ -1,7 +1,7 @@
 // Local comparison only. The disc and checkpoint go through file inputs.
 // No file, screenshot, game ID or save data is written to the report.
 import { chromium } from 'playwright';
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { serve } from '../scripts/serve.mjs';
 import { browserEngine, checkStagedTimer } from '../scripts/browser-engine.mjs';
 import { summarizePresentation } from './presentation.mjs';
@@ -14,6 +14,7 @@ import { beginGuestCpu, directEntry, supportsGuestCpu } from './guest-worker.mjs
 import { parseGuestSymbols } from './guest-cpu.mjs';
 import { beginGuestTrace } from './guest-trace.mjs';
 import {traceDisplay} from './guest-display.mjs';
+import {queueMode, traceQueue} from './display-queue.mjs';
 import { parseSyncBudget } from './sync-budget.mjs';
 import { joinPolicyCode } from './join/check.mjs';
 import {regionMode, setRegionPolicy, waitForRegions} from './guest-regions.mjs';
@@ -63,6 +64,7 @@ const variant = guestVariant(variantName, {guest, targets, control});
 const regions = regionMode(process.env.BENCH_REGIONS, {variant, control, traceGuest, sampleCpu, pictures, recovery});
 const directRegions = variant?.build === 'direct-regions';
 const display = process.env.BENCH_DISPLAY === '1';
+const queue = queueMode(process.env.BENCH_QUEUE, display);
 if (process.env.BENCH_DISPLAY !== undefined && (!display || !directRegions || regions === 'diagnostic'))
   throw Error('Use BENCH_DISPLAY=1 only with direct region timing replays');
 const joinPolicy = process.env.BENCH_JOIN_POLICY;
@@ -190,6 +192,11 @@ function directAssets() {
     [directEntry, script],
     ['/player/engine.wasm', {body:wasm, headers, contentType:'application/wasm'}]
   ]);
+  if (queue) {
+    const path = '/player/devices/replay.js';
+    const replay = readFileSync('libretro-build/host-regions/devices/replay.js', 'utf8');
+    assets.set(path, {headers, contentType:'text/javascript', body:traceQueue(replay, queue)});
+  }
   if (directRegions && regions === 'off')
     assets.set('/player/region-build.js', {headers, contentType:'text/javascript',
       body:'export const beginRegions = null;'});
@@ -370,7 +377,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
       await page.waitForFunction(end => document.querySelector('#view iframe').contentWindow.swaps.at(-1)?.at > end, to);
       const frames = await page.evaluate(() => document.querySelector('#view iframe').contentWindow.swaps);
       metrics.profile.presentation = summarizePresentation({from, to, frames});
-      if (screen) metrics.profile.display = screen.summarize(frames, before.dropped);
+      if (screen) metrics.profile.display = screen.summarize(frames, before.dropped, queue);
       delete metrics.profile.from;
       delete metrics.profile.to;
     }

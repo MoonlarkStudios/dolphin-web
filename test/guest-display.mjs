@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {summarizePresentation} from './presentation.mjs';
+import {queueSummary} from './display-queue.mjs';
 
 // Match the worker's epoch timestamps to the emulation thread's Chromium
 // trace clock. Use one page mark at either end to check for clock drift.
@@ -31,13 +32,13 @@ export async function traceDisplay(page, finishTrace) {
       window = fieldWindow(marks, start, end);
       return marks.filter(mark => !mark.name.startsWith('dolphin.display.'));
     },
-    summarize(frames, initial) {
-      return displaySummary(window, frames, initial);
+    summarize(frames, initial, queue) {
+      return displaySummary(window, frames, initial, queue);
     }
   };
 }
 
-export function displaySummary({from, to, driftMs}, frames, initial) {
+export function displaySummary({from, to, driftMs}, frames, initial, queue) {
   for (let i = 0; i < frames.length; ++i) {
     if (!Number.isFinite(frames[i].at) || (i && frames[i - 1].at > frames[i].at))
       throw Error('Invalid presentation clock');
@@ -57,5 +58,6 @@ export function displaySummary({from, to, driftMs}, frames, initial) {
   // Attribute a change at the first canvas submission that reported it.
   const before = frames[offset].dropped;
   return {...summarizePresentation({from, to, frames:frames.slice(offset + 1, last + 1)}),
+    ...(queue && {queue:{mode:queue, ...queueSummary(frames.slice(offset, last + 1))}}),
     dropped:previous - before, priorDrops:before - initial, driftMs};
 }

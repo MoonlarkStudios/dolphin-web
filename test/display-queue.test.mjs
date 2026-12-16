@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {queueMode, preferOldest, traceQueue, queueSummary} from './display-queue.mjs';
+
+test('the presenter experiment requires a separate display trial', () => {
+  assert.equal(queueMode(undefined, false), undefined);
+  for (const mode of ['observe','bounded']) {
+    assert.equal(queueMode(mode, true), mode);
+    assert.throws(() => queueMode(mode, false));
+  }
+  assert.throws(() => queueMode('other', true));
+  assert.throws(() => traceQueue('', 'bounded'), /source/);
+});
+
+test('preserve game pacing and catch up after a long gap', () => {
+  assert.equal(preferOldest('unpaced', 2, 21, 16.7), 'due');
+  for (const input of [[1, 21, 16.7], [2, 26, 33], [2, 16, 8], [2, -1, 16.7],
+    [2, 17, null], [2, 17, Infinity], [2, NaN, 16.7]])
+    assert.equal(preferOldest('unpaced', ...input), 'unpaced');
+  for (const state of ['early','due','late'])
+    assert.equal(preferOldest(state, 2, 21, 16.7), state);
+});
+
+function sample(extra) {
+  const queue = {queued:10, shown:8, dropped:1, caughtUp:1, waiting:1, produced:7,
+    presentNoPass:1, attempted:13, rejected:2, droppedNoBeginFrame:0, waitMs:12, ...extra};
+  return {queue, dropped:queue.dropped};
+}
+
+test('the first report is the baseline and the change in waiting textures is accounted for', () => {
+  const frames = [sample({}), sample({queued:11, shown:9, attempted:14, produced:8, waitMs:17}),
+    sample({queued:12, produced:9, shown:10, attempted:16, rejected:3, dropped:2, caughtUp:2, waiting:0})];
+  const summary = queueSummary(frames);
+  assert.equal(summary.waitP99Ms, 17);
+  assert.equal(summary.waitingChange, -1);
+  assert.equal(summary.rejected, 1);
+  assert.equal(summary.caughtUp, 1);
+  assert.equal(summary.shown, 2);
+  for (const change of [{waitMs:-1}, {shown:11}, {waiting:1}, {rejected:2},
+    {caughtUp:3}, {produced:6}, {attempted:17}]) {
+    const copy = structuredClone(frames);
+    Object.assign(copy[2].queue, change);
+    assert.throws(() => queueSummary(copy));
+  }
+});

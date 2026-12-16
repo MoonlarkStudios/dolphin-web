@@ -45,7 +45,7 @@ export function observeStandalone(control) {
         }
         if (window.directStats && data?.type === 'frame') ++window.directStats.readbacks;
         if (window.directStats && data?.type === 'presented') {
-          window.swaps.push(display ? {kind:data.kind, at:data.at, dropped:data.dropped} :
+          window.swaps.push(display ? {kind:data.kind, at:data.at, dropped:data.dropped, queue:data.queue} :
             {kind:data.kind, at:data.at});
           Object.assign(window.directStats, data, {frames:window.directStats.frames + 1});
         }
