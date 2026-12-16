@@ -644,6 +644,43 @@ void replay() {
 }
 }  // namespace joined
 
+#ifdef DOLPHIN_GUEST_CENSUS
+// Replay an actual linked callback, a timing exit and an unlinked fallback.
+// Exercise both argument lists of the wasm32 reporting bridge.
+void checkFallthroughReport() {
+  using namespace guest_census;
+  table = {};
+  table.install(reinterpret_cast<u32>(compiledMiddle),
+                {1, 9, {3, 3, 3}, 0, {BodyKind::Integer, true, 128, 104}});
+  table.install(reinterpret_cast<u32>(compiled), {1, 9, {3, 1, 2}, 0, {BodyKind::Integer}});
+  table.restore();
+  table.begin();
+  event = Event::None;
+  s_ppc_block_profile_enabled = s_sampling_lookups = false;
+  for (auto action : {Gate::Linked, Gate::Budget, Gate::NoLink}) {
+    machine = {};
+    gate = middle = action;
+    if (action == Gate::Budget) machine.m_ppc_state.downcount = 5;
+    Block a, b;
+    b.build(Body::Compiled);
+    auto link = StaticExitLinks::Fallthrough(104);
+    if (action != Gate::NoLink) StaticExitLinks::WriteEntry(&link.cells[0], b.code);
+    a.emit(CI::RunWasmBlock, CI::WasmBlockOperands{
+        reinterpret_cast<s32>(compiledMiddle), 0, 5, 0, 0, 1, link});
+    machine.m_block_cache = {a.code, b.code};
+    execute(true);
+  }
+#include "census.inc"
+  assert(EM_ASM_INT({
+    const f = globalThis.dolphinCensus.fallthrough;
+    return f.complete === 5 && f.branches === 3 && f.eligible === 3 && f.fall === 3 &&
+      f.budget === 1 && f.unlinked === 1 && f.continued === 1 && f.disjoint === 1 &&
+      f.writes === 2 && f.forwarded === 1 && f.overwritten === 1;
+  }));
+  assert(!table.summarize().errors);
+}
+#endif
+
 int main() {
 #ifdef DOLPHIN_GUEST_CENSUS
   guest_census::table.install(reinterpret_cast<u32>(compiled), {1, 8, {1, 1, 1}, 1});
@@ -715,5 +752,6 @@ int main() {
   joined::replay();
 #ifdef DOLPHIN_GUEST_CENSUS
   assert(!guest_census::table.summarize().errors);
+  checkFallthroughReport();
 #endif
 }

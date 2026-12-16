@@ -263,9 +263,26 @@ test('block census checks coverage, local counts and diagnostic isolation', () =
     admitted:2, emittedMemory:1, emittedStateful:1, hit:2, any8:2, two:1, four:2, eight:2,
     starts:1, reach4:0, reach8:0, loads:4, adjacent:2, forwarded:1, retained:3,
     trainedWide:2, wideHit:2, wide4:2, wide8:2, any4:2};
+  const fallthrough = {complete:3, branches:3, control:0, memory:0, fp:0, other:0,
+    eligible:3, taken:1, fall:2, budget:0, stopped:0, unsafe:0, unlinked:0, partial:0,
+    complex:0, continued:2, disjoint:1, writes:4, forwarded:2, overwritten:1};
   const census = {entries:3, ops:25, locals:29, present:7, loaded:5, skipped:2, shortBlocks:2,
-    hottest:2, active:2, errors:0, pairs, paths};
+    hottest:2, active:2, errors:0, pairs, paths, fallthrough};
   checkCensus(census, 3);
+  const empty = Object.fromEntries(Object.keys(fallthrough).map(key => [key, 0]));
+  assert.throws(() => checkCensus({...census, fallthrough:empty}, 3), /fallthrough census/);
+  assert.throws(() => checkCensus({...census, fallthrough:{...empty, complete:3, branches:3,
+    eligible:3, fall:3, complex:3}}, 3), /fallthrough census/);
+  for (const key of Object.keys(fallthrough))
+    assert.throws(() => checkCensus({...census, fallthrough:{...fallthrough, [key]:undefined}}, 3),
+      /fallthrough census/);
+  for (const change of [{complete:4}, {complete:2}, {other:1}, {fp:-1}, {eligible:2},
+    {taken:0}, {unsafe:1}, {disjoint:0}, {disjoint:2}, {writes:2}, {writes:8},
+    {forwarded:4}, {overwritten:3, forwarded:0}, {writes:7, forwarded:6}])
+    assert.throws(() => checkCensus({...census, fallthrough:{...fallthrough, ...change}}, 3),
+      /fallthrough census/);
+  checkCensus({...census, fallthrough:{...fallthrough, complex:2, continued:0, disjoint:0,
+    writes:0, forwarded:0, overwritten:0}}, 3);
   for (const change of [{memory:1}, {other:1}, {fma:2}, {cold:0}, {mode:1}, {linked:1},
     {emittedStateful:2}, {emittedMemory:2}, {pending:1}, {hit:3}, {any8:1}, {two:0},
     {four:1}, {eight:1}, {starts:0}, {reach4:1}, {reach8:1}, {loads:6}, {forwarded:3},

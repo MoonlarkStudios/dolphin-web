@@ -5,6 +5,7 @@ import {pictureIntervals} from './guest-pictures.mjs';
 import {checkSyncStats} from './sync-budget.mjs';
 import {checkCensus} from './guest-census.mjs';
 import {checkJoin} from './join/check.mjs';
+import {checkRegions} from './guest-regions.mjs';
 import {parseGuestSymbols} from './guest-cpu.mjs';
 import {packagedVariants, standaloneVariants} from '../scripts/guest-variants.mjs';
 import {browserVariants} from '../scripts/browser-engine.mjs';
@@ -45,7 +46,7 @@ export function guestAssets(options) {
   return loadGuestAssets(name => readFileSync(dir + name), options);
 }
 
-export function loadGuestAssets(read, {linked, trace = false, sampleCpu = false, variant}) {
+export function loadGuestAssets(read, {linked, trace = false, sampleCpu = false, variant, regions}) {
   if (variant && variant.linked !== linked)
     throw Error(variant.linked ? 'Dispatch variants require the linked guest' : 'Expected standalone guest');
   const folder = variant?.folder ?? '';
@@ -67,6 +68,8 @@ export function loadGuestAssets(read, {linked, trace = false, sampleCpu = false,
     // marks on its verified test module only, without changing the file.
     if (trace && !linked && name.endsWith('.js'))
       body = Buffer.concat([Buffer.from('globalThis.dolphinGuestTrace=true;\n'), body]);
+    if (regions === 'diagnostic' && !linked && name.endsWith('.js'))
+      body = Buffer.concat([Buffer.from('globalThis.dolphinRegionDiagnostic=true;\n'), body]);
     // The standalone JS entry is also the pthread worker's main script.
     // Match the demo server's isolation policy on that worker response.
     assets.set(prefix + name, {body, contentType, headers:{
@@ -164,10 +167,15 @@ function emissionDelta(first, last, maxGprs) {
 }
 
 export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused,
-  control:active, dispatch, speed, syncOnIdle, recovery, pictures:recording, syncStats, census, join}, control = 0,
+  control:active, dispatch, speed, syncOnIdle, recovery, pictures:recording, syncStats, census, join,
+  regions:regionStats}, control = 0,
   {marks, linked = false, cpu, variant, pacing, expectedRecovery, pictures = false, syncBudgetUs = 0,
-    joinPolicy} = {}) {
+    joinPolicy, regions} = {}) {
   const direct = expectedRecovery !== undefined;
+  if (Boolean(regions) !== (variant?.build === 'regions') ||
+      (regions && (linked || direct || !marks || cpu || pacing !== 'unlimited')))
+    throw Error('Unexpected region variant or replay configuration');
+  checkRegions(regionStats, regions);
   if (Boolean(variant?.diagnostic) !== (census !== undefined) ||
       (variant?.diagnostic && (!direct || !pictures || pacing !== 'sync-idle' || recovery || cpu)))
     throw Error('Unexpected block census or playback configuration');
@@ -241,11 +249,11 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   }
   if (linked) totals.emitted = emissionDelta(samples[0], samples.at(-1), maxGprs);
   if (counting) totals.transitions = transitionDelta(samples[0], samples.at(-1), totals.blocks);
-  return {seconds, speedPercent:census ? null : guestSeconds * 100 / seconds,
+  return {seconds, speedPercent:census || regionStats?.diagnostic ? null : guestSeconds * 100 / seconds,
     guest:{fields, warmup, polls, hash, mask, fused, dispatch, speed, syncOnIdle, guestSeconds, ...totals,
       slowThresholdMs, ...fieldStats(intervals, slowThresholdMs), periods,
       ...(direct && {recovery, syncBudgetUs:syncStats.budgetUs, syncStats}), ...(census && {census}),
-      ...(join && {join}), ...(thread && {thread})}};
+      ...(join && {join}), ...(regionStats && {regions:regionStats}), ...(thread && {thread})}};
 }
 
 export function compareGuest(first, next) {

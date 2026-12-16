@@ -3,8 +3,88 @@
 #include <cassert>
 #include <thread>
 
+static void conditionalBranches() {
+  using namespace guest_census;
+  // Synthetic CodeOp fields matching the analyzer inputs consumed by classify.
+  struct Info { enum Type { Integer, CR, Branch, SPR } type; };
+  struct Op {
+    struct { unsigned OPCD = 0, BO = 4, LK = 0; } inst;
+    const Info* opinfo;
+    unsigned address = 104, branchTo = 128;
+    bool branchUsesCtr = false, branchIsIdleLoop = false, canCauseException = false;
+    bool skip = false, canEndBlock = false;
+  };
+  const Info alu{Info::Integer}, cr{Info::CR}, branch{Info::Branch}, spr{Info::SPR};
+  std::array<Op, 3> ops{{{{14}, &alu}, {{11}, &cr}, {{16}, &branch}}};
+  auto& last = ops.back();
+  last.canEndBlock = true;
+  auto classifyBlock = [&] { return classify(ops, false, false, false); };
+  const auto valid = classifyBlock();
+  assert(valid.bc && valid.kind == BodyKind::Integer && valid.taken == 128 && valid.fall == 108);
+  last.inst.LK = 1;
+  assert(classifyBlock().kind == BodyKind::Control);
+  last.inst.LK = 0;
+  last.branchUsesCtr = true;
+  assert(classifyBlock().kind == BodyKind::Control);
+  last.branchUsesCtr = false;
+  last.inst.BO = 20;
+  assert(classifyBlock().kind == BodyKind::Control);
+  last.inst.BO = 12;
+  last.branchTo = 108;
+  assert(classifyBlock().kind == BodyKind::Control);
+  last.branchTo = 128;
+  last.branchIsIdleLoop = true;
+  assert(classifyBlock().kind == BodyKind::Control);
+  last.branchIsIdleLoop = false;
+  ops[0].canCauseException = true;
+  assert(classifyBlock().kind == BodyKind::Other);
+  ops[0].canCauseException = false;
+  ops[0].opinfo = &spr;
+  assert(classifyBlock().kind == BodyKind::Other);
+  ops[0].opinfo = &alu;
+  assert(classify(ops, true, true, true).kind == BodyKind::Memory);
+  assert(classify(ops, false, true, true).kind == BodyKind::Floating);
+  assert(classify(ops, false, false, true).kind == BodyKind::Other);
+  last.inst.OPCD = 18;
+  assert(!classifyBlock().bc && classifyBlock().kind == BodyKind::Integer);
+
+  Table t;
+  bool used = false;
+  t.install(1, {3, 10, {7, 1, 7}, 0, valid});
+  t.install(2, {3, 9, {3, 1, 2}, 0, valid});
+  t.install(3, {3, 7, {}, 0, {BodyKind::Other, true}});
+  t.restore();
+  t.finish(used, 1, 108, Flow::Linked, 2);
+  t.begin();
+  assert(!used && !t.branches().complete);
+  t.finish(used, 1, 108, Flow::Linked, 2);
+  t.finish(used, 2, 108, Flow::Linked, 1);
+  t.finish(used, 1, 108, Flow::Linked, 2);
+  auto f = t.branches();
+  assert(f.continued == 3 && f.disjoint == 2 && used);
+  assert(f.writes == 7 && f.forwarded == 2 && f.overwritten == 3);
+  t.finish(used, 2, 128, Flow::Budget);
+  assert(!used);
+  for (const auto flow : {Flow::Budget, Flow::Stopped, Flow::Unsafe, Flow::Unlinked, Flow::Linked})
+    t.finish(used, 1, 108, flow);
+  t.finish(used, 1, 108, Flow::Linked, 3);
+  t.finish(used, 3, 108, Flow::Linked, 1);
+  f = t.branches();
+  assert(f.complete == 11 && f.branches == 11 && f.eligible == 10 && f.other == 1);
+  assert(f.taken == 1 && f.fall == 9 && f.continued == 3 && f.complex == 1);
+  assert(f.budget == 1 && f.stopped == 1 && f.unsafe == 1 && f.unlinked == 1 && f.partial == 1);
+  assert(!t.summarize().errors);
+  t.finish(used, 1, 120, Flow::Stopped);
+  t.finish(used, 1, 108, Flow::Linked, 4);
+  assert(t.summarize().errors == 2);
+  t.restore();
+  t.begin();
+  assert(!t.branches().complete);
+}
+
 int main() {
   using namespace guest_census;
+  conditionalBranches();
   table.install(13, {8, 9, {3, 1, 2}});
   table.enter(13);
   table.begin();

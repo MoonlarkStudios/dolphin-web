@@ -23,6 +23,7 @@
     "build:guest-fast": "python3 -B scripts/build-emulatorjs.py --guest-profile --fast && node scripts/package-emulatorjs.mjs --guest-profile --fast",
     "build:guest-codegen": "python3 -B scripts/build-emulatorjs.py --guest-profile --codegen && node scripts/package-emulatorjs.mjs --guest-profile --codegen",
     "build:guest-guard": "python3 -B scripts/build-emulatorjs.py --guest-profile --guard && node scripts/package-emulatorjs.mjs --guest-profile --guard",
+    "build:guest-regions": "python3 -B scripts/build-emulatorjs.py --guest-profile --regions && node scripts/package-emulatorjs.mjs --guest-profile --regions",
     "build:guest-dispatch": "python3 -B scripts/build-emulatorjs.py --guest-profile --dispatch && node scripts/package-emulatorjs.mjs --guest-profile --dispatch",
     "demo:libretro": "node scripts/serve-libretro.mjs",
     "inspect:libretro": "node scripts/emulatorjs.mjs --libretro",

@@ -5,7 +5,8 @@ export const standaloneVariants = new Map([
   ['swap', {mode:4, build:'codegen'}],
   ['fp', {mode:5, build:'codegen'}],
   ['guard', {mode:6, build:'guard'}],
-  ['fallback', {mode:7, build:'guard'}]
+  ['fallback', {mode:7, build:'guard'}],
+  ['regions', {mode:20, build:'regions'}]
 ].map(([name, variant]) => [name, {...variant, folder:name + '/', linked:false}]));
 
 const wasm = 'dolphin-core-upstream.wasm';

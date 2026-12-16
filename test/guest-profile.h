@@ -66,6 +66,11 @@ struct Replay : guest_replay::Sequence {
 static Replay replay;
 static std::atomic<unsigned> new_presents{0};
 static bool trace = false;
+#ifdef DOLPHIN_GUEST_REGIONS
+extern "C" void DolphinGuestRegionBegin(int diagnostic);
+extern "C" void DolphinGuestRegionFinish();
+static int region_diagnostic;
+#endif
 #ifdef DOLPHIN_GUEST_JOIN
 // Boot reads the host worker's globals. The CPU owns its own TLS session.
 static guest_join::Policy join_policy = guest_join::Policy::Execute;
@@ -75,6 +80,9 @@ static void end_field();
 // Control runs change a single feature or restore the original linked
 // defaults before the first block compiles. Only the test build has this.
 static void boot() {
+#ifdef DOLPHIN_GUEST_REGIONS
+  region_diagnostic = EM_ASM_INT({ return globalThis.dolphinRegionDiagnostic === true ? 1 : 0; });
+#endif
 #ifdef DOLPHIN_GUEST_JOIN
   join_policy = static_cast<guest_join::Policy>(
       EM_ASM_INT({ return globalThis.dolphinJoinPolicy | 0; }));
@@ -170,6 +178,9 @@ static void end_field() {
 #ifdef DOLPHIN_GUEST_CENSUS
   if (replay.field == warmup) guest_census::table.begin();
 #endif
+#ifdef DOLPHIN_GUEST_REGIONS
+  if (replay.field == warmup) DolphinGuestRegionBegin(region_diagnostic);
+#endif
   const double now = emscripten_get_now();
   const unsigned index = replay.field - warmup;
   if (trace) guest_trace::field(index, periods * period);
@@ -184,6 +195,9 @@ static void end_field() {
   replay.samples[index / period] = snapshot(now);
   if (index != periods * period) return;
   replay.active = false;
+#ifdef DOLPHIN_GUEST_REGIONS
+  DolphinGuestRegionFinish();
+#endif
   // No IPC or logging inside the window. No addresses, IDs or game data.
   EM_ASM({ globalThis.dolphinSamples = []; });
   for (auto& s : replay.samples) {
@@ -251,6 +265,20 @@ static void end_field() {
       wide8:$3, any4:$4});
   }, pairs.trainedWide, double(paths.wideHit), double(paths.wide4), double(paths.wide8),
      double(paths.any4));
+  const auto fallthrough = guest_census::table.branches();
+  EM_ASM({
+    globalThis.dolphinCensus.fallthrough = ({complete:$0, branches:$1, control:$2, memory:$3,
+      fp:$4, other:$5, eligible:$6, taken:$7, fall:$8, budget:$9, stopped:$10, unsafe:$11});
+  }, double(fallthrough.complete), double(fallthrough.branches), double(fallthrough.control),
+     double(fallthrough.memory), double(fallthrough.fp), double(fallthrough.other),
+     double(fallthrough.eligible), double(fallthrough.taken), double(fallthrough.fall),
+     double(fallthrough.budget), double(fallthrough.stopped), double(fallthrough.unsafe));
+  EM_ASM({
+    Object.assign(globalThis.dolphinCensus.fallthrough, {unlinked:$0, partial:$1, complex:$2,
+      continued:$3, disjoint:$4, writes:$5, forwarded:$6, overwritten:$7});
+  }, double(fallthrough.unlinked), double(fallthrough.partial), double(fallthrough.complex),
+     double(fallthrough.continued), double(fallthrough.disjoint), double(fallthrough.writes),
+     double(fallthrough.forwarded), double(fallthrough.overwritten));
 #endif
 #ifdef DOLPHIN_GUEST_JOIN
   const auto& joins = guest_join::session;
@@ -281,6 +309,9 @@ static void end_field() {
       syncStats:globalThis.dolphinSyncStats,
       census:globalThis.dolphinCensus,
       join:globalThis.dolphinJoin,
+#ifdef DOLPHIN_GUEST_REGIONS
+      regions:globalThis.dolphinRegions,
+#endif
       warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, headroom:$6, mask:$7, fused:$8, control:$9,
       dispatch:$10, speed:$11, syncOnIdle:!!$12, recovery:$13 < 0 ? undefined : !!$13}));
   }, warmup, index, replay.polls, replay.hash, replay.timeline.data(), replay.timeline.size(),

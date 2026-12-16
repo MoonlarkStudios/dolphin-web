@@ -15,6 +15,7 @@ import { parseGuestSymbols } from './guest-cpu.mjs';
 import { beginGuestTrace } from './guest-trace.mjs';
 import { parseSyncBudget } from './sync-budget.mjs';
 import { joinPolicyCode } from './join/check.mjs';
+import {regionMode, setRegionPolicy, waitForRegions} from './guest-regions.mjs';
 import { beginReplayBudget, installReplayBudget } from './replay-budget.mjs';
 import { beginBrowserProfile, gpuBudgets, installProfile, observeStandalone, setGpuBudget } from './profile.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
@@ -58,6 +59,7 @@ if (syncBudgetUs && (!pictures || control !== undefined || recovery))
   throw Error('Use BENCH_SYNC_US with a direct picture trace, regular timer and no other control');
 const variantName = process.env.BENCH_VARIANT;
 const variant = guestVariant(variantName, {guest, targets, control});
+const regions = regionMode(process.env.BENCH_REGIONS, {variant, control, traceGuest, sampleCpu});
 const joinPolicy = process.env.BENCH_JOIN_POLICY;
 if (joinPolicy !== undefined && (!variant?.joined || !pictures || control !== 'sync-idle' ||
     recovery || sampleCpu))
@@ -197,7 +199,7 @@ async function trial(target, url, browser) {
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   const errors = [];
   const {assets, symbols} = target === 'direct' ? directAssets() :
-    guest ? guestAssets({linked, trace:traceGuest, sampleCpu, variant}) : {};
+    guest ? guestAssets({linked, trace:traceGuest, sampleCpu, variant, regions}) : {};
   if (control === 'replay-4') installReplayBudget(assets);
   const result = Promise.withResolvers();
   let optionalCacheAbsent = false;
@@ -210,7 +212,30 @@ async function trial(target, url, browser) {
     errors.push('Unexpected external request');
     return route.abort();
   });
+  // Give both arms an identical cold preparation, then open a fresh player
+  // on the same origin so that the warm trial sees the cached modules.
+  let cold;
+  if (regions) {
+    const seed = await ctx.newPage();
+    seed.on('pageerror', error => errors.push(error.message));
+    await seed.addInitScript(observeStandalone, control);
+    await seed.addInitScript(setRegionPolicy, true);
+    await seed.goto(url);
+    await seed.evaluate(() => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.id = 'disc';
+      document.body.appendChild(input);
+    });
+    await seed.locator('#disc').setInputFiles(disc);
+    await seed.evaluate(startStandalone, {renderer:'webgpu', holdA});
+    cold = await waitForRegions(seed, true);
+    await seed.evaluate(() => window.scene.close());
+    await seed.close();
+    if (errors.length) throw Error(errors[0]);
+  }
   const page = await ctx.newPage();
+  if (regions) await page.addInitScript(setRegionPolicy, regions !== 'off');
   if (linked && traceGuest) await page.addInitScript(() => { window.dolphinGuestTrace = true; });
   if (guest && guestControls.has(control))
     await page.addInitScript(value => { window.dolphinGuestControl = value; }, guestControls.get(control));
@@ -262,7 +287,8 @@ async function trial(target, url, browser) {
   const {backingStorageSize} = await cdp.send('Runtime.getHeapUsage');
   const write = await page.evaluate(() => window.discWrite);
   if (linked && write?.bytes !== statSync(disc).size) throw Error('Disc write not observed');
-  await page.waitForTimeout(3000);
+  const warm = regions && regions !== 'off' ? await waitForRegions(page, false) : undefined;
+  if (!warm) await page.waitForTimeout(3000);
   // The FIFO reads this atomic setting on every idle loop, including after restore.
   if (gpuBudgets.has(control)) await page.evaluate(setGpuBudget, gpuBudgets.get(control));
   await page.locator('#state').setInputFiles(state);
@@ -279,6 +305,7 @@ async function trial(target, url, browser) {
   return {
     target, browser:browser.version(), bootMs, holdA, ...(control && {control}),
     ...(variantName && {variant:variantName}),
+    ...(regions && {preparation:{mode:regions, cold, warm}}),
     ...(!linked && target !== 'direct' && {optionalCacheAbsent}),
     ...(linked && {discShared:write.shared, discWriteMs:Math.round(write.ms*100)/100,
       startupBackingMiB:Math.round(backingStorageSize/1048576)}),
@@ -308,7 +335,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
   const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control),
-    {linked:linked || browserHost, finishTrace, finishCpu, variant, pacing:control, joinPolicy,
+    {linked:linked || browserHost, finishTrace, finishCpu, variant, pacing:control, joinPolicy, regions,
       expectedRecovery:browserHost ? recovery : undefined, pictures, syncBudgetUs})
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
@@ -359,7 +386,8 @@ async function run(target) {
     browser = await chromium.launch(chromiumOptions());
     await requireHardware(browser, !['emulatorjs', 'software'].includes(target));
     const deadline = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Error(target + ' benchmark timed out')), (guest ? 150 : (seconds + 20) * segments + 68) * 1000);
+      timer = setTimeout(() => reject(Error(target + ' benchmark timed out')),
+        (regions ? 540 : guest ? 150 : (seconds + 20) * segments + 68) * 1000);
     });
     return await Promise.race([trial(target, server.url, browser), deadline]);
   } finally {

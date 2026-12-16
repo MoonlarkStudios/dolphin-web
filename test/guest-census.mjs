@@ -28,6 +28,24 @@ export function checkCensus(data, blocks) {
       disjointSimple - disjointNoCalls > simple - noCalls || disjoint - disjointSimple > linked - simple)
     throw Error('Inconsistent block pair census');
   checkPaths(data);
+  checkFallthrough(data);
+}
+
+function checkFallthrough({entries, loaded, present, pairs, paths, fallthrough}) {
+  const {complete, branches, control, memory, fp, other, eligible, taken, fall,
+    budget, stopped, unsafe, unlinked, partial, complex, continued, disjoint,
+    writes, forwarded, overwritten} = fallthrough ?? {};
+  const values = [complete, branches, control, memory, fp, other, eligible, taken, fall,
+    budget, stopped, unsafe, unlinked, partial, complex, continued, disjoint,
+    writes, forwarded, overwritten];
+  if (!values.every(n => Number.isSafeInteger(n) && n >= 0) ||
+      branches > complete || pairs.linked > complete || complete > entries ||
+      branches !== control + memory + fp + other + eligible || eligible !== taken + fall ||
+      fall !== budget + stopped + unsafe + unlinked + partial + complex + continued ||
+      continued + complex > paths.admitted || disjoint > continued || 2 * disjoint < continued ||
+      2 * disjoint > entries || writes > Math.min(32 * continued, present) ||
+      forwarded + overwritten > writes || forwarded > loaded || overwritten > present - loaded)
+    throw Error('Inconsistent conditional fallthrough census');
 }
 
 function checkPaths({entries, loaded, pairs, paths}) {

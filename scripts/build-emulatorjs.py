@@ -14,10 +14,11 @@ parser.add_argument('--dispatch', action='store_true', help='Include the guest d
 parser.add_argument('--fast', action='store_true', help='Include the standalone block exit experiment')
 parser.add_argument('--codegen', action='store_true', help='Include the byte swap and FP helper experiments')
 parser.add_argument('--guard', action='store_true', help='Compare eager and fallback-only single-precision guards')
+parser.add_argument('--regions', action='store_true', help='Instrument the standalone region compiler')
 parser.add_argument('--fetch', action='store_true', help='Fetch missing pinned EmulatorJS sources and exit')
 parser.add_argument('--check', action='store_true', help='Verify the pinned checkouts and integration patches')
 options = parser.parse_args()
-for group in ['dispatch', 'fast', 'codegen', 'guard']:
+for group in ['dispatch', 'fast', 'codegen', 'guard', 'regions']:
     if getattr(options, group) and not options.guest_profile:
         parser.error(f'--{group} requires --guest-profile')
 
@@ -125,6 +126,8 @@ if options.guest_profile:
         targets.extend(['dolphin_guest_swap', 'dolphin_guest_fp'])
     if options.guard:
         targets.extend(['dolphin_guest_guard', 'dolphin_guest_fallback'])
+    if options.regions:
+        targets.append('dolphin_guest_regions')
     if options.dispatch:
         targets.extend(['dolphin_guest_direct', 'dolphin_guest_transitions'])
     for target in targets:
