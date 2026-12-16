@@ -15,6 +15,8 @@ const map = `1:CachedInterpreter::Run()
 11:Interpreter::fmulsx(Interpreter&, UGeckoInstruction)
 12:fma
 13:DolphinWeb_CachedInterpreterFma
+14:guest_join::advance(int)
+15:unsigned int guest_join::run<CachedInterpreter::ExecuteOneBlock(bool)::Step>(...)::__invoke(guest_join::Run&, unsigned int)
 `;
 const symbols = parseGuestSymbols(map);
 const first = {pid:2, tid:3, ts:1000, tts:100};
@@ -46,13 +48,27 @@ test('CPU estimation splits measured time per field and counts each sample only 
   assert.equal(a.estimatedMs.dispatch, .4);
   assert.equal(b.count, 10);
   // A module may reuse core function indices. Its runner may be inlined.
-  assert.deepEqual(b.estimatedMs, {generated:.1, runner:.05, dispatch:0, lookup:.05, interpreter:.05,
+  assert.deepEqual(b.estimatedMs, {generated:.1, runner:.05, dispatch:0, joinBoundary:0, lookup:.05, interpreter:.05,
     memory:.05, floatingPoint:0, jit:.05, timing:.05, other:.05, unknown:.05});
   const total = summarizeCpu([a,b].map(cpuProfile => ({cpuProfile})));
   assert.equal(total.samples, 11);
   assert.equal(total.unsampledFields, 0);
   const estimated = Object.values(total.estimatedMs).reduce((a,b) => a + b, 0);
   assert.ok(Math.abs(total.beforeEntryCpuMs + estimated - 1) < 1e-9);
+});
+
+test('join checks count core leaves separately from generated code and nested work', () => {
+  const data = {...profile(), samples:[11,20,21,22], timeDeltas:[1000,200,200,200]};
+  const generated = data.nodes.find(n => n.id === 11);
+  generated.callFrame.functionName = 'wasm-function[14]';
+  generated.children.push(20);
+  data.nodes.push(node(20,[21],14), node(21,[22],15), node(22,[],6));
+  const take = guestCpuSampler(data, symbols, first, last);
+  const {estimatedMs} = summarizeCpu([{cpuProfile:take(first, first, last)}]);
+  assert.equal(estimatedMs.generated, .25);
+  assert.equal(estimatedMs.joinBoundary, .5);
+  assert.equal(estimatedMs.memory, .25);
+  assert.equal(estimatedMs.dispatch, 0);
 });
 
 test('a field with no active sample keeps its measured CPU as unknown', () => {

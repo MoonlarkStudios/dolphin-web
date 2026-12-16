@@ -16,7 +16,7 @@ function i32(value) {
 
 // The pinned emitter produces one function with a zero status on its
 // normal exit. Split only at structural boundaries, never opcode searches.
-function unpack(bytes) {
+export function unpack(bytes) {
   checkFrame(bytes, [], false, 'expected ordinary locals');
   let pos = 8;
   function read() {

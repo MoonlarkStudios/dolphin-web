@@ -1,6 +1,6 @@
 // V8 samples stacks on a wall clock. The guest thread's CPU clock at each
 // field boundary supplies the budget to apportion across those samples.
-const groups = ['generated', 'runner', 'dispatch', 'lookup', 'interpreter',
+const groups = ['generated', 'runner', 'dispatch', 'joinBoundary', 'lookup', 'interpreter',
   'memory', 'floatingPoint', 'jit', 'timing', 'other', 'unknown'];
 
 export function parseGuestSymbols(text) {
@@ -73,6 +73,12 @@ function classify(nodes, symbols, expectedScript) {
       else if (/^wasm-function\[\d+\]$/.test(frame.functionName) && frame.scriptId && frame.scriptId !== core) group = 'generated';
       else if (fn?.startsWith('CachedInterpreter::RunWasmBlock(')) group = 'runner';
       else if (fn === 'CachedInterpreter::ExecuteOneBlock(bool)') group = 'dispatch';
+      // The joined function calls advance, which calls a typed step in
+      // the scanner. Count their leaves only. Inlined entry checks stay
+      // with dispatch and separate modules can reuse the same indices.
+      else if (fn === 'guest_join::advance(int)' ||
+               (fn?.startsWith('unsigned int guest_join::run<CachedInterpreter::ExecuteOneBlock(') &&
+                fn.endsWith('::__invoke(guest_join::Run&, unsigned int)'))) group = 'joinBoundary';
       else if (fn && /PowerPC::MMU::|GPFifo::|TryFastRam|DolphinWeb_CachedInterpreter(Read|Write)/.test(fn))
         group = 'memory';
       else if (fn && /CachedInterpreter::(Fast|Interpret)/.test(fn)) group = 'interpreter';

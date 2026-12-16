@@ -31,6 +31,7 @@ function run(core, words, input, plan, {budget, stop}) {
             return fn(...args);
           };
         }
+        if (plan.instantiate) return plan.instantiate(target, env, test);
         return new target(plan.module, {env, test});
       }
     });
@@ -64,30 +65,40 @@ function reference(core, words, input) {
   }
 }
 
-function checkRamProof(core, words, base) {
+function checkRamProof(core, words, base, compileJoin) {
   const changed = (index, op) => {
     const program = words.with(index, op);
     const {modules, result} = reference(core, program, base);
-    return {program, result, compile:() => joinBlocks(modules, program, start, core.stateLayout())};
+    return {program, result, compile:() => compileJoin
+      ? compileJoin(modules, start, core.stateLayout())
+      : joinBlocks(modules, program, start, core.stateLayout())};
   };
-  // r1 cannot be assumed constant after a write, even when the same
-  // displacement is present. A different word also needs its own check.
-  assert.throws(changed(2, 0x38210004).compile, /Unexpected store block/); // addi r1,r1,4
-  assert.throws(changed(9, 0x38210004).compile, /unchanged address/);
-  assert.throws(changed(12, 0x80c10014).compile, /matching word/); // lwz r6,20(r1)
-  // A second store through the alias in r5 must be visible to D. Reuse
-  // the offset, never the value loaded or stored by an earlier body.
-  const write = changed(5, 0x90650010); // stw r3,16(r5)
-  const actual = run(core, write.program, base, write.compile(), {budget:16, stop:false});
-  assert.equal(actual.entered, 4);
-  assert.deepEqual(actual.helpers, []);
-  assert.equal(actual.remaining, 0);
-  assert.equal(actual.result.compiledBlocks, 1);
-  assert.deepEqual(actual.result.jit, write.result.interp);
-  assert.equal(actual.result.jit[6], base[3] + 2);
+  function check({program, result, compile}, expected) {
+    const actual = run(core, program, base, compile(), {budget:16, stop:false});
+    assert.equal(actual.entered, 4);
+    assert.deepEqual(actual.helpers, []);
+    assert.equal(actual.remaining, 0);
+    assert.equal(actual.result.compiledBlocks, 1);
+    assert.deepEqual(actual.result.jit, result.interp);
+    assert.equal(actual.result.jit[6], expected);
+  }
+  // Only the original proof-of-concept shares an address. The live
+  // emitter must execute all three variants and read the adjacent word.
+  for (const [index, op, rejection] of [
+    [2, 0x38210004, /Unexpected store block/], // addi r1,r1,4
+    [9, 0x38210004, /unchanged address/],
+    [12, 0x80c10014, /matching word/] // lwz r6,20(r1)
+  ]) {
+    const probe = changed(index, op);
+    if (compileJoin) check(probe, 0);
+    else assert.throws(probe.compile, rejection);
+  }
+  // A second store through the alias in r5 must be visible to D.
+  check(changed(5, 0x90650010), base[3] + 2); // stw r3,16(r5)
+  return compileJoin ? 4 : 1;
 }
 
-export function checkMultiBlock(core, fused, fprf) {
+export function checkMultiBlock(core, fused, fprf, compileJoin) {
   let count = 0;
   core.compileWithFp(true);
   try {
@@ -110,17 +121,20 @@ export function checkMultiBlock(core, fused, fprf) {
       base[61] = 0x40080000;
       const {modules} = reference(core, words, base);
       assert.equal(modules.length, 4);
-      if (!fp) {
-        checkRamProof(core, words, base);
-        ++count;
-      }
+      if (!fp) count += checkRamProof(core, words, base, compileJoin);
       const plans = new Map();
       for (const length of [2, 3, 4]) {
-        const plan = joinBlocks(modules.slice(0, length), words, start, core.stateLayout());
+        const path = modules.slice(0, length);
+        const plan = compileJoin
+          ? compileJoin(path, start, core.stateLayout())
+          : joinBlocks(path, words, start, core.stateLayout());
         const expected = [3];
         if (length >= 3) expected.push(...(fp ? [3] : [3, 4, 5]));
-        if (length === 4) expected.push(1, 4, 5); // r1 survived both B and C.
-        assert.deepEqual(plan.skipped, expected);
+        // The live emitter only reuses adjacent initializers. The original
+        // synthetic probe also retains r1 across the gap in B and C.
+        if (length === 4) expected.push(...(compileJoin ? [4, 5] : [1, 4, 5]));
+        if (compileJoin) assert.equal(plan.skipped, expected.length);
+        else assert.deepEqual(plan.skipped, expected);
         plans.set(length, plan);
       }
       // r3 = -1 bypasses B. r3 = -2 returns from B. The fault
@@ -169,5 +183,5 @@ export function checkMultiBlock(core, fused, fprf) {
   } finally {
     core.compileWithFp(false);
   }
-  console.log('both', count, 'joined block paths matched, fused=' + fused, 'fprf=' + fprf);
+  console.log(compileJoin ? 'join' : 'both', count, 'joined block paths matched, fused=' + fused, 'fprf=' + fprf);
 }

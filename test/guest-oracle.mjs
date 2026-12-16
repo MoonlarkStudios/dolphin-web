@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {frameCases, checkFrame, entryLoads} from './guest-frame.mjs';
 import {checkMultiBlock} from './guest-multiblock.mjs';
+import {buildJoinOracle} from './join/oracle.mjs';
 import {mkdtempSync, readFileSync, rmSync, symlinkSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -286,7 +287,7 @@ function checkEntryLoads(core, name) {
   }
 }
 
-async function check(name, fused, variant, reference) {
+async function check(name, fused, variant, reference, compileJoin) {
   const core = await loadCore(name, variant);
   assert.ok(core, 'Missing pinned oracle in ' + name);
   core.setFusedMadd(fused);
@@ -299,6 +300,7 @@ async function check(name, fused, variant, reference) {
   for (const fprf of [false, true]) {
     core.setFprf(fprf);
     if (direct && name === 'both') checkMultiBlock(core, fused, fprf);
+    if (direct && name === 'join') checkMultiBlock(core, fused, fprf, compileJoin);
     for (const {name:probe, program, state, vector, nextPC, frame, baselineCalls = 3, guardedCalls} of cases(fused)) {
       const label = name + ' ' + probe + ' fprf=' + fprf;
       core.compileWithFp(vector === 0x800);
@@ -348,9 +350,15 @@ async function check(name, fused, variant, reference) {
   return {states, memoryBytes, comparisonBytes};
 }
 
-for (const fused of canFuse ? [false, true] : [false]) {
-  const reference = await check('baseline', fused);
-  for (const name of names) await check(name, fused, available.get(name), reference);
+const directory = direct && names.includes('join') && mkdtempSync('libretro-build/join-oracle-');
+try {
+  const compileJoin = directory && buildJoinOracle(directory);
+  for (const fused of canFuse ? [false, true] : [false]) {
+    const reference = await check('baseline', fused);
+    for (const name of names) await check(name, fused, available.get(name), reference, compileJoin);
+  }
+} finally {
+  if (directory) rmSync(directory, {recursive:true, force:true});
 }
 if (build) assert.ok(build.equals(readFileSync(manifest)), 'Guest build changed during comparison');
 if (direct) assert.ok(probes.equals(verifyProbeSet(names)), 'Direct build changed during comparison');
