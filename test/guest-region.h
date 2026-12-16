@@ -7,6 +7,26 @@
 #include "guest-transitions.h"
 #endif
 
+#ifdef DOLPHIN_GUEST_REGION_UNMATCHED
+namespace guest_unmatched {
+static void record(int code, const PowerPC::PowerPCState& state) {
+  if (!counts.observe(code)) return;
+  // Observe the live map directly. FindRegionIndex would warm the cache.
+  const auto it = s_region_at.find(state.pc);
+  const bool mapped = it != s_region_at.end() && s_regions[it->second].live;
+  const bool checked = mapped && s_regions[it->second].verified;
+  // CPU predicates from RegionChainNext, independent of target and switches.
+  const bool guards = state.downcount > 0 && state.msr.IR && state.msr.DR &&
+      RegionGuardsHold(state) && !(state.feature_flags & FEATURE_FLAG_PERFMON) &&
+      !(state.xer_so_ov & 2);
+  auto& memory = Core::System::GetInstance().GetMemory();
+  const auto previous = guest_region::transitions::readWord(
+      memory.GetRAM(), memory.GetRamSizeReal(), state.pc - 4);
+  counts.target(state.pc, mapped, checked, guards, previous);
+}
+}  // namespace guest_unmatched
+#endif
+
 #ifdef DOLPHIN_GUEST_REGION_RETURNS
 namespace guest_returns {
 static void miss(const PowerPC::PowerPCState& state) {
@@ -79,6 +99,9 @@ extern "C" void DolphinGuestRegionBegin(int diagnostic) {
 #ifdef DOLPHIN_GUEST_REGION_RFI
   guest_rfi::begin(guest_region::diagnostic);
 #endif
+#ifdef DOLPHIN_GUEST_REGION_UNMATCHED
+  guest_unmatched::counts.begin(guest_region::diagnostic, guest_unmatched::frames());
+#endif
 #ifdef DOLPHIN_GUEST_REGION_RETURNS
   guest_returns::counts = {};
 #endif
@@ -118,6 +141,9 @@ extern "C" void DolphinGuestRegionFinish() {
   if (!guest_region::diagnostic) return;
 #ifdef DOLPHIN_GUEST_REGION_RFI
   guest_rfi::report(false);
+#endif
+#ifdef DOLPHIN_GUEST_REGION_UNMATCHED
+  guest_unmatched::report(false);
 #endif
 #ifdef DOLPHIN_GUEST_REGION_RETURNS
   guest_returns::report(false);

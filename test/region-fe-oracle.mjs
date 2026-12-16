@@ -8,18 +8,21 @@ import {checkMsr} from './region-msr-cases.mjs';
 import {checkXer} from './region-xer-cases.mjs';
 import {checkReturns} from './region-return-cases.mjs';
 import {checkRfi} from './region-rfi-cases.mjs';
+import {checkUnmatched} from './region-unmatched-cases.mjs';
 
 const comparisons = new Map([
   [undefined, {names:['regions','region-fe'], label:'FE'}],
   ['--msr', {names:['region-fe','region-msr'], label:'MSR', check:checkMsr}],
   ['--xer', {names:['region-msr','region-xer'], label:'XER', check:checkXer}],
   ['--returns', {names:['region-xer','region-returns'], label:'returns', check:checkReturns}],
-  ['--rfi', {names:['region-xer','region-rfi'], label:'RFI', check:checkRfi}]
+  ['--rfi', {names:['region-xer','region-rfi'], label:'RFI', check:checkRfi}],
+  ['--unmatched', {names:['region-rfi','region-unmatched'], label:'unmatched', check:checkUnmatched}]
 ]);
 const args = process.argv.slice(2).filter(arg => arg !== '--no-fprf');
 assert.ok(args.length <= 1 && comparisons.has(args[0]), 'Select a single compiler comparison');
 const {names, label, check} = comparisons.get(args[0]);
-const rfi = check === checkRfi;
+const unmatched = check === checkUnmatched;
+const rfi = check === checkRfi || unmatched;
 const guardedMsr = names[0] !== 'regions';
 const probes = verifyProbeSet(names);
 const source = pathToFileURL((process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin') + '/');
@@ -53,8 +56,13 @@ for (const c of [baseline, core]) {
   c.module._DolphinWeb_SetFprfForTest(Number(fprf));
 }
 const old = identity(baseline), current = identity(core);
-assert.notEqual(old.version, current.version);
-assert.notEqual(old.layout, current.layout);
+if (unmatched) {
+  // The observer reads the existing return protocol. Its compiler is unchanged.
+  assert.deepEqual(old, current);
+} else {
+  assert.notEqual(old.version, current.version);
+  assert.notEqual(old.layout, current.layout);
+}
 assert.equal(old.codegen, current.codegen);
 assert.equal(current.codegen & 0x3fffffff, mask);
 assert.equal(Boolean(current.codegen >>> 31), fprf);
@@ -201,13 +209,14 @@ for (const op of [0xfc201018, 0xfc20101e]) {
 const target = pc + 0x100;
 const first = compile([addi, 0x480000fc], pc, core, true);
 const second = compile([fadd, stw, blr], target, core, true);
-function install(region, layout) {
-  core.queueRegion(region.bytes, region.entries, region.members, layout);
-  core.serviceRegions();
+function install(region, layout, cpu = core) {
+  cpu.queueRegion(region.bytes, region.entries, region.members, layout);
+  cpu.serviceRegions();
 }
 core.setRegionsEnabled(true);
 core.setRegionChaining(true);
-install(first, old.layout);
+// Deliberately corrupt a layout bit when both probes use the same compiler.
+install(first, unmatched ? (old.layout ^ 1) >>> 0 : old.layout);
 assert.equal(core.regionCount(), 0);
 const skipped = m._DolphinWeb_AotRegionsSkippedMmu();
 core.setMMUMode(true);

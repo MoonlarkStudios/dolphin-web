@@ -39,7 +39,11 @@ extern "C" int DolphinGuestVariant()
 #ifdef DOLPHIN_GUEST_REGION_RETURNS
 #error Measure guarded rfi separately from return attribution
 #endif
+#ifdef DOLPHIN_GUEST_REGION_UNMATCHED
+  return 29;
+#else
   return 28;
+#endif
 #elif defined(DOLPHIN_GUEST_REGION_RETURNS)
   static_assert(DOLPHIN_GUEST_REGION_XER);
   return 27;

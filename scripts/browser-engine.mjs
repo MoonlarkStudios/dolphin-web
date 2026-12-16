@@ -25,7 +25,8 @@ export const browserVariants = new Map([
   ['region-msr', {mode:25, linked:true, build:'direct-regions', transitions:true, boundaries:true}],
   ['region-xer', {mode:26, linked:true, build:'direct-regions', transitions:true, boundaries:true}],
   ['region-returns', {mode:27, linked:true, build:'direct-regions', transitions:true, boundaries:true, returns:true}],
-  ['region-rfi', {mode:28, linked:true, build:'direct-regions', transitions:true, boundaries:true, rfi:true}]
+  ['region-rfi', {mode:28, linked:true, build:'direct-regions', transitions:true, boundaries:true, rfi:true}],
+  ['region-unmatched', {mode:29, linked:true, build:'direct-regions', transitions:true, boundaries:true, rfi:true, unmatched:true}]
 ]);
 
 // The builder and differential oracle always include the direct baseline.
@@ -93,7 +94,8 @@ function linkedEngine(probe, name) {
   if (['browser_audio_counter','browser_audio_depth'].some(key => names.includes(key) !== (name === 'region-audio')) ||
       names.includes('DolphinGuestPageTablePending') !== Boolean(browserVariants.get(name)?.boundaries) ||
       ['DolphinGuestRfiState','DolphinGuestRfiMemory','DolphinGuestRfiSnapshot']
-        .some(key => names.includes(key) !== (name === 'region-rfi')) ||
+        .some(key => names.includes(key) !== Boolean(browserVariants.get(name)?.rfi)) ||
+      names.includes('DolphinGuestUnmatchedSnapshot') !== (name === 'region-unmatched') ||
       names.includes('DolphinGuestReturnSnapshot') !== (name === 'region-returns') ||
       names.some(name => name.startsWith('retro_')) ||
       bindings.some(name => !names.includes('browser_' + name)))
