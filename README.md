@@ -4,6 +4,8 @@ An experimental TypeScript library for running local GameCube discs in the brows
 
 The [browser host design](ARCHITECTURE.md) describes how Dolphin's execution and state handling are shared between a direct browser player and Libretro.
 
+**Phase 5G** — The [guarded mtmsr compiler](ARCHITECTURE.md#phase-5g-guarded-machine-state-writes) reduced emulation-thread CPU time by 11.1–12.1% on the stress checkpoint. That scene repeated more pictures in both orders. The probe stays opt-in. [Results for all five scenes](BENCHMARK.md#phase-5g-guarded-mtmsr) and [reproduction steps](test/desktop/README.md#compare-guarded-machine-state-writes).
+
 **Phase 5F** — [Five-scene replays](BENCHMARK.md#phase-5f-mixer-and-execution-diagnostics) showed how an uninterrupted audio stream can contain repeated input. A 40 ms reserve reduced skips but did not improve overall freshness. On the CPU side, [eight destinations](BENCHMARK.md#repeated-exits-on-d) accounted for 99.1% of unmapped exits in the stress scene. [Run the probes](test/desktop/README.md#compare-mixer-input-after-restore) with private inputs.
 
 **Phase 5E** — In two passes over [five direct replay scenes](BENCHMARK.md#phase-5e-playback), the combined [playback probes](ARCHITECTURE.md#phase-5e-playback-probes) recovered all 381 eligible presentations and eliminated startup worklet underruns. Mixer fills increased and one scene took longer to produce nonzero output. The changes remain opt-in. [Run the suite](test/desktop/README.md#compare-direct-playback) with private inputs.
