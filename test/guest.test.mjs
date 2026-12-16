@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {packagedVariants, standaloneFiles} from '../scripts/guest-variants.mjs';
-import {browserDirectory} from '../scripts/browser-engine.mjs';
+import {browserDirectory, browserProbeNames} from '../scripts/browser-engine.mjs';
 import {checkSyncStats} from './sync-budget.mjs';
 import {compareGuest, dispatchVariants, guestControls, guestMetrics, guestVariant, loadGuestAssets,
   standaloneVariants} from './guest.mjs';
@@ -85,6 +85,13 @@ test('standalone binary selection is independent of pacing and restricted to sta
   for (const change of [{guest:false}, {targets:['webgpu', 'emulatorjs-worker']}, {control:'direct-block'},
     {control:'inline-jit'}])
     assert.throws(() => guestVariant('fast', {...options, ...change}), /BENCH_VARIANT/);
+});
+
+test('direct build and oracle share dispatch defaults and reject invalid probe lists', () => {
+  assert.deepEqual(browserProbeNames([]), ['block', 'exit', 'both']);
+  assert.deepEqual(browserProbeNames(['both', 'block']), ['both', 'block']);
+  for (const names of [['fast'], ['both', 'both'], ['exit', 'unknown'], ['../browser']])
+    assert.throws(() => browserProbeNames(names), /distinct direct variants/);
 });
 
 test('browser dispatch builds are isolated from demos, standalone and RetroArch experiments', () => {

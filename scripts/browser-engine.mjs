@@ -11,6 +11,15 @@ export const browserVariants = new Map([
   ['both', {mode:10, linked:true}]
 ]);
 
+// The builder and differential oracle always include the direct baseline.
+// Keep the original dispatch comparison small as more probes are added.
+export function browserProbeNames(names) {
+  if (!names.length) return ['block', 'exit', 'both'];
+  if (new Set(names).size !== names.length || names.some(name => !browserVariants.has(name)))
+    throw Error('Expected distinct direct variants from ' + [...browserVariants.keys()].join(', '));
+  return names;
+}
+
 export function browserDirectory(probe, name) {
   if (name !== undefined && (!probe || !browserVariants.has(name)))
     throw Error('Unknown browser probe variant');

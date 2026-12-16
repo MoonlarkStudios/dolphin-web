@@ -102,8 +102,11 @@ npm run --silent bench:desktop -- paced reverse trace --direct block exit both
 | `exit` | 9 | Indirect | Direct |
 | `both` | 10 | Direct | Direct |
 
-Each name adds one trial after the direct baseline. Use a subset to narrow
-a comparison. The runner verifies the requested mode against the staged
+Each name adds one trial after the direct baseline. Build and check a
+subset with matching arguments, for example `npm run build:browser-dispatch -- both`
+and `node test/guest-oracle.mjs --direct both`. Both commands include the
+baseline. Omitting the names selects `block`, `exit` and `both`.
+The runner verifies the requested mode against the staged
 interpreter after restore and watches each manifest throughout the comparison.
 The direct experiments require paced playback. For CPU attribution replace
 `trace` with `cpu` to sample **all** browser players. Rebuild older probes

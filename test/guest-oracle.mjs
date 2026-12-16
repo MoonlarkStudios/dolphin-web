@@ -6,15 +6,15 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {guestAssets} from './guest.mjs';
 import {packagedVariants} from '../scripts/guest-variants.mjs';
-import {browserDirectory, browserEngine, browserVariants} from '../scripts/browser-engine.mjs';
+import {browserDirectory, browserEngine, browserProbeNames, browserVariants} from '../scripts/browser-engine.mjs';
 
 const args = process.argv.slice(2);
-const direct = args.length === 1 && args[0] === '--direct';
+const direct = args[0] === '--direct';
 const manifest = 'emulatorjs-build/guest/digests.json';
 const build = direct ? undefined : readFileSync(manifest);
 const available = direct ? browserVariants : new Map(packagedVariants(JSON.parse(build)));
-const names = direct ? [...available.keys()] : args;
-if (!names.length || names.some(name => !available.has(name)) || new Set(names).size !== names.length)
+const names = direct ? browserProbeNames(args.slice(1)) : args;
+if (!direct && (!names.length || names.some(name => !available.has(name)) || new Set(names).size !== names.length))
   throw Error('Expected --direct or distinct packaged variants from ' + [...available.keys()].join(', '));
 
 const source = process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin';
