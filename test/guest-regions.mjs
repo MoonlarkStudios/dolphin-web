@@ -83,7 +83,21 @@ function checkTransitions(summary, expected) {
   }
 }
 
-export function checkRegions(r, mode, {modes = false, transitions, boundaries, returns, archived} = {}) {
+function checkRfi(r) {
+  const keys = ['completed','slow','trapped','interpreted'];
+  const stats = r.rfi;
+  if (!stats || Array.isArray(stats) || Object.keys(stats).length !== keys.length ||
+      !keys.every(k => Object.hasOwn(stats, k) && count(stats[k])))
+    throw Error('Invalid rfi counters');
+  // A slow helper either traps before the terminal exit or contributes
+  // one completion. Cached interpreter callbacks form a separate population.
+  const {completed, slow, trapped} = stats;
+  if (trapped > slow || trapped > r.stops || slow - trapped > completed ||
+      completed > r.calls - r.notEntry - r.stops)
+    throw Error('Inconsistent rfi counters');
+}
+
+export function checkRegions(r, mode, {modes = false, transitions, boundaries, returns, rfi, archived} = {}) {
   if (!mode && r === undefined) return;
   const on = mode !== 'off', diagnostic = mode === 'diagnostic';
   if (!r || !mode || r.diagnostic !== diagnostic)
@@ -97,6 +111,7 @@ export function checkRegions(r, mode, {modes = false, transitions, boundaries, r
   if (diagnostic && boundaries) checkBoundaries(r.boundaries, r.transitions?.exit);
   else if ('boundaries' in r) throw Error('Unexpected region boundaries');
   if ((returns && !diagnostic) || (!returns && 'returns' in r)) throw Error('Unexpected region returns');
+  if (!(rfi && diagnostic) && 'rfi' in r) throw Error('Unexpected rfi counters');
   if (modes) {
     const {scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp} = r.modes ?? {};
     if (!diagnostic || ![scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp].every(count) ||
@@ -133,4 +148,5 @@ export function checkRegions(r, mode, {modes = false, transitions, boundaries, r
       (!r.calls && r.regionCycles) || Math.max(r.le,r.fe0,r.fe1,r.lsqeOff) > r.modeRefusals)
     throw Error('Invalid region execution counters');
   if (returns) checkReturns(r, archived);
+  if (rfi) checkRfi(r);
 }

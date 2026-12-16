@@ -4,14 +4,23 @@ import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 import {verifyProbeSet} from '../scripts/browser-engine.mjs';
 import {loadDirectOracle} from './direct-oracle.mjs';
+import {checkMsr} from './region-msr-cases.mjs';
+import {checkXer} from './region-xer-cases.mjs';
+import {checkReturns} from './region-return-cases.mjs';
+import {checkRfi} from './region-rfi-cases.mjs';
 
-const msr = process.argv.includes('--msr');
-const xer = process.argv.includes('--xer');
-const returns = process.argv.includes('--returns');
-assert.ok([msr, xer, returns].filter(Boolean).length <= 1, 'Select a single compiler comparison');
-const names = returns ? ['region-xer', 'region-returns'] : xer ? ['region-msr', 'region-xer'] :
-  msr ? ['region-fe', 'region-msr'] : ['regions', 'region-fe'];
-const guardedMsr = msr || xer || returns;
+const comparisons = new Map([
+  [undefined, {names:['regions','region-fe'], label:'FE'}],
+  ['--msr', {names:['region-fe','region-msr'], label:'MSR', check:checkMsr}],
+  ['--xer', {names:['region-msr','region-xer'], label:'XER', check:checkXer}],
+  ['--returns', {names:['region-xer','region-returns'], label:'returns', check:checkReturns}],
+  ['--rfi', {names:['region-xer','region-rfi'], label:'RFI', check:checkRfi}]
+]);
+const args = process.argv.slice(2).filter(arg => arg !== '--no-fprf');
+assert.ok(args.length <= 1 && comparisons.has(args[0]), 'Select a single compiler comparison');
+const {names, label, check} = comparisons.get(args[0]);
+const rfi = check === checkRfi;
+const guardedMsr = names[0] !== 'regions';
 const probes = verifyProbeSet(names);
 const source = pathToFileURL((process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin') + '/');
 const upstream = file => import(new URL(file, source));
@@ -83,7 +92,9 @@ function compile(words, at = pc, c = core, chain = false, codegen = mask) {
 }
 
 function snapshot() {
-  return {words:core.state(), budget:core.downcount(), npc:new Uint32Array(m.HEAPU8.buffer)[npc / 4]};
+  return {words:core.state(), budget:core.downcount(), npc:new Uint32Array(m.HEAPU8.buffer)[npc / 4],
+    ...(rfi && {flags:m._DolphinGuestRfiState(), memory:m._DolphinGuestRfiMemory(),
+      pending:m._DolphinGuestPageTablePending()})};
 }
 let trials = 0;
 function compare(words, steps, run, budget = 1000, at = pc, prepare) {
@@ -131,7 +142,8 @@ for (const fe of modes) {
 // Defer the control instruction itself. Reanalyzing the prefix must keep
 // the addi result live even though the suffix overwrites it.
 const fpscrOps = [0xfc000080, 0xfc00048e, 0xfc00008c, 0xfc00004c, 0xfc00010c, 0xfc00058e];
-const msrOps = [0x7c600124, 0x4c000064]; // mtmsr, rfi
+// The RFI probe admits only the canonical encoding. Keep the reserved Rc bit outside.
+const msrOps = [0x7c600124, rfi ? 0x4c000065 : 0x4c000064];
 for (const op of [...fpscrOps, ...msrOps]) {
   // The candidate must still defer mtmsr when the feature bit is off.
   const codegen = guardedMsr && op === msrOps[0] ? mask & ~(1 << 27) : mask;
@@ -226,7 +238,7 @@ assert.equal(core.dispatchRegion(), 0);
 // expected LR can resume each caller. The continuations add to r3 and
 // store it to scratch. A guard exit (0) or helper halt (2) must pass
 // through both callers without executing either continuation.
-function checkNested(outer, leafProgram, cases) {
+function checkNested(outer, leafProgram, cases, prepare) {
   const middle = outer + 0x100, leaf = middle + 0x100;
   const mflr6 = 0x7cc802a6, mtlr6 = 0x7cc803a6;
   install(compile([0x48000101, stw, 0x480003f8], outer, core, true)); // bl middle; stw; b out
@@ -236,7 +248,7 @@ function checkNested(outer, leafProgram, cases) {
     core.regionStats(0);
     m._DolphinWeb_RegionCallStats(1);
     try {
-      compare(words, steps, () => assert.equal(core.dispatchRegion(), 1), 1000, outer);
+      compare(words, steps, () => assert.equal(core.dispatchRegion(), 1), 1000, outer, prepare);
       assert.equal(core.pc(), end);
       const ptr = m._DolphinWeb_RegionCallStats(-1) >>> 0;
       const calls = new Uint32Array(m.HEAPU8.buffer, ptr, 6);
@@ -249,15 +261,9 @@ function checkNested(outer, leafProgram, cases) {
   }
 }
 
-if (returns) {
-  const {checkReturns} = await import('./region-return-cases.mjs');
-  checkReturns({baseline, core, pc, state, compile, compare, install, checkNested});
-} else if (msr || xer) {
-  const check = xer ? (await import('./region-xer-cases.mjs')).checkXer :
-    (await import('./region-msr-cases.mjs')).checkMsr;
+if (check) {
   const {makeRng, randomState} = await upstream('tests/helpers/jit-oracle.mjs');
   check({baseline, core, mask, modes, pc, state, compile, compare, install, checkNested, makeRng, randomState});
 }
-const label = returns ? 'region returns' : xer ? 'region XER' : msr ? 'region MSR' : 'region FE';
-console.log(trials, label, 'trials matched, fprf=' + fprf);
+console.log(trials, 'region ' + label, 'trials matched, fprf=' + fprf);
 assert.ok(probes.equals(verifyProbeSet(names)), 'Probes changed during the oracle run');

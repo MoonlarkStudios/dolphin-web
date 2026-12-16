@@ -76,6 +76,9 @@ static void observe(const PowerPC::PowerPCState& state, bool full, bool uses_fp)
 
 extern "C" void DolphinGuestRegionBegin(int diagnostic) {
   guest_region::diagnostic = diagnostic != 0;
+#ifdef DOLPHIN_GUEST_REGION_RFI
+  guest_rfi::begin(guest_region::diagnostic);
+#endif
 #ifdef DOLPHIN_GUEST_REGION_RETURNS
   guest_returns::counts = {};
 #endif
@@ -113,6 +116,9 @@ extern "C" void DolphinGuestRegionFinish() {
   }, int(b.enabled), int(b.chain_enabled), b.installed, b.bytes, b.refused, b.hle_refused,
      b.dropped, b.live, b.mapped, b.queued, b.install_ms);
   if (!guest_region::diagnostic) return;
+#ifdef DOLPHIN_GUEST_REGION_RFI
+  guest_rfi::report(false);
+#endif
 #ifdef DOLPHIN_GUEST_REGION_RETURNS
   guest_returns::report(false);
 #endif

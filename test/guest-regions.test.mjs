@@ -52,6 +52,11 @@ test('the target selects the region binary and only the diagnostic can count sca
   for (const mode of ['off', 'on', undefined])
     assert.throws(() => regionMode(mode, {...opts, variant:probe}), /BENCH_REGIONS/);
   assert.throws(() => resolve('region-returns', 'webgpu'), /BENCH_VARIANT/);
+  const rfi = resolve('region-rfi', 'direct');
+  assert.deepEqual(rfi, {...xer, mode:28, rfi:true});
+  for (const mode of ['on', 'diagnostic'])
+    assert.equal(regionMode(mode, {...opts, variant:rfi}), mode);
+  assert.throws(() => resolve('region-rfi', 'webgpu'), /BENCH_VARIANT/);
 });
 
 test('only diagnostic FE trials report both complete transition histograms', () => {
@@ -138,6 +143,20 @@ function diagnostic() {
     chainBreaks:0, chained:0, chainBudget:0, chainMissing:0, chainRefused:0,
     le:0, fe0:2, fe1:2, lsqeOff:0};
 }
+
+test('rfi diagnostics reconcile completions and helper stops independently of cached callbacks', () => {
+  const base = {...diagnostic(), calls:10, notEntry:1, stops:2};
+  const rfi = {completed:7, slow:5, trapped:2, interpreted:80};
+  const check = counters => checkRegions({...base,rfi:counters}, 'diagnostic', {rfi:true});
+  check(rfi);
+  check({...rfi, completed:0, slow:2});
+  for (const change of [{completed:8}, {slow:10}, {slow:1}, {trapped:3}, {interpreted:-1},
+    {completed:6.5}, {interpreted:undefined}, {pc:0}])
+    assert.throws(() => check({...rfi, ...change}), /rfi/);
+  assert.throws(() => check(undefined), /rfi/);
+  assert.throws(() => checkRegions({...base,rfi}, 'diagnostic'), /rfi/);
+  assert.throws(() => checkRegions({...snapshots(true),rfi}, 'on', {rfi:true}), /rfi/);
+});
 
 test('diagnostic accepts zero execution with overlapping guard refusals', () => {
   const diag = diagnostic();

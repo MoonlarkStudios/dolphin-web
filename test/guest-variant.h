@@ -34,7 +34,13 @@ extern "C" int DolphinGuestVariant()
 #ifdef DOLPHIN_GUEST_MIXER
 #error Measure guarded mtmsr without the mixer probe
 #endif
+#ifdef DOLPHIN_GUEST_REGION_RFI
+  static_assert(DOLPHIN_GUEST_REGION_XER);
 #ifdef DOLPHIN_GUEST_REGION_RETURNS
+#error Measure guarded rfi separately from return attribution
+#endif
+  return 28;
+#elif defined(DOLPHIN_GUEST_REGION_RETURNS)
   static_assert(DOLPHIN_GUEST_REGION_XER);
   return 27;
 #elif defined(DOLPHIN_GUEST_REGION_XER)

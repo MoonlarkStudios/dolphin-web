@@ -64,7 +64,7 @@ function checkRegionEvidence(row, reference, mode, variant, fresh) {
   const legacyMsr = variant === 'region-msr' && stats?.boundaries === undefined;
   // The first dispatch campaign predates the RI breakdown. New live captures require it.
   checkRegions(stats, mode, {modes:scan, archived:true, transitions:!legacy && probe?.transitions,
-    boundaries:!legacyMsr && probe?.boundaries, returns:probe?.returns});
+    boundaries:!legacyMsr && probe?.boundaries, returns:probe?.returns, rfi:probe?.rfi});
   if (direct) directEvidence(row, mode, fresh);
 }
 
