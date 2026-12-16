@@ -5,7 +5,7 @@ import {cadenceFields, checkDisplay} from './compare-region-fe.mjs';
 
 // Select both the cadence and the order before the first browser launch.
 // E and C share a cadence but run the changes in opposite orders.
-function pairs(base, candidate) {
+export function pairs(base, candidate) {
   return [['A','full'], ['B','full'], ['E','half'], ['C','half'], ['D','stress']]
     .map(([scene, cadence], i) => [scene, cadence, ...(i % 2 ? [candidate,base] : [base,candidate])]);
 }
@@ -20,7 +20,9 @@ export const settings = new Map([
   ['measured', ['on','measured','region-audio']], ['reserve', ['on','reserve','region-audio']]
 ]);
 
-function checkWindow(row) {
+export function checkReplay(row, reference, cadence, variant, mode = 'on') {
+  if (cadence === 'stress') checkPlaybackStress(row, reference, variant, mode);
+  else checkRegionReplay(row, reference, mode, variant, cadenceFields(cadence));
   const g = row.guest;
   const sum = key => g.periods.reduce((n,p) => n + p[key], 0);
   if (g.warmup !== 300 || g.mask !== 0x8270000 || !Number.isSafeInteger(g.polls) || g.polls <= 0 ||
@@ -33,14 +35,20 @@ function checkWindow(row) {
         Number.isFinite(p.wallMs) && p.wallMs > 0) ||
       g.ticks !== sum('ticks') || g.wallMs !== sum('wallMs') ||
       g.guestSeconds !== g.ticks / 486000000 || row.seconds !== g.wallMs / 1000 ||
-      row.speedPercent !== g.guestSeconds * 100 / row.seconds)
+      row.speedPercent !== (mode === 'diagnostic' ? null : g.guestSeconds * 100 / row.seconds))
     throw Error('Inconsistent playback clock or controller evidence');
-  const {audioUnderruns, firstFiveSeconds, display:d} = row.profile;
+  const {audioUnderruns, firstFiveSeconds} = row.profile;
   if (row.profile.includesWarmup !== true || row.profile.captureVideo !== false ||
       !Number.isSafeInteger(audioUnderruns) || !Number.isSafeInteger(firstFiveSeconds) ||
       firstFiveSeconds < 0 || firstFiveSeconds > audioUnderruns ||
       !Number.isFinite(g.thread.all.wallMs) || g.thread.all.wallMs <= 0 ||
-      Math.abs(d.newHz - d.new * 1000 / g.thread.all.wallMs) > 0.0051 || d.over50Ms > d.new + 1 ||
+      !Number.isFinite(g.thread.all.cpuMs) || g.thread.all.cpuMs <= 0)
+    throw Error('Incomplete playback diagnostics');
+}
+
+function checkPresentation(row) {
+  const {guest:g, profile:{display:d}} = row;
+  if (Math.abs(d.newHz - d.new * 1000 / g.thread.all.wallMs) > 0.0051 || d.over50Ms > d.new + 1 ||
       !Number.isSafeInteger(d.validationScopes) || d.validationScopes <= 0 ||
       d.queue.noEncoder !== d.queue.rejected)
     throw Error('Incomplete playback diagnostics');
@@ -52,11 +60,10 @@ export function comparePlayback(row, reference, cadence, arm) {
   const [split, audio, variant] = config;
   if (reference.variant !== variant) throw Error('Different playback probes');
   const stress = cadence === 'stress';
-  if (stress) checkPlaybackStress(row, reference, variant);
-  else checkRegionReplay(row, reference, 'on', variant, cadenceFields(cadence));
+  checkReplay(row, reference, cadence, variant);
   comparePlans(row.preparation.prepared, reference.preparation.prepared);
   checkDisplay(row, 'bounded', true, split);
-  checkWindow(row);
+  checkPresentation(row);
   const {audioUnderruns, firstFiveSeconds, display:d, startup:s} = row.profile;
   checkStartup(s, audio);
   if (s.epoch !== reference.profile.startup.epoch) throw Error('Different audio restore epochs');

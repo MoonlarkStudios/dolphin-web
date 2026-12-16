@@ -9,15 +9,18 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {verifyProbeSet} from '../scripts/browser-engine.mjs';
 import {compareSuite, settings} from './compare-playback.mjs';
+import {msrComparison, msrProbes} from './compare-msr.mjs';
 
-export function playbackEnv(parent, arm, disc, state) {
+export function playbackEnv(parent, arm, disc, state, diagnostic = false) {
   const config = settings.get(arm);
-  if (!config) throw Error('Unknown playback arm');
-  const [split, audio, variant] = config;
+  const compiler = msrProbes.get(arm);
+  if (!compiler && (!config || diagnostic)) throw Error('Unknown playback arm');
+  const [split, audio, variant] = config ?? [];
   const env = Object.fromEntries(Object.entries(parent).filter(([key]) => !key.startsWith('BENCH_')));
   return {...env, GAMECUBE_DISC:disc, GAMECUBE_STATE:state, BENCH_PROFILE:'guest', BENCH_TRACE:'1',
-    BENCH_HOLD_A:'1', BENCH_PICTURES:'1', BENCH_CONTROL:'sync-idle', BENCH_VARIANT:variant,
-    BENCH_REGIONS:'on', BENCH_DISPLAY:'1', BENCH_QUEUE:'bounded', BENCH_SPLIT:split, BENCH_AUDIO_START:audio};
+    BENCH_HOLD_A:'1', BENCH_PICTURES:'1', BENCH_CONTROL:'sync-idle', BENCH_VARIANT:compiler ?? variant,
+    BENCH_REGIONS:diagnostic ? 'diagnostic' : 'on',
+    ...(config && {BENCH_DISPLAY:'1', BENCH_QUEUE:'bounded', BENCH_SPLIT:split, BENCH_AUDIO_START:audio})};
 }
 
 function snapshot(path) {
@@ -28,7 +31,8 @@ function snapshot(path) {
 
 function frozenBuild(variant) {
   const host = 'libretro-build/host-regions/';
-  const digest = createHash('sha256').update(verifyProbeSet([variant]));
+  const probes = variant === 'region-msr' ? [...msrProbes.values()] : [variant];
+  const digest = createHash('sha256').update(verifyProbeSet(probes));
   for (const file of ['files.json', ...JSON.parse(readFileSync(host + 'files.json'))])
     digest.update(readFileSync(host + file));
   for (const dir of ['test', 'scripts', 'demo']) {
@@ -69,17 +73,27 @@ export function fixtures(inputs) {
   return sources;
 }
 
-function launchSuite(out, inputs, variant) {
-  const build = frozenBuild(variant);
+function compare(read, manifest, msr = msrComparison()) {
+  return manifest.variant === 'region-msr' ? msr(read, manifest) : compareSuite(read, manifest.variant);
+}
+
+function launchSuite(out, inputs, variant, schedule) {
   const sources = fixtures(inputs);
+  const manifest = {variant, build:frozenBuild(variant)};
+  if (schedule) {
+    // Match local file identity across independent processes, without storing paths.
+    const snapshots = [...sources.values()].map(verify => verify().map(snapshot));
+    manifest.inputs = createHash('sha256').update(JSON.stringify(snapshots)).digest('hex');
+    Object.assign(manifest, schedule);
+  }
   mkdirSync(out, {mode:0o700});
   const digests = {};
-  const results = compareSuite((scene, arm) => {
+  const results = compare((scene, arm) => {
     function verify() {
-      if (frozenBuild(variant) !== build) throw Error('Playback build changed');
+      if (frozenBuild(variant) !== manifest.build) throw Error('Playback build changed');
       return sources.get(scene)();
     }
-    const env = playbackEnv(process.env, arm, ...verify());
+    const env = playbackEnv(process.env, arm, ...verify(), manifest.order === 'diagnostic');
     const child = spawnSync(process.execPath, ['test/benchmark.mjs','direct'],
       {env, encoding:'utf8', stdio:['ignore','pipe','inherit'], timeout:600000});
     if (child.error || child.status !== 0) throw Error('Playback failed for ' + scene + ' ' + arm);
@@ -88,35 +102,65 @@ function launchSuite(out, inputs, variant) {
     digests[file] = createHash('sha256').update(child.stdout).digest('hex');
     writeFileSync(join(out, file), child.stdout, {flag:'wx', mode:0o600});
     return JSON.parse(child.stdout);
-  }, variant);
-  writeFileSync(join(out, 'suite.json'), JSON.stringify({variant, build, digests}), {flag:'wx', mode:0o600});
+  }, manifest);
+  writeFileSync(join(out, 'suite.json'), JSON.stringify({...manifest, digests}), {flag:'wx', mode:0o600});
   return results;
 }
 
-export function checkSuite(out) {
-  // Earlier playback manifests predate the audio probe and always used region-fe.
-  const {variant = 'region-fe', build, digests} = JSON.parse(readFileSync(join(out, 'suite.json')));
+function readManifest(out) {
+  const manifest = JSON.parse(readFileSync(join(out, 'suite.json')));
+  const {variant, build, digests, inputs} = manifest;
+  if (variant === 'region-msr' &&
+      (Object.keys(manifest).length !== 6 || typeof inputs !== 'string' || !/^[0-9a-f]{64}$/.test(inputs)))
+    throw Error('Invalid compiler manifest');
   if (typeof build !== 'string' || !/^[0-9a-f]{64}$/.test(build))
     throw Error('Missing playback build identity');
   if (!digests || typeof digests !== 'object' || Array.isArray(digests))
     throw Error('Missing playback report digests');
-  const results = compareSuite((scene, arm) => {
+  return manifest;
+}
+
+export function checkSuite(out, manifest = readManifest(out), msr) {
+  const {digests} = manifest;
+  const results = compare((scene, arm) => {
     const file = scene + '-' + arm + '.json';
     if (!Object.hasOwn(digests, file)) throw Error('Missing playback report digest');
     const bytes = readFileSync(join(out, file));
     if (createHash('sha256').update(bytes).digest('hex') !== digests[file])
       throw Error('Playback report changed');
     return JSON.parse(bytes);
-  }, variant);
+  }, manifest, msr);
   if (Object.keys(digests).length !== results.length) throw Error('Unexpected playback report');
   return results;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [cmd, out, inputs, ...extra] = process.argv.slice(2);
-  const variant = cmd === 'run' ? 'region-fe' : cmd === 'run-audio' ? 'region-audio' : null;
-  if (!out || extra.length || !(variant && inputs || cmd === 'check' && inputs === undefined))
-    throw Error('Use run|run-audio <new-output-dir> <input-dir> or check <output-dir>');
-  const results = variant ? launchSuite(out, inputs, variant) : checkSuite(out);
-  console.log(JSON.stringify(results));
+export function checkMsr(...dirs) {
+  if (![2,3].includes(dirs.length)) throw Error('Expected two timing passes and optional diagnostics');
+  const manifests = dirs.map(readManifest);
+  const msr = msrComparison();
+  return manifests.flatMap((manifest, i) => {
+    if (manifest.variant !== 'region-msr' || manifest.order !== ['forward','reverse','diagnostic'][i] ||
+        manifest.build !== manifests[0].build || manifest.inputs !== manifests[0].inputs)
+      throw Error('Mismatched compiler campaigns');
+    return checkSuite(dirs[i], manifest, msr);
+  });
 }
+
+function main([cmd, ...args]) {
+  const [out, inputs, scenes] = args;
+  if (cmd === 'check-msr') return checkMsr(...args);
+  if (cmd === 'check' && args.length === 1) return checkSuite(out);
+  if (args.length === 2) {
+    if (cmd === 'run') return launchSuite(out, inputs, 'region-fe');
+    if (cmd === 'run-audio') return launchSuite(out, inputs, 'region-audio');
+    if (cmd === 'run-msr' || cmd === 'run-msr-reverse')
+      return launchSuite(out, inputs, 'region-msr', {order:cmd === 'run-msr' ? 'forward' : 'reverse', scenes:'ABCDE'});
+  }
+  if (cmd === 'run-msr-diagnostic' && args.length === 3 && ['D','ABCDE'].includes(scenes))
+    return launchSuite(out, inputs, 'region-msr', {order:'diagnostic', scenes});
+  throw Error('Use run|run-audio|run-msr|run-msr-reverse OUT INPUTS, run-msr-diagnostic OUT INPUTS D|ABCDE, ' +
+    'check OUT or check-msr FORWARD REVERSE [DIAGNOSTIC]');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  console.log(JSON.stringify(main(process.argv.slice(2))));
