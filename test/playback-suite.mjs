@@ -122,15 +122,21 @@ function readManifest(out) {
 
 export function checkSuite(out, manifest = readManifest(out), msr) {
   const {digests} = manifest;
+  // The runner appends one nonnumeric filename after each successful launch.
+  // Check the recorded sequence before comparing results in the claimed order.
+  const recorded = Object.keys(digests);
+  let index = 0;
   const results = compare((scene, arm) => {
     const file = scene + '-' + arm + '.json';
     if (!Object.hasOwn(digests, file)) throw Error('Missing playback report digest');
+    if (manifest.variant === 'region-msr' && file !== recorded[index++])
+      throw Error('Compiler report order differs from the declared pass');
     const bytes = readFileSync(join(out, file));
     if (createHash('sha256').update(bytes).digest('hex') !== digests[file])
       throw Error('Playback report changed');
     return JSON.parse(bytes);
   }, manifest, msr);
-  if (Object.keys(digests).length !== results.length) throw Error('Unexpected playback report');
+  if (recorded.length !== results.length) throw Error('Unexpected playback report');
   return results;
 }
 
@@ -138,11 +144,17 @@ export function checkMsr(...dirs) {
   if (![2,3].includes(dirs.length)) throw Error('Expected two timing passes and optional diagnostics');
   const manifests = dirs.map(readManifest);
   const msr = msrComparison();
+  const seen = new Set();
   return manifests.flatMap((manifest, i) => {
     if (manifest.variant !== 'region-msr' || manifest.order !== ['forward','reverse','diagnostic'][i] ||
         manifest.build !== manifests[0].build || manifest.inputs !== manifests[0].inputs)
       throw Error('Mismatched compiler campaigns');
-    return checkSuite(dirs[i], manifest, msr);
+    const rows = checkSuite(dirs[i], manifest, msr);
+    for (const digest of Object.values(manifest.digests)) {
+      if (seen.has(digest)) throw Error('Reused compiler report');
+      seen.add(digest);
+    }
+    return rows;
   });
 }
 

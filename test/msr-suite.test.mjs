@@ -16,6 +16,7 @@ const diagnostic = {order:'diagnostic', scenes:'D'};
 function trial(scene, arm) {
   const candidate = arm === 'msr';
   const row = replayTrial(scene, candidate ? 'region-msr' : 'region-fe', candidate ? 25 : 23);
+  row.guest.hash = scene.charCodeAt(0); // distinct controller traces even for equal cadences
   if (candidate) row.preparation.prepared.bytes++; // plans can differ between compilers
   return row;
 }
@@ -101,12 +102,23 @@ test('offline comparison requires complete ordered passes with identical builds 
     manifest();
     return {dir, manifest};
   }
-  const a = save(forward), b = save(reverse), d = save(diagnostic, stats);
+  function repeated(scene, arm) {
+    const row = trial(scene, arm);
+    row.preparation.prepared.ms++;
+    return row;
+  }
+  const a = save(forward), b = save(reverse, repeated), d = save(diagnostic, stats);
   assert.equal(checkSuite(d.dir).length, 2);
   assert.equal(checkMsr(a.dir, b.dir).length, 20);
   assert.equal(checkMsr(a.dir, b.dir, d.dir).length, 22);
   assert.throws(() => checkMsr(b.dir, a.dir));
   assert.throws(() => checkMsr(a.dir, b.dir, a.dir));
+  const relabeled = save(forward, repeated);
+  relabeled.manifest({order:'reverse'});
+  assert.throws(() => checkMsr(a.dir, relabeled.dir), /report order/);
+  const reused = save(reverse, (scene, arm) =>
+    scene === 'D' && arm === 'msr' ? trial(scene, arm) : repeated(scene, arm));
+  assert.throws(() => checkMsr(a.dir, reused.dir), /Reused compiler report/);
   for (const change of [{build:'0'.repeat(64)}, {inputs:'3'.repeat(64)}, {extra:true},
     {order:'forward'}, {variant:'region-fe'}, {scenes:'D'}, {digests:{}}]) {
     b.manifest(change);
