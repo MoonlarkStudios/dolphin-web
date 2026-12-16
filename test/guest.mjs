@@ -177,7 +177,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
       (regions && (linked !== direct || !marks || cpu || !['unlimited', 'sync-idle'].includes(pacing) ||
         (direct && (!pictures || recovery || pacing !== 'sync-idle')))))
     throw Error('Unexpected region variant or replay configuration');
-  checkRegions(regionStats, regions, variant?.modes, variant?.transitions, variant?.boundaries);
+  checkRegions(regionStats, regions, variant);
   if (Boolean(variant?.diagnostic) !== (census !== undefined) ||
       (variant?.diagnostic && (!direct || !pictures || pacing !== 'sync-idle' || recovery || cpu)))
     throw Error('Unexpected block census or playback configuration');

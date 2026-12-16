@@ -7,6 +7,23 @@
 #include "guest-transitions.h"
 #endif
 
+#ifdef DOLPHIN_GUEST_REGION_RETURNS
+namespace guest_returns {
+static void miss(const PowerPC::PowerPCState& state) {
+  auto& memory = Core::System::GetInstance().GetMemory();
+  const auto word = guest_region::transitions::readWord(
+      memory.GetRAM(), memory.GetRamSizeReal(), state.pc);
+  if (!word || *word != 0x4c000064u) return;
+  // Do not consult or prime FindRegionIndex's cache. A live mapping does
+  // not establish that the post-rfi mode can dispatch to that region.
+  const auto target = SRR0(state);
+  const auto it = s_region_at.find(target);
+  const bool mapped = it != s_region_at.end() && s_regions[it->second].live;
+  counts.rfi.add(state.msr.Hex, SRR1(state), target, state.Exceptions != 0, mapped);
+}
+}  // namespace guest_returns
+#endif
+
 namespace guest_region {
 struct Snapshot {
   bool enabled, chain_enabled;
@@ -59,6 +76,9 @@ static void observe(const PowerPC::PowerPCState& state, bool full, bool uses_fp)
 
 extern "C" void DolphinGuestRegionBegin(int diagnostic) {
   guest_region::diagnostic = diagnostic != 0;
+#ifdef DOLPHIN_GUEST_REGION_RETURNS
+  guest_returns::counts = {};
+#endif
 #ifdef DOLPHIN_GUEST_REGION_MODES
   guest_region::modes = {};
 #endif
@@ -93,6 +113,9 @@ extern "C" void DolphinGuestRegionFinish() {
   }, int(b.enabled), int(b.chain_enabled), b.installed, b.bytes, b.refused, b.hle_refused,
      b.dropped, b.live, b.mapped, b.queued, b.install_ms);
   if (!guest_region::diagnostic) return;
+#ifdef DOLPHIN_GUEST_REGION_RETURNS
+  guest_returns::report(false);
+#endif
 #ifdef DOLPHIN_GUEST_REGION_FE
   guest_region::reportTransitions();
 #endif

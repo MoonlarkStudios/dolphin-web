@@ -24,6 +24,7 @@
     "test:region-fe": "node test/region-fe-oracle.mjs && node test/region-fe-oracle.mjs --no-fprf",
     "test:region-msr": "node test/region-fe-oracle.mjs --msr && node test/region-fe-oracle.mjs --msr --no-fprf",
     "test:region-xer": "node test/region-fe-oracle.mjs --xer && node test/region-fe-oracle.mjs --xer --no-fprf",
+    "test:region-returns": "node test/region-fe-oracle.mjs --returns && node test/region-fe-oracle.mjs --returns --no-fprf",
     "build:desktop": "python3 -B test/desktop/build.py",
     "build:guest-profile": "python3 -B scripts/build-emulatorjs.py --guest-profile && node scripts/package-emulatorjs.mjs --guest-profile",
     "build:guest-fast": "python3 -B scripts/build-emulatorjs.py --guest-profile --fast && node scripts/package-emulatorjs.mjs --guest-profile --fast",

@@ -36,6 +36,7 @@ test('block transitions exclude misses and preserve guest thread ownership',
   t => runFixture(t, 'guest-dispatch', ['-pthread']));
 test('guest FIFO waits share a bounded budget across idle calls', t => runFixture(t, 'guest-sync'));
 test('region transitions classify bounded MEM1 reads and conserve hits', t => runFixture(t, 'guest-transitions'));
+test('region returns distinguish XER guards, projected and executed rfi', t => runFixture(t, 'guest-returns'));
 test('block census separates warmup, execution counts and emitter threads',
   t => runFixture(t, 'guest-census', ['-pthread']));
 test('browser clocks absorb jitter and adapt audio demand during late fields', t => runFixture(t, 'pacing'));

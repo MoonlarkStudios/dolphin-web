@@ -62,7 +62,8 @@ function checkRegionEvidence(row, reference, mode, variant, fresh) {
   // Archived MSR diagnostics predate the detailed exit counts. Live captures
   // require them, and offline comparisons always validate them when present.
   const legacyMsr = variant === 'region-msr' && stats?.boundaries === undefined;
-  checkRegions(stats, mode, scan, !legacy && probe?.transitions, !legacyMsr && probe?.boundaries);
+  checkRegions(stats, mode, {modes:scan, transitions:!legacy && probe?.transitions,
+    boundaries:!legacyMsr && probe?.boundaries, returns:probe?.returns});
   if (direct) directEvidence(row, mode, fresh);
 }
 
@@ -78,7 +79,7 @@ export function checkRegionReplay(row, reference, mode, variant, fresh = 1440) {
 
 // Stress replays record every explicit repeat. They are never speed trials.
 export function checkPlaybackStress(row, reference, variant = 'region-fe', mode = 'on') {
-  if (!['region-fe','region-audio','region-msr','region-xer'].includes(variant) || !['on','diagnostic'].includes(mode))
+  if (!browserVariants.get(variant)?.transitions || !['on','diagnostic'].includes(mode))
     throw Error('Invalid stress variant');
   checkPictures(row, false, reference);
   const fresh = row.guest.newPresents;

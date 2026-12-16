@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {checkBoundaries} from './guest-boundaries.mjs';
+import {checkReturns} from './guest-returns.mjs';
 
 export function regionMode(mode, {variant, control, traceGuest, sampleCpu, pictures, recovery}) {
   if (variant?.build === 'direct-regions') {
     if (control !== 'sync-idle' || !traceGuest || !pictures || sampleCpu || recovery ||
-        !(variant.modes ? mode === 'diagnostic' : ['off', 'on', 'diagnostic'].includes(mode)))
-      throw Error('Use BENCH_REGIONS with the direct sync-idle picture trace and diagnostic for region-modes');
+        !(variant.modes || variant.returns ? mode === 'diagnostic' : ['off', 'on', 'diagnostic'].includes(mode)))
+      throw Error('Use BENCH_REGIONS with the direct sync-idle picture trace and diagnostic for mode or return counters');
     return mode;
   }
   if (mode === undefined && variant?.build !== 'regions') return;
@@ -82,7 +83,7 @@ function checkTransitions(summary, expected) {
   }
 }
 
-export function checkRegions(r, mode, modes = false, transitions = false, boundaries = false) {
+export function checkRegions(r, mode, {modes = false, transitions, boundaries, returns} = {}) {
   if (!mode && r === undefined) return;
   const on = mode !== 'off', diagnostic = mode === 'diagnostic';
   if (!r || !mode || r.diagnostic !== diagnostic)
@@ -95,6 +96,7 @@ export function checkRegions(r, mode, modes = false, transitions = false, bounda
   } else if ('transitions' in r) throw Error('Unexpected region transitions');
   if (diagnostic && boundaries) checkBoundaries(r.boundaries, r.transitions?.exit);
   else if ('boundaries' in r) throw Error('Unexpected region boundaries');
+  if ((returns && !diagnostic) || (!returns && 'returns' in r)) throw Error('Unexpected region returns');
   if (modes) {
     const {scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp} = r.modes ?? {};
     if (!diagnostic || ![scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp].every(count) ||
@@ -130,4 +132,5 @@ export function checkRegions(r, mode, modes = false, transitions = false, bounda
       r.regionCycles > r.totalCycles - r.idleCycles || r.notEntry + r.stops > r.calls ||
       (!r.calls && r.regionCycles) || Math.max(r.le,r.fe0,r.fe1,r.lsqeOff) > r.modeRefusals)
     throw Error('Invalid region execution counters');
+  if (returns) checkReturns(r);
 }

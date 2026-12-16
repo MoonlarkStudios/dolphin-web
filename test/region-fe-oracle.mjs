@@ -7,8 +7,11 @@ import {loadDirectOracle} from './direct-oracle.mjs';
 
 const msr = process.argv.includes('--msr');
 const xer = process.argv.includes('--xer');
-assert.ok(!(msr && xer), 'Select a single compiler comparison');
-const names = xer ? ['region-msr', 'region-xer'] : msr ? ['region-fe', 'region-msr'] : ['regions', 'region-fe'];
+const returns = process.argv.includes('--returns');
+assert.ok([msr, xer, returns].filter(Boolean).length <= 1, 'Select a single compiler comparison');
+const names = returns ? ['region-xer', 'region-returns'] : xer ? ['region-msr', 'region-xer'] :
+  msr ? ['region-fe', 'region-msr'] : ['regions', 'region-fe'];
+const guardedMsr = msr || xer || returns;
 const probes = verifyProbeSet(names);
 const source = pathToFileURL((process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin') + '/');
 const upstream = file => import(new URL(file, source));
@@ -103,7 +106,7 @@ const stock = compile(arithmetic, pc, baseline);
 const body = compile(arithmetic);
 for (const fe of modes) {
   baseline.loadState(state(fe), pc);
-  assert.equal(baseline.runRegion(stock.handle), msr || xer ? 0 : 4);
+  assert.equal(baseline.runRegion(stock.handle), guardedMsr ? 0 : 4);
   for (const values of [[1.5,-2], [Infinity,-Infinity], [NaN,1], [-0,0], [Number.MIN_VALUE,1]]) {
     compare(state(fe, {values}), 4, () => assert.equal(core.runRegion(body.handle), 0));
   }
@@ -131,7 +134,7 @@ const fpscrOps = [0xfc000080, 0xfc00048e, 0xfc00008c, 0xfc00004c, 0xfc00010c, 0x
 const msrOps = [0x7c600124, 0x4c000064]; // mtmsr, rfi
 for (const op of [...fpscrOps, ...msrOps]) {
   // The candidate must still defer mtmsr when the feature bit is off.
-  const codegen = (msr || xer) && op === msrOps[0] ? mask & ~(1 << 27) : mask;
+  const codegen = guardedMsr && op === msrOps[0] ? mask & ~(1 << 27) : mask;
   const prefix = compile([addi, op, 0x38600000, blr], pc, core, false, codegen);
   assert.ok(!prefix.entries.includes(pc + 4));
   for (const fe of [0, ...modes]) {
@@ -246,11 +249,15 @@ function checkNested(outer, leafProgram, cases) {
   }
 }
 
-if (msr || xer) {
+if (returns) {
+  const {checkReturns} = await import('./region-return-cases.mjs');
+  checkReturns({baseline, core, pc, state, compile, compare, install, checkNested});
+} else if (msr || xer) {
   const check = xer ? (await import('./region-xer-cases.mjs')).checkXer :
     (await import('./region-msr-cases.mjs')).checkMsr;
   const {makeRng, randomState} = await upstream('tests/helpers/jit-oracle.mjs');
   check({baseline, core, mask, modes, pc, state, compile, compare, install, checkNested, makeRng, randomState});
 }
-console.log(trials, xer ? 'region XER' : msr ? 'region MSR' : 'region FE', 'trials matched, fprf=' + fprf);
+const label = returns ? 'region returns' : xer ? 'region XER' : msr ? 'region MSR' : 'region FE';
+console.log(trials, label, 'trials matched, fprf=' + fprf);
 assert.ok(probes.equals(verifyProbeSet(names)), 'Probes changed during the oracle run');

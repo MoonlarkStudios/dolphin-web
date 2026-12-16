@@ -46,6 +46,12 @@ test('the target selects the region binary and only the diagnostic can count sca
   assert.deepEqual(xer, {...msr, mode:26});
   assert.equal(regionMode('diagnostic', {...opts, variant:xer}), 'diagnostic');
   assert.throws(() => resolve('region-xer', 'webgpu'), /BENCH_VARIANT/);
+  const probe = resolve('region-returns', 'direct');
+  assert.deepEqual(probe, {...xer, mode:27, returns:true});
+  assert.equal(regionMode('diagnostic', {...opts, variant:probe}), 'diagnostic');
+  for (const mode of ['off', 'on', undefined])
+    assert.throws(() => regionMode(mode, {...opts, variant:probe}), /BENCH_REGIONS/);
+  assert.throws(() => resolve('region-returns', 'webgpu'), /BENCH_VARIANT/);
 });
 
 test('only diagnostic FE trials report both complete transition histograms', () => {
@@ -54,13 +60,13 @@ test('only diagnostic FE trials report both complete transition histograms', () 
   const entry = {sites:0,total:0,top1:0,top8:0,top64:0,classes};
   const exit = {sites:10,total:50,top1:10,top8:45,top64:50,classes:{...classes,mtmsr:50}};
   const row = {...diagnostic(), chainMissing:50, transitions:{entry,exit}};
-  const check = value => checkRegions(value, 'diagnostic', false, true);
+  const check = value => checkRegions(value, 'diagnostic', {transitions:true});
   check(row);
-  const msr = value => checkRegions(value, 'diagnostic', false, true, true);
+  const msr = value => checkRegions(value, 'diagnostic', {transitions:true, boundaries:true});
   msr({...row, boundaries:{}});
   assert.throws(() => msr(row), /boundaries/);
   assert.throws(() => check({...row, boundaries:{}}), /boundaries/);
-  assert.throws(() => checkRegions({diagnostic:false, boundaries:{}}, 'on', false, true, true), /boundaries/);
+  assert.throws(() => checkRegions({diagnostic:false, boundaries:{}}, 'on', {transitions:true, boundaries:true}), /boundaries/);
   assert.throws(() => checkRegions(row, 'diagnostic'), /transitions/);
   assert.throws(() => check({...row, transitions:{exit}}), /transitions/);
   assert.throws(() => check({...row, chainMissing:49}), /transitions/);
@@ -72,12 +78,12 @@ test('only diagnostic FE trials report both complete transition histograms', () 
 test('mode counts describe nested sets and independent FPSCR flags', () => {
   const modes = {scans:10, fe:8, otherwise:6, mapped:5, verified:1, enabled:4, pending:4, partial:2, fp:3};
   const row = {...diagnostic(), modes};
-  checkRegions(row, 'diagnostic', true);
+  checkRegions(row, 'diagnostic', {modes:true});
   assert.throws(() => checkRegions(row, 'diagnostic'), /mode counters/);
-  assert.throws(() => checkRegions(diagnostic(), 'diagnostic', true), /mode counters/);
+  assert.throws(() => checkRegions(diagnostic(), 'diagnostic', {modes:true}), /mode counters/);
   for (const change of [{scans:0}, {fe:11}, {otherwise:9}, {mapped:7}, {enabled:6}, {pending:-1},
     {partial:3}, {fp:4}, {verified:undefined}])
-    assert.throws(() => checkRegions({...row, modes:{...modes, ...change}}, 'diagnostic', true),
+    assert.throws(() => checkRegions({...row, modes:{...modes, ...change}}, 'diagnostic', {modes:true}),
       /mode counters/);
 });
 
