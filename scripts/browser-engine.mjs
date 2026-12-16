@@ -22,7 +22,7 @@ export const browserVariants = new Map([
   ['region-modes', {mode:22, linked:true, build:'direct-regions', modes:true}],
   ['region-fe', {mode:23, linked:true, build:'direct-regions', transitions:true}],
   ['region-audio', {mode:24, linked:true, build:'direct-regions', transitions:true, mixer:true}],
-  ['region-msr', {mode:25, linked:true, build:'direct-regions', transitions:true}]
+  ['region-msr', {mode:25, linked:true, build:'direct-regions', transitions:true, boundaries:true}]
 ]);
 
 // The builder and differential oracle always include the direct baseline.

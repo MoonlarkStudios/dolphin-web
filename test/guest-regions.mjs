@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import {checkBoundaries} from './guest-boundaries.mjs';
+
 export function regionMode(mode, {variant, control, traceGuest, sampleCpu, pictures, recovery}) {
   if (variant?.build === 'direct-regions') {
     if (control !== 'sync-idle' || !traceGuest || !pictures || sampleCpu || recovery ||
@@ -80,7 +82,7 @@ function checkTransitions(summary, expected) {
   }
 }
 
-export function checkRegions(r, mode, modes = false, transitions = false) {
+export function checkRegions(r, mode, modes = false, transitions = false, boundaries = false) {
   if (!mode && r === undefined) return;
   const on = mode !== 'off', diagnostic = mode === 'diagnostic';
   if (!r || !mode || r.diagnostic !== diagnostic)
@@ -91,6 +93,8 @@ export function checkRegions(r, mode, modes = false, transitions = false) {
     checkTransitions(r.transitions?.exit, r.chainMissing);
     checkTransitions(r.transitions?.entry, r.chainBreaks);
   } else if ('transitions' in r) throw Error('Unexpected region transitions');
+  if (diagnostic && boundaries) checkBoundaries(r.boundaries, r.transitions?.exit);
+  else if ('boundaries' in r) throw Error('Unexpected region boundaries');
   if (modes) {
     const {scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp} = r.modes ?? {};
     if (!diagnostic || ![scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp].every(count) ||

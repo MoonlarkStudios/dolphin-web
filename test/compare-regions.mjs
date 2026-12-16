@@ -58,7 +58,11 @@ function checkRegionEvidence(row, reference, mode, variant, fresh) {
   // Older FE diagnostic reports predate the transition histogram. The
   // matched MSR suite requires both reports to carry it.
   const legacy = variant === 'region-fe' && stats?.transitions === undefined;
-  checkRegions(stats, mode, scan, !legacy && browserVariants.get(variant)?.transitions);
+  const probe = browserVariants.get(variant);
+  // Archived MSR diagnostics predate the detailed exit counts. Live captures
+  // require them, and offline comparisons always validate them when present.
+  checkRegions(stats, mode, scan, !legacy && probe?.transitions,
+    probe?.boundaries && stats?.boundaries !== undefined);
   if (direct) directEvidence(row, mode, fresh);
 }
 

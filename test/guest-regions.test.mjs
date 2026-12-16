@@ -39,6 +39,7 @@ test('the target selects the region binary and only the diagnostic can count sca
   assert.equal(msr.mode, 25);
   assert.equal(msr.mixer, undefined);
   assert.equal(msr.transitions, true);
+  assert.equal(msr.boundaries, true);
   assert.equal(fe.transitions, true);
   assert.throws(() => resolve('region-msr', 'webgpu'), /BENCH_VARIANT/);
 });
@@ -51,6 +52,11 @@ test('only diagnostic FE trials report both complete transition histograms', () 
   const row = {...diagnostic(), chainMissing:50, transitions:{entry,exit}};
   const check = value => checkRegions(value, 'diagnostic', false, true);
   check(row);
+  const msr = value => checkRegions(value, 'diagnostic', false, true, true);
+  msr({...row, boundaries:{}});
+  assert.throws(() => msr(row), /boundaries/);
+  assert.throws(() => check({...row, boundaries:{}}), /boundaries/);
+  assert.throws(() => checkRegions({diagnostic:false, boundaries:{}}, 'on', false, true, true), /boundaries/);
   assert.throws(() => checkRegions(row, 'diagnostic'), /transitions/);
   assert.throws(() => check({...row, transitions:{exit}}), /transitions/);
   assert.throws(() => check({...row, chainMissing:49}), /transitions/);

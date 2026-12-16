@@ -43,11 +43,12 @@ export function msrComparison() {
         const key = scene + '-' + arm;
         if (plans.has(key)) comparePlans(plans.get(key), p);
         plans.set(key, p);
-        const {chainMissing, chainBreaks, transitions} = g.regions;
+        const {chainMissing, chainBreaks, transitions, boundaries} = g.regions;
         rows.push({scene, order, arm, variant, fresh:g.newPresents, duplicate:g.thread.pictures.duplicate.fields,
           modules:p.modules, entries:p.entries, codeBytes:p.codeBytes,
           speedPercent:diagnostic || cadence === 'stress' ? null : row.speedPercent,
-          ...(diagnostic ? {chainMissing, chainBreaks, transitions, nonIdleRegionPercent:regionShare(g.regions)} :
+          ...(diagnostic ? {chainMissing, chainBreaks, transitions, ...(boundaries && {boundaries}),
+            nonIdleRegionPercent:regionShare(g.regions)} :
             {cpuMs:g.thread.all.cpuMs, wallMs:g.wallMs, prepareMs:p.ms})});
       }
     }

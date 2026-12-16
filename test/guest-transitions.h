@@ -6,6 +6,12 @@
 #include <functional>
 #include <optional>
 #include <vector>
+#ifdef DOLPHIN_GUEST_REGION_MSR
+#include <map>
+#include <numeric>
+#include <string>
+#include <utility>
+#endif
 
 namespace guest_region::transitions {
 // Keep these buckets and their report order fixed. Only weighted counts leave
@@ -21,6 +27,72 @@ struct Summary {
   std::uint64_t total = 0, top1 = 0, top8 = 0, top64 = 0;
   std::array<double, Count> classes{};
 };
+
+#ifdef DOLPHIN_GUEST_REGION_MSR
+// Gekko.h SPR numbers. Use a finite vocabulary even for unrecognized SPRs.
+inline const char* sprClass(unsigned index) {
+  switch (index) {
+  case 1: return "xer";
+  case 8: return "lr";
+  case 9: return "ctr";
+  case 22: return "dec";
+  case 26: return "srr0";
+  case 27: return "srr1";
+  case 268: case 269: case 284: case 285: return "tb";
+  case 920: case 1008: case 1009: case 1011: return "hid";
+  case 921: return "wpar";
+  case 922: case 923: return "dma";
+  default:
+    if (index >= 272 && index <= 275) return "sprg";
+    if (index >= 912 && index <= 919) return "gqr";
+    return "other";
+  }
+}
+
+// Only subdivide existing exit classes. Decode the same word used by
+// classify() so that concurrent writes cannot make the subtotals disagree.
+inline std::string boundary(Class type, std::uint32_t word) {
+  const auto opcode = word >> 26;
+  const auto xo = (word >> 1) & 1023;
+  if (type == Rfi) return "rfi";
+  if (type == Spr) {
+    // Both mfspr and mtspr encode the SPR number with its 5-bit halves swapped.
+    const auto field = (word >> 11) & 1023;
+    const auto index = ((field & 31) << 5) | (field >> 5);
+    if (opcode != 31 || (xo != 339 && xo != 467)) return {};
+    return std::string(xo == 339 ? "mfspr_" : "mtspr_") + sprClass(index);
+  }
+  if (type != Other) return {};
+  if (opcode == 17) return "sc";
+  if (opcode == 31) {
+    switch (xo) {
+    case 19: return "mfcr";
+    case 83: return "mfmsr";
+    case 144: return "mtcrf";
+    case 512: return "mcrxr";
+    case 598: return "sync";
+    }
+  }
+  return "other";
+}
+
+struct Boundary {
+  std::size_t sites = 0;
+  std::uint64_t total = 0;
+  std::array<std::uint32_t, 8> top{};
+
+  void add(std::uint32_t hits) {
+    ++sites;
+    total += hits;
+    for (auto& rank : top)
+      if (hits > rank) std::swap(hits, rank);
+  }
+
+  std::uint64_t top8() const {
+    return std::accumulate(top.begin(), top.end(), std::uint64_t{0});
+  }
+};
+#endif
 
 // Only canonical cached/uncached MEM1. No MMU lookups, MMIO, cache fills
 // or exceptions. The worker can still be using shared memory, so read each
@@ -43,7 +115,7 @@ Summary summarize(const Map& counts, Classify classify) {
   hits.reserve(counts.size());
   for (const auto& [pc, count] : counts) {
     out.total += count;
-    out.classes[classify(pc)] += count;
+    out.classes[classify(pc, count)] += count;
     hits.push_back(count);
   }
   out.sites = hits.size();
@@ -92,12 +164,22 @@ static void reportTransitions() {
   auto& memory = Core::System::GetInstance().GetMemory();
   const auto* ram = memory.GetRAM();
   const auto size = memory.GetRamSizeReal();
-  const auto classify = [ram, size](u32 pc) {
-    const auto word = transitions::readWord(ram, size, pc);
-    return word ? transitions::classify(UGeckoInstruction(*word)) : transitions::Unknown;
-  };
+#ifdef DOLPHIN_GUEST_REGION_MSR
+  std::map<std::string, transitions::Boundary> boundaries;
+#endif
   const auto report = [&](const auto& counts, bool entry) {
-    const auto data = transitions::summarize(counts, classify);
+    const auto data = transitions::summarize(counts, [&](u32 pc, [[maybe_unused]] u32 hits) {
+      const auto word = transitions::readWord(ram, size, pc);
+      if (!word) return transitions::Unknown;
+      const auto type = transitions::classify(UGeckoInstruction(*word));
+#ifdef DOLPHIN_GUEST_REGION_MSR
+      if (!entry) {
+        const auto key = transitions::boundary(type, *word);
+        if (!key.empty()) boundaries[key].add(hits);
+      }
+#endif
+      return type;
+    });
     static_assert(transitions::Count == 14);
     EM_ASM({
       const base = $1 >>> 3;
@@ -113,6 +195,15 @@ static void reportTransitions() {
   };
   report(s_chain_exit_pcs, false);
   report(s_chain_break_pcs, true);
+#ifdef DOLPHIN_GUEST_REGION_MSR
+  EM_ASM({ globalThis.dolphinRegions.boundaries = {}; });
+  for (const auto& [key, data] : boundaries) {
+    EM_ASM({
+      globalThis.dolphinRegions.boundaries[UTF8ToString($0)] =
+        ({sites:$1,total:$2,top1:$3,top8:$4});
+    }, key.c_str(), double(data.sites), double(data.total), double(data.top[0]), double(data.top8()));
+  }
+#endif
 }
 }  // namespace guest_region
 #endif
