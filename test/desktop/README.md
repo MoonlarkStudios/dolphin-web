@@ -166,6 +166,48 @@ slow fields, canvas gaps and audio. For separate CPU sampling, use the
 single-player trace below with `BENCH_CPU=1 BENCH_CONTROL=sync-idle`.
 Sampling perturbs timings and is excluded from the matched runner.
 
+### Measure generated blocks and linked pairs
+
+Use the same setup as the [matched comparison](#compare-guest-cpu-time-at-matched-picture-counts).
+Build these probes together. Run the two orders and the separate
+diagnostic for each checkpoint.
+
+```sh
+npm run build:browser-dispatch -- both frame loads chain census
+npm run test:dispatch
+node test/guest-oracle.mjs --direct both frame loads chain census
+taskset -c 2,3 npm run --silent bench:desktop -- matched forward both frame loads chain
+taskset -c 2,3 npm run --silent bench:desktop -- matched reverse both frame loads chain
+BENCH_HOLD_A=1 BENCH_TRACE=1 BENCH_PROFILE=guest BENCH_PICTURES=1 \
+  BENCH_CONTROL=sync-idle BENCH_VARIANT=census \
+  taskset -c 2,3 node test/benchmark.mjs direct
+```
+
+| Probe | Mode | Change relative to `both` |
+| --- | ---: | --- |
+| `loads` | 14 | Omit incoming integer register values proven dead |
+| `frame` | 15 | Declare only the additional locals the block uses |
+| `chain` | 16 | Dispatch complete compiled successors from a typed loop |
+| `census` | 17 | Count executions with `frame` and `loads` together |
+
+The [diagnostic](../../ARCHITECTURE.md#counting-execution-and-pairing-opportunities)
+sets `speedPercent` to null and cannot enter a timed comparison.
+It requires eligible links during warmup and measurement. Zero prediction
+hits are valid when both phases saw links.
+Divide `guest.census` totals by `entries` for execution-weighted averages.
+`ops` counts the source span, including skipped operations. `locals`
+excludes the state parameter. `present - loaded` counts omitted prologue
+loads. `skipped` counts entries that omit at least one.
+
+Within `guest.census.pairs`, `linked` counts eligible adjacent entries,
+`self` counts backedges to the same handle and `returns` counts A→B→A
+returns with distinct A and B. `predicted` includes overlapping hits.
+Divide `disjoint`, `disjointNoCalls` and `disjointSimple` by **all**
+compiled entries to estimate the fraction of dispatches a bounded pair
+could avoid. The last two restrict the first body to no emitted calls,
+or at most integer memory helpers and fused multiply-add. Even calls
+behind cold guards count. These totals measure opportunities only.
+
 ### Compare timer policies
 
 Use the local disc, raw state and hardware setup above. Build the direct

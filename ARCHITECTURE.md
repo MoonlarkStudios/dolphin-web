@@ -257,6 +257,61 @@ delivery with full idle synchronization. Equal picture counts and guest
 clock progression still allow the guest to execute different numbers
 of blocks between interrupts.
 
+## Phase 4K generated blocks and linked pairs
+
+Three [direct probes](browser/target.cmake) each change one part of
+`both`. The [compiled mode](test/guest-variant.h) identifies the actual
+switches in the [staged interpreter](emulatorjs/patches/CachedInterpreter.cpp.patch).
+The ordinary engine, browser API and Libretro configuration stay unchanged.
+
+- **Frame** assigns [local indices](test/guest-frame.h) when the emitter
+  first needs them. The state parameter and seven fixed scratch slots
+  retain their numbers. The emitter prepends the type runs when the body
+  is complete. Region fragments keep the pinned layout and relocations.
+- **Loads** omits a register load only if the emitted span unconditionally
+  writes that register before reading it. Check inputs before outputs of
+  the same instruction. Skip omitted instructions and stop the proof at
+  the first possible exit, exception, helper or non-integer operation.
+  Preserve the allocated local and the ordinary dirty register flush.
+- **Chain** keeps consecutive complete compiled successors in a loop.
+  Each iteration still invokes the original `RunWasmBlock` through a
+  typed C++ call. The generated function runs through its table slot.
+  Check the CPU state, budget and region eligibility after every call.
+  Resolve links against the source epoch before using a descriptor.
+  Return prefixes and interpreted tails to the original scanner.
+
+The [instruction oracle](test/guest-oracle.mjs) compares guest state and
+memory. Its [module checks](test/guest-frame.mjs) also inspect the actual
+local types and entry loads. The [scanner tests](test/dispatch/scan.cpp)
+exercise the callback sequence separately, including a third block,
+invalidation during the second callback and restoration of the caller's
+link context.
+
+### Counting execution and pairing opportunities
+
+The [census](test/guest-census.h) combines compact locals and entry load
+elimination. It retains a shape per installed table handle on the guest
+thread. The end of warmup clears hits while preserving earlier installations.
+Each entry adds one hit. The final reduction weights the generated shape
+by its hits and checks the total against Dolphin's block counter.
+The diagnostic records no executable bytes or guest addresses in its output.
+
+The [pair counter](test/guest-pairs.h) considers only live static links
+between entries that start with a complete compiled block. It copies the
+source handle before execution and reads the target only after Dolphin
+resolves the link. A fallback, prefix or new scanner invocation breaks
+adjacency. The first body completed normally. The second may still halt.
+No prediction controls execution.
+
+After restore, track the first two distinct target handles per source
+during warmup. Count any observations beyond those two separately.
+Keep the more frequent target per source and freeze the 256 highest
+counts before timing. Ties favor the first target seen and then the
+lower source handle. During measurement, score each correct prediction
+once. For disjoint coverage, consume both entries and skip the overlapping
+edge. Score each rule for the first body's allowed helper calls separately.
+This permits a later pair when a stricter rule rejects an earlier one.
+
 ### Compiler and execution research
 
 Keep compiler policy fixed while comparing hosts. Separate changes to
@@ -272,11 +327,12 @@ the engine revision from changes to scheduling or generated code.
    target instructions. This mode prevents entry into the pinned region path.
    Measure covered guest cycles and entry refusals separately from installed
    region counts. Preserve the exception checks and cache identity.
-3. **Count avoidable register loads.** Only consider an incoming register
-   dead if the actual emitted span defines it before a read, helper or early
-   exit. A compiled prefix may end before the analyzer's block. Start with
-   unconditional integer definitions and compare dynamic load counts with
-   guest CPU time. Static instruction counts alone are insufficient.
+3. **Price the internal boundary.** Before compiling two bodies into one
+   module, measure how often a live, predicted successor is available.
+   Recheck its handle, the actual next PC, the cache epoch, CPU mode,
+   remaining budget and stop requests at the boundary. A stateful helper
+   may invalidate either block. A completed first body must be charged
+   exactly once even on a prediction miss or a halt in the second body.
 
 ## How to qualify a replacement
 

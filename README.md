@@ -4,6 +4,8 @@ An experimental TypeScript library for running local GameCube discs in the brows
 
 The [browser host design](ARCHITECTURE.md) describes how Dolphin's execution and state handling are shared between a direct browser player and Libretro.
 
+**Phase 4K** — The [execution census](ARCHITECTURE.md#counting-execution-and-pairing-opportunities) found that 65–68% of compiled entries covered eight or fewer guest operations. [Sixteen matched trials](BENCHMARK.md#phase-4k-generated-blocks-and-linked-pairs) showed small, inconsistent gains from smaller local frames, fewer register loads and a dedicated dispatch loop. All three remain opt-in.
+
 **Phase 4J** — The [matched comparison](test/desktop/README.md#compare-guest-cpu-time-at-matched-picture-counts) requires every guest picture in both saves. Checking the live block cache after an unresolved static link [reduced guest CPU time by 0.52–1.87%](BENCHMARK.md#phase-4j-guest-cpu-time-at-matched-picture-counts) over four comparisons. The experiment remains opt-in.
 
 **Phase 4I** — A [bounded wait](ARCHITECTURE.md#phase-4i-bounded-idle-synchronization) lets the video thread catch up before an idle skip. On two cores, 1 ms per field [recovered 338–351 pictures](BENCHMARK.md#phase-4i-bounded-idle-synchronization) in scene A. Full synchronization still ran faster in both trials. The new policy stays in the [direct profiling build](test/desktop/README.md#compare-bounded-idle-synchronization).

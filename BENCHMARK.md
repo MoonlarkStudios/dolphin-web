@@ -2,6 +2,180 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4K generated blocks and linked pairs
+
+**Keep the three changes experimental.** Compact locals and fewer
+entry loads each improved speed in both A trials. Each also increased
+emulation-thread CPU time in one B trial. The dispatch loop slowed A
+in both orders. All 16 trials delivered every requested picture.
+
+### The cost of reaching real time
+
+The control ran 24.024 emulated seconds in 29.64–30.18 seconds in A
+and 24.75–25.16 seconds in B. Gap is the extra wall time. If every millisecond saved on
+the guest thread reduced elapsed time by one millisecond, closing
+the gap in A would require saving 22–23% of that thread's CPU time.
+In B the same estimate is 3–5%. This is a target for real-time playback.
+[Uncapped desktop throughput](#phase-4a-desktop-comparison) is a separate goal.
+
+Gap per entry spreads the wall deficit over all compiled entries. Dispatch
+per entry applies the [previous sample shares](#where-the-control-spent-time)
+to the current control CPU times. The last two columns divide 5% of
+control CPU time by the disjoint pair counts below. They estimate the
+net savings needed **per pair** to justify a prototype at that threshold,
+first with all pairs and then with only simple first bodies.
+
+| Scene | Order | Gap s | Gap / CPU % | Gap ns / entry | Dispatch ns / entry | Required ns / pair | Required ns / simple pair |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | 6.15 | 23.49 | 16.96 | 15.31 | 18.93 | 27.07 |
+| A | R | 5.61 | 21.92 | 15.47 | 14.97 | 18.51 | 26.47 |
+| B | F | 1.13 | 5.22 | 3.52 | 17.09 | 13.67 | 17.88 |
+| B | R | 0.73 | 3.38 | 2.26 | 16.95 | 13.56 | 17.73 |
+
+The estimated dispatch cost in A is already smaller than its gap.
+It includes work inside inlined functions. The interpreter also runs
+outside compiled blocks. GPU waits, scheduling and CPU work can overlap.
+These estimates are a way to prioritize experiments. They cannot
+predict the speed of a different compiler.
+
+### What actually ran
+
+A separate [execution census](test/desktop/README.md#measure-generated-blocks-and-linked-pairs)
+weighted each installed block by its number of entries after warmup.
+This build combines compact locals with omitted register loads. It
+adds instrumentation on every entry and supplies no speed result.
+Active counts table handles, which can include distinct installations
+of the same guest code. Hottest is the largest single share of entries.
+Span includes skipped operations and can include work after an early
+exit. Short means a span of at most eight guest operations.
+
+Locals exclude the state parameter. The original function declared
+62 locals. Present and loaded count general-purpose registers per
+entry before and after the dead input check. Affected is the share
+of entries that omit at least one load. Avoided estimates prologue
+loads removed at the WebAssembly level. The browser can independently
+remove or combine loads during machine code generation.
+
+| Scene | Entries M | Active | Hottest % | Span | Short % | Locals | Present | Loaded | Affected % | Avoided M |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 362.95 | 11011 | 2.37 | 10.78 | 64.54 | 13.37 | 5.00 | 4.53 | 29.07 | 169.87 |
+| B | 321.83 | 9760 | 1.00 | 9.05 | 67.86 | 12.99 | 4.82 | 4.44 | 20.61 | 124.02 |
+
+### How many dispatches could a pair skip?
+
+The [pair counter](ARCHITECTURE.md#counting-execution-and-pairing-opportunities)
+learned one successor per source and kept the 256 busiest predictions
+from the 300 warmup fields. Untracked counts warmup observations
+beyond the first two distinct targets per source. Every percentage uses
+**all measured compiled entries** as the denominator.
+
+Linked requires a resolved static link between two complete compiled
+block entries. The second can still halt. Self and return count A→A
+and A→B→A with distinct A and B, respectively. Hit includes overlapping
+predictions. Disjoint consumes two entries for each hit. No calls and
+simple repeat that calculation independently, restricting the first
+body to no emitted helper calls or to at most integer memory helpers
+and fused multiply-add. A call on a cold fallback path still counts.
+
+| Scene | Trained | Untracked | Linked % | Self % | Return % | Hit % | Disjoint % | No calls % | Simple % |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 256 | 0 | 48.56 | 3.91 | 7.06 | 28.94 | 19.07 | 5.89 | 13.33 |
+| B | 256 | 0 | 37.88 | 1.50 | 0.49 | 31.60 | 24.68 | 3.37 | 18.87 |
+
+A had 69.21 million disjoint hits and B had 79.42 million. Restricting
+the first body to no helper calls leaves only 21.38 and 10.86 million.
+Neither scene had a linked self-edge whose source emitted no helper
+calls. This rules out starting with helper-free self-loops on these
+checkpoints. The census does not measure which cold helper paths ran.
+
+**Prioritize work shared across several blocks.** Saving 5% of guest CPU
+in A through simple pairs alone would take 26–27 ns per pair, well above
+the estimated average dispatch cost of 15 ns per compiled entry. Even
+using every predicted disjoint pair would take about 19 ns. In B that
+last target is more plausible at about 14 ns, against 17 ns of average
+dispatch cost. The savings must also cover prediction checks and misses.
+
+The next useful test is to measure contiguous paths through fast RAM
+and ordinary arithmetic. Count actual stateful helper calls separately
+from emitted calls. Check whether several blocks can share register
+values and memory checks inside one module. Keep the interpreter's
+fault and timing boundaries and validate each side exit before using
+these paths for speed comparisons. The counts above assume no missed
+guards, compilation overhead or invalidations beyond the observed
+link changes. The speed impact remains unmeasured.
+
+### Matched results
+
+The [three experiments](ARCHITECTURE.md#phase-4k-generated-blocks-and-linked-pairs)
+separately change local declarations (`frame`), incoming register
+loads (`loads`) and dispatch of complete compiled successors (`chain`).
+The control (`both`) uses direct dispatch and optimized block exits.
+
+Each fresh Chromium 145 process used the same checkpoint, input,
+arithmetic settings, two physical cores, direct WebGPU, audio, full idle
+synchronization and regular timer as [Phase 4J](#phase-4j-guest-cpu-time-at-matched-picture-counts).
+Forward ran `both`, `frame`, `loads`, `chain`. Reverse inverted the order.
+Groups ran A forward, B reverse, B forward, A reverse. The two compiler
+probes always occupied the middle positions. These short measurements
+cover one machine and two trials per build per scene.
+
+All 96 measured periods delivered exactly 240 fresh pictures. Controller
+input, arithmetic and guest clock checks passed. The spread in block
+counts was 56 out of 362.95 million in A and 1,103 out of 321.83 million
+in B. No missing, pending or duplicate pictures, GPU readbacks, skipped
+draws, missing pipelines or missing bind groups were recorded. Audio
+underruns occurred in the first five seconds. None were recorded later.
+
+Speed is percent of real time. Δ speed is in percentage points. Δ CPU
+is relative to the control for the same scene and order. CPU measures the
+emulation thread. Slow counts fields over twice the nominal interval
+(about 33.4 ms). P99 measures field duration. Flush sums GPU waits.
+Gaps count intervals over 50 ms between new tagged canvas submissions,
+including the edges of the capture.
+
+| Scene | Order | Probe | Speed % | Δ speed | CPU ms | Δ CPU % | Slow | P99 ms | Flush ms | Gaps |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | both | 79.61 | 0.00 | 26205 | 0.00 | 2 | 29.60 | 1114 | 39 |
+| A | F | frame | 80.67 | 1.07 | 25875 | -1.26 | 1 | 28.92 | 1072 | 46 |
+| A | F | loads | 80.27 | 0.67 | 26025 | -0.69 | 3 | 29.76 | 1024 | 47 |
+| A | F | chain | 79.46 | -0.15 | 26149 | -0.21 | 2 | 28.68 | 1100 | 38 |
+| A | R | both | 81.06 | 0.00 | 25616 | 0.00 | 2 | 29.55 | 1108 | 39 |
+| A | R | frame | 81.80 | 0.74 | 25448 | -0.66 | 2 | 28.75 | 1086 | 43 |
+| A | R | loads | 81.95 | 0.89 | 25496 | -0.47 | 1 | 28.75 | 1044 | 32 |
+| A | R | chain | 80.85 | -0.21 | 25891 | 1.07 | 2 | 28.95 | 1066 | 36 |
+| B | F | both | 95.49 | 0.00 | 21711 | 0.00 | 9 | 31.17 | 616 | 15 |
+| B | F | frame | 96.41 | 0.92 | 21591 | -0.55 | 6 | 30.17 | 597 | 15 |
+| B | F | loads | 95.95 | 0.45 | 21602 | -0.50 | 6 | 29.54 | 697 | 12 |
+| B | F | chain | 97.40 | 1.91 | 21760 | 0.23 | 8 | 28.85 | 611 | 15 |
+| B | R | both | 97.06 | 0.00 | 21537 | 0.00 | 5 | 28.77 | 631 | 18 |
+| B | R | frame | 96.72 | -0.33 | 21686 | 0.69 | 8 | 29.24 | 699 | 17 |
+| B | R | loads | 93.95 | -3.10 | 22309 | 3.58 | 9 | 30.66 | 664 | 20 |
+| B | R | chain | 95.05 | -2.01 | 21812 | 1.28 | 9 | 30.28 | 645 | 16 |
+
+- **Frame** saved 0.66–1.26% CPU in A. Both A trials had more canvas
+  gaps. In B the CPU change switched sign with the order.
+- **Loads** saved 0.47–0.69% CPU in A. Even after removing millions
+  of prologue loads the largest change in B was a 3.58% CPU increase.
+- **Chain** reused the ordinary link resolver, block accounting and
+  indirect table call. In B speed moved by +1.91 and −2.01 percentage
+  points while CPU time increased in both trials.
+
+### Verification
+
+The [scanner](test/dispatch/scan.cpp) matched 191 replays in each of
+seven configurations. The [instruction oracle](test/guest-oracle.mjs)
+matched 322 programs per engine across all 11 direct builds with fusion
+off and on. The masked arithmetic guard also matched 8,192 randomized
+programs per setting. Rebuilding the four timed engines reproduced
+the original file hashes.
+
+The first expanded census timed out. The pinned Emscripten bridge bound
+only the first 16 arguments. Splitting the report into two calls fixed
+the failure. The scanner test now executes that handoff and checks the
+final counters. The corrected census and baseline passed the oracle
+again before the two measurements reported above. No diagnostic timing
+contributes to the performance tables.
+
 ## Phase 4J guest CPU time at matched picture counts
 
 **Retain lookup for further testing.** It was the only candidate to
