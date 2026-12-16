@@ -30,6 +30,7 @@ test('JIT emission counts stay on the guest thread and retain large totals',
   t => runFixture(t, 'guest-emission', ['-pthread']));
 test('block transitions exclude misses and preserve guest thread ownership',
   t => runFixture(t, 'guest-dispatch', ['-pthread']));
+test('guest FIFO waits share a bounded budget across idle calls', t => runFixture(t, 'guest-sync'));
 test('browser clocks absorb jitter and adapt audio demand during late fields', t => runFixture(t, 'pacing'));
 test('desktop checkpoint offsets and guest input replay', t => runFixture(t, 'guest-replay'));
 
