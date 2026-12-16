@@ -11,10 +11,12 @@ import {verifyProbeSet} from '../scripts/browser-engine.mjs';
 import {compareSuite, settings} from './compare-playback.mjs';
 
 export function playbackEnv(parent, arm, disc, state) {
-  const [split, audio] = settings.get(arm);
+  const config = settings.get(arm);
+  if (!config) throw Error('Unknown playback arm');
+  const [split, audio, variant] = config;
   const env = Object.fromEntries(Object.entries(parent).filter(([key]) => !key.startsWith('BENCH_')));
   return {...env, GAMECUBE_DISC:disc, GAMECUBE_STATE:state, BENCH_PROFILE:'guest', BENCH_TRACE:'1',
-    BENCH_HOLD_A:'1', BENCH_PICTURES:'1', BENCH_CONTROL:'sync-idle', BENCH_VARIANT:'region-fe',
+    BENCH_HOLD_A:'1', BENCH_PICTURES:'1', BENCH_CONTROL:'sync-idle', BENCH_VARIANT:variant,
     BENCH_REGIONS:'on', BENCH_DISPLAY:'1', BENCH_QUEUE:'bounded', BENCH_SPLIT:split, BENCH_AUDIO_START:audio};
 }
 
@@ -24,9 +26,9 @@ function snapshot(path) {
   return [s.dev, s.ino, s.size, s.mtimeNs].join('/');
 }
 
-function frozenBuild() {
+function frozenBuild(variant) {
   const host = 'libretro-build/host-regions/';
-  const digest = createHash('sha256').update(verifyProbeSet(['region-fe']));
+  const digest = createHash('sha256').update(verifyProbeSet([variant]));
   for (const file of ['files.json', ...JSON.parse(readFileSync(host + 'files.json'))])
     digest.update(readFileSync(host + file));
   for (const dir of ['test', 'scripts', 'demo']) {
@@ -67,14 +69,14 @@ export function fixtures(inputs) {
   return sources;
 }
 
-function launchSuite(out, inputs) {
-  const build = frozenBuild();
+function launchSuite(out, inputs, variant) {
+  const build = frozenBuild(variant);
   const sources = fixtures(inputs);
   mkdirSync(out, {mode:0o700});
   const digests = {};
   const results = compareSuite((scene, arm) => {
     function verify() {
-      if (frozenBuild() !== build) throw Error('Playback build changed');
+      if (frozenBuild(variant) !== build) throw Error('Playback build changed');
       return sources.get(scene)();
     }
     const env = playbackEnv(process.env, arm, ...verify());
@@ -86,27 +88,35 @@ function launchSuite(out, inputs) {
     digests[file] = createHash('sha256').update(child.stdout).digest('hex');
     writeFileSync(join(out, file), child.stdout, {flag:'wx', mode:0o600});
     return JSON.parse(child.stdout);
-  });
-  writeFileSync(join(out, 'suite.json'), JSON.stringify({build, digests}), {flag:'wx', mode:0o600});
+  }, variant);
+  writeFileSync(join(out, 'suite.json'), JSON.stringify({variant, build, digests}), {flag:'wx', mode:0o600});
   return results;
 }
 
 export function checkSuite(out) {
-  const {build, digests} = JSON.parse(readFileSync(join(out, 'suite.json')));
-  if (!/^[0-9a-f]{64}$/.test(build)) throw Error('Missing playback build identity');
-  return compareSuite((scene, arm) => {
+  // Earlier playback manifests predate the audio probe and always used region-fe.
+  const {variant = 'region-fe', build, digests} = JSON.parse(readFileSync(join(out, 'suite.json')));
+  if (typeof build !== 'string' || !/^[0-9a-f]{64}$/.test(build))
+    throw Error('Missing playback build identity');
+  if (!digests || typeof digests !== 'object' || Array.isArray(digests))
+    throw Error('Missing playback report digests');
+  const results = compareSuite((scene, arm) => {
     const file = scene + '-' + arm + '.json';
+    if (!Object.hasOwn(digests, file)) throw Error('Missing playback report digest');
     const bytes = readFileSync(join(out, file));
     if (createHash('sha256').update(bytes).digest('hex') !== digests[file])
       throw Error('Playback report changed');
     return JSON.parse(bytes);
-  });
+  }, variant);
+  if (Object.keys(digests).length !== results.length) throw Error('Unexpected playback report');
+  return results;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [cmd, out, inputs, ...extra] = process.argv.slice(2);
-  if (!out || extra.length || !(cmd === 'run' && inputs || cmd === 'check' && !inputs))
-    throw Error('Use run <new-output-dir> <input-dir> or check <output-dir>');
-  const results = cmd === 'run' ? launchSuite(out, inputs) : checkSuite(out);
+  const variant = cmd === 'run' ? 'region-fe' : cmd === 'run-audio' ? 'region-audio' : null;
+  if (!out || extra.length || !(variant && inputs || cmd === 'check' && inputs === undefined))
+    throw Error('Use run|run-audio <new-output-dir> <input-dir> or check <output-dir>');
+  const results = variant ? launchSuite(out, inputs, variant) : checkSuite(out);
   console.log(JSON.stringify(results));
 }

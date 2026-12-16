@@ -79,4 +79,8 @@ ENTRY int browser_load(const uint8_t* bytes, uint32_t length) {
 ENTRY uint32_t browser_audio_counter(unsigned fifo, unsigned metric) {
   return mixer_provenance::counter(fifo, metric);
 }
+ENTRY double browser_audio_depth(unsigned fifo) {
+  const auto& channels = mixer_provenance::fifos;
+  return fifo < channels.size() ? channels[fifo].queued_ms() : -1;
+}
 #endif

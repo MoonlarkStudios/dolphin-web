@@ -79,6 +79,20 @@ static void wrap() {
 }
 
 int main() {
+  mp::Fifo depth;
+  depth.mixing(32000);
+  depth.publish(255);
+  assert(depth.queued_ms() == 0);
+  depth.advance(254);
+  assert(depth.queued_ms() == 8);
+  depth.mixing(48000);
+  depth.publish(0);
+  assert(depth.queued_ms() == 8);
+  depth.advance(1);
+  assert(depth.queued_ms() == 0);
+  depth.advance(250);
+  depth.reset();
+  assert(depth.queued_ms() == 0);
   epochs();
   jumps();
   wrap();

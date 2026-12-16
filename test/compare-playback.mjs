@@ -3,20 +3,21 @@ import {checkStartup} from './audio-startup.mjs';
 import {checkRegionReplay, checkPlaybackStress, comparePlans} from './compare-regions.mjs';
 import {cadenceFields, checkDisplay} from './compare-region-fe.mjs';
 
-// Declare workload and order before launching the browser. The two single
-// changes on A distinguish the individual effects from their interaction.
-export const trials = [
-  ['A','full','control','both'],
-  ['B','full','both','control'],
-  ['E','half','control','both'],
-  ['C','half','both','control'],
-  ['D','stress','control','both'],
-  ['A','full','audio','gpu']
-];
+// Select both the cadence and the order before the first browser launch.
+// E and C share a cadence but run the changes in opposite orders.
+function pairs(base, candidate) {
+  return [['A','full'], ['B','full'], ['E','half'], ['C','half'], ['D','stress']]
+    .map(([scene, cadence], i) => [scene, cadence, ...(i % 2 ? [candidate,base] : [base,candidate])]);
+}
+
+// Only the original suite needs the two single-change trials on A.
+export const trials = [...pairs('control','both'), ['A','full','audio','gpu']];
+const audioTrials = pairs('measured','reserve');
 
 export const settings = new Map([
-  ['control', ['off','observe']], ['both', ['on','serviced']],
-  ['audio', ['off','serviced']], ['gpu', ['on','observe']]
+  ['control', ['off','observe','region-fe']], ['both', ['on','serviced','region-fe']],
+  ['audio', ['off','serviced','region-fe']], ['gpu', ['on','observe','region-fe']],
+  ['measured', ['on','measured','region-audio']], ['reserve', ['on','reserve','region-audio']]
 ]);
 
 function checkWindow(row) {
@@ -48,16 +49,20 @@ function checkWindow(row) {
 export function comparePlayback(row, reference, cadence, arm) {
   const config = settings.get(arm);
   if (!config || reference.target !== 'direct') throw Error('Expected a direct playback trial');
-  const [split, audio] = config;
+  const [split, audio, variant] = config;
+  if (reference.variant !== variant) throw Error('Different playback probes');
   const stress = cadence === 'stress';
-  if (stress) checkPlaybackStress(row, reference);
-  else checkRegionReplay(row, reference, 'on', 'region-fe', cadenceFields(cadence));
+  if (stress) checkPlaybackStress(row, reference, variant);
+  else checkRegionReplay(row, reference, 'on', variant, cadenceFields(cadence));
   comparePlans(row.preparation.prepared, reference.preparation.prepared);
   checkDisplay(row, 'bounded', true, split);
   checkWindow(row);
   const {audioUnderruns, firstFiveSeconds, display:d, startup:s} = row.profile;
   checkStartup(s, audio);
   if (s.epoch !== reference.profile.startup.epoch) throw Error('Different audio restore epochs');
+  const mixer = variant === 'region-audio';
+  if (mixer && s.target !== reference.profile.startup.target)
+    throw Error('Different mixer targets');
   const q = d.queue;
   return {arm, fresh:row.guest.newPresents, duplicate:row.guest.thread.pictures.duplicate.fields,
     speedPercent:stress ? null : row.speedPercent, newPictures:d.new, gaps:d.over50Ms, drops:d.dropped,
@@ -66,14 +71,18 @@ export function comparePlayback(row, reference, cadence, arm) {
     targetMs:s.target / 48, prefillMs:s.prefill / 48, missingMs:s.underrunFrames / 48,
     longestGapMs:s.longestGap / 48, afterSignalMs:s.afterSignal / 48,
     signalMs:s.signalFrames / 48, quietMs:s.longestQuiet / 48, skips:s.skips, fills:s.fills,
-    lateUnderruns:audioUnderruns - firstFiveSeconds};
+    lateUnderruns:audioUnderruns - firstFiveSeconds,
+    ...(mixer && {waitMs:s.waitMs, stepMs:s.stepMs, slices:s.slices, refilled:s.refilled,
+      provenance:s.provenance, lateMs:s.lateMs, ringFrames:s.ringFrames, followup:s.followup, stalls:s.stalls})};
 }
 
-export function compareSuite(read) {
+export function compareSuite(read, variant = 'region-fe') {
+  const schedule = variant === 'region-fe' ? trials : variant === 'region-audio' ? audioTrials : null;
+  if (!schedule) throw Error('Unknown playback suite');
   const references = new Map();
   const results = [];
   let browser;
-  for (const [scene, cadence, ...arms] of trials) {
+  for (const [scene, cadence, ...arms] of schedule) {
     for (const arm of arms) {
       const row = read(scene, arm);
       browser ??= row.browser;

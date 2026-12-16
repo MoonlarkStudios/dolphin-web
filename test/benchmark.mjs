@@ -16,6 +16,8 @@ import { beginGuestTrace } from './guest-trace.mjs';
 import {traceDisplay} from './guest-display.mjs';
 import {queueMode, traceQueue} from './display-queue.mjs';
 import {traceMixer} from './audio-mixer.mjs';
+import {traceReserve} from './audio-reserve.mjs';
+import {traceStalls} from './admission-stalls.mjs';
 import {traceValidation, validateReplayWorker} from './display-validation.mjs';
 import {observeController, observeWorklet, startupReport} from './audio-startup.mjs';
 import { parseSyncBudget } from './sync-budget.mjs';
@@ -70,10 +72,14 @@ const display = process.env.BENCH_DISPLAY === '1';
 const queue = queueMode(process.env.BENCH_QUEUE, display);
 const split = process.env.BENCH_SPLIT;
 const audioStart = process.env.BENCH_AUDIO_START;
-if (audioStart !== undefined && (!split || !['observe','serviced'].includes(audioStart)))
+if (variant?.mixer) {
+  if (regions === 'diagnostic' ? split !== undefined || audioStart !== undefined :
+      regions !== 'on' || split !== 'on' || !['measured','reserve'].includes(audioStart))
+    throw Error('Use region-audio with direct diagnostics or split=on and measured|reserve');
+} else if (audioStart !== undefined && (!split || !['observe','serviced'].includes(audioStart)))
   throw Error('Use BENCH_AUDIO_START=observe|serviced with BENCH_SPLIT=off|on');
-if (split !== undefined && (queue !== 'bounded' || variantName !== 'region-fe' || regions !== 'on'))
-  throw Error('Use BENCH_SPLIT only with bounded direct region-fe timing replays');
+if (split !== undefined && (queue !== 'bounded' || (!variant?.mixer && variantName !== 'region-fe') || regions !== 'on'))
+  throw Error('Use BENCH_SPLIT only with bounded direct FE timing replays');
 if (process.env.BENCH_DISPLAY !== undefined && (!display || !directRegions || regions === 'diagnostic'))
   throw Error('Use BENCH_DISPLAY=1 only with direct region timing replays');
 const joinPolicy = process.env.BENCH_JOIN_POLICY;
@@ -211,7 +217,12 @@ function directAssets() {
   });
   if (audioStart) {
     instrument('devices/audio.js', observeController);
-    instrument('runtime.js', source => traceMixer(source, audioStart));
+    instrument('runtime.js', source => {
+      const mixer = traceMixer(source, audioStart);
+      if (!variant.mixer) return mixer;
+      const timed = traceStalls(mixer);
+      return audioStart === 'reserve' ? traceReserve(timed) : timed;
+    });
   }
   if (directRegions && regions === 'off')
     assets.set('/player/region-build.js', {headers, contentType:'text/javascript',

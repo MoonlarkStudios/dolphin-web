@@ -24,6 +24,9 @@ class Fifo {
   // two enqueues may overlap pre-restore input. Treat both conservatively.
   static constexpr uint32_t startup = 2;
   uint32_t highest = startup; // consumer only
+  std::atomic<uint32_t> head{slots};
+  std::size_t tail = slots; // consumer only
+  double rate = 0;
 
 public:
   // The host has drained both guest execution and mixing. No concurrent reset.
@@ -32,6 +35,9 @@ public:
     for (auto& count : counts) count.store(0, std::memory_order_relaxed);
     seen.fill(0);
     highest = startup;
+    head.store(slots, std::memory_order_relaxed);
+    tail = slots;
+    rate = 0;
   }
 
   // Single guest producer. A rejected enqueue has no tag or sequence number.
@@ -39,8 +45,20 @@ public:
     const uint32_t next = counts[published].load(std::memory_order_relaxed) + 1;
     tags[slot].store(next, std::memory_order_relaxed);
     counts[published].store(next, std::memory_order_relaxed);
+    head.store((slot + 1) % slots, std::memory_order_relaxed);
   }
   void drop() { counts[dropped].fetch_add(1, std::memory_order_relaxed); }
+
+  // The consumer reuses Mix's last input rate. Never sample the mutable
+  // divisor from the host. This is an estimate of queue depth only. Rewinds
+  // can include repeated slots and head can lead the real enqueue by one.
+  void mixing(double hz) { rate = hz; }
+  void advance(std::size_t next) { tail = next; }
+  double queued_ms() const {
+    const auto next = head.load(std::memory_order_relaxed);
+    if (next == slots || tail == slots || !(rate > 0)) return 0;
+    return ((next + slots - tail) % slots) * 128000.0 / rate;
+  }
 
   // Single mixer consumer. A fill can still copy the last fresh window.
   // Only the following reads can revisit it. Count unseeded slots, old

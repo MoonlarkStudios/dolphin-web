@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import './audio-reserve-direct.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {posix} from 'node:path';

@@ -86,7 +86,7 @@ function linkedEngine(probe, name) {
   const read = ext => readFileSync(directory + 'engine.' + ext);
   const js = read('js'), wasm = read('wasm');
   const names = WebAssembly.Module.exports(new WebAssembly.Module(wasm)).map(e => e.name);
-  if (names.includes('browser_audio_counter') !== (name === 'region-audio') ||
+  if (['browser_audio_counter','browser_audio_depth'].some(key => names.includes(key) !== (name === 'region-audio')) ||
       names.some(name => name.startsWith('retro_')) ||
       bindings.some(name => !names.includes('browser_' + name)))
     throw Error('Wrong browser engine exports');

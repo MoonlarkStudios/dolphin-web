@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import {checkStalls} from './admission-stalls.mjs';
+
 // Runs in the worklet. Count the flush quantum and all prefill silence in
 // the five seconds from the ACK. Do not change the ring or the audio output.
 export function sampleStartup(processor, frame, left, right, result, available) {
@@ -83,10 +85,44 @@ export function startupReport(before, after, mode) {
   return row;
 }
 
+export function checkProvenance(channels) {
+  const metrics = ['fresh','replayed','stale','skipped','published','dropped'];
+  if (!channels || Object.keys(channels).length !== 2) throw Error('Missing mixer provenance');
+  for (const c of [channels.dma, channels.streaming]) {
+    if (!c || Object.keys(c).length !== metrics.length ||
+        metrics.some(k => !Number.isSafeInteger(c[k]) || c[k] < 0 || c[k] >= 0xffffffff) ||
+        c.fresh + c.skipped > Math.max(0, c.published - 2) ||
+        (!c.fresh && (c.replayed || c.skipped)))
+      throw Error('Invalid mixer provenance');
+  }
+  if (!channels.dma.published || !(channels.dma.fresh + channels.dma.stale))
+    throw Error('Missing guest DMA input or mixer pulls');
+}
+
+function checkSnapshots(start) {
+  const {followup} = start;
+  for (const sample of [start, followup]) {
+    if (!sample || !Number.isFinite(sample.lateMs) || sample.lateMs < 0 || sample.lateMs >= 1000 ||
+        !Number.isSafeInteger(sample.ringFrames) || sample.ringFrames < 0 || sample.ringFrames > 8192 ||
+        !['fills','skips'].every(k => Number.isSafeInteger(sample[k]) && sample[k] >= start[k]))
+      throw Error('Incomplete mixer snapshots');
+    checkProvenance(sample.provenance);
+  }
+  // Skipped is a net gauge. A rewind can recover a previously unseen window.
+  for (const fifo of ['dma','streaming']) {
+    const a = start.provenance[fifo], b = followup.provenance[fifo];
+    if (['fresh','replayed','stale','published','dropped'].some(k => b[k] < a[k]) ||
+        b.fresh + b.skipped < a.fresh + a.skipped)
+      throw Error('Mixer snapshot reset');
+  }
+}
+
 export function checkStartup(s, mode) {
+  const measured = mode === 'measured' || mode === 'reserve';
   const counts = ['epoch','target','prefill','consumed','initialFill','underruns','underrunFrames',
     'gaps','longestGap','afterSignal','signalFrames','longestQuiet','skips','fills','slices','refilled'];
-  if (!s || !['observe','serviced'].includes(mode) || s.mode !== mode ||
+  if (!s || (!measured && !['observe','serviced'].includes(mode)) || s.mode !== mode ||
+      (!measured && ['stalls','provenance','followup','lateMs','ringFrames'].some(k => k in s)) ||
       !counts.every(k => Number.isSafeInteger(s[k]) && s[k] >= 0) ||
       !['waitMs','stepMs'].every(k => Number.isFinite(s[k]) && s[k] >= 0) ||
       !s.epoch || !s.prefill || !s.target || s.target > 5760 || s.initialFill > 8192 ||
@@ -99,4 +135,8 @@ export function checkStartup(s, mode) {
         s.firstSignal !== null || s.longestQuiet || s.afterSignal) ||
       (mode === 'observe' && s.slices) || s.refilled > 4096 * s.slices)
     throw Error('Incomplete audio startup evidence');
+  if (measured) {
+    checkSnapshots(s);
+    checkStalls(s.stalls);
+  }
 }
