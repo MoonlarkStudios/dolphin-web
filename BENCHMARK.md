@@ -2,6 +2,107 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4J guest CPU time at matched picture counts
+
+**Retain lookup for further testing.** It was the only candidate to
+reduce guest CPU time in both scenes and both orders. The savings were
+1.00–1.87% in A and 0.52–1.65% in B. Playback speed improved in
+both A trials. In B the speed change reversed between runs. All three
+experiments remain opt-in.
+
+### Where the control spent time
+
+Two extra [direct CPU profiles](test/desktop/README.md#compare-guest-cpu-time-at-matched-picture-counts)
+used the combined dispatch and exit engine (`both`) with full idle
+synchronization. Every field had at least one V8 sample and a fresh
+picture. The percentages estimate shares of guest thread CPU from
+samples. Dispatch includes inlined work. Other helpers, compilation
+and timing are omitted. Sampling can change execution time, so these
+two captures are excluded from the speed comparison.
+
+| Scene | Samples | Generated % | Dispatch % | Lookup % | FP helpers % | Memory % | Interpreter % | Unknown % |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 23224 | 53.38 | 21.20 | 6.29 | 0.29 | 3.09 | 3.32 | 6.16 |
+| B | 18236 | 31.76 | 25.33 | 4.59 | 13.63 | 5.90 | 5.92 | 5.72 |
+
+### Isolating each change
+
+The [three experiments](ARCHITECTURE.md#phase-4j-guest-cpu-experiments)
+share the control's direct block dispatch and optimized exits.
+`lookup` checks the live cache slot when a static link cannot be used.
+`select` replaces branches in integer condition register writes.
+`masked` allows additional single-precision operations to execute
+inline when floating-point traps are masked and the guard passes.
+
+The [matched comparison](test/desktop/README.md#compare-guest-cpu-time-at-matched-picture-counts)
+used the same checkpoints, Chromium 145, audio, direct WebGPU, picture
+tracing, regular timer and two physical cores as [Phase 4I](#phase-4i-bounded-idle-synchronization).
+The control engine matched the earlier binary byte for byte.
+Each trial used a fresh browser and full idle synchronization.
+Forward (F) ran `both`, `lookup`, `select`, `masked`. Reverse (R)
+inverted the order. The four groups ran A forward, B reverse, B forward
+and A reverse. Lookup and select always ran in the middle. Two trials
+per probe per scene on one machine give limited evidence for small changes.
+
+Each run discarded 300 warmup fields. All 96 measured periods produced
+exactly 240 fresh pictures. No source field had a duplicate, missing or
+pending output. Controller input, arithmetic and guest clock checks
+passed. The eight A runs differed by at most 34 blocks out of 362.95
+million. The B spread was 1,274 out of 321.83 million. No GPU readbacks,
+skipped draws, missing pipelines or missing bind groups were recorded.
+
+Δ speed is in percentage points and Δ CPU is a relative percentage.
+Each uses the control for the same scene and order. CPU measures
+the emulation thread. Slow counts fields over twice the nominal
+interval (about 33.4 ms). P99 measures field duration. Flush is time
+in Dolphin's GPU waits. Gaps count intervals over 50 ms between new
+tagged canvas submissions and include the edges of the capture window.
+
+| Scene | Order | Probe | Speed % | Δ speed | CPU ms | Δ CPU % | Slow | P99 ms | Flush ms | Gaps |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | both | 80.19 | 0.00 | 25917 | 0.00 | 2 | 29.49 | 1082 | 40 |
+| A | F | lookup | 80.84 | 0.65 | 25658 | -1.00 | 0 | 29.04 | 1039 | 35 |
+| A | F | select | 81.48 | 1.29 | 25716 | -0.78 | 1 | 27.71 | 1059 | 34 |
+| A | F | masked | 81.38 | 1.19 | 26007 | 0.35 | 1 | 28.60 | 1132 | 35 |
+| A | R | both | 81.21 | 0.00 | 25653 | 0.00 | 1 | 29.39 | 1070 | 34 |
+| A | R | lookup | 81.43 | 0.22 | 25172 | -1.87 | 1 | 28.38 | 1061 | 31 |
+| A | R | select | 81.86 | 0.65 | 25727 | 0.29 | 2 | 28.88 | 1079 | 42 |
+| A | R | masked | 78.97 | -2.24 | 26464 | 3.16 | 3 | 30.07 | 1083 | 46 |
+| B | F | both | 96.54 | 0.00 | 21633 | 0.00 | 6 | 29.06 | 625 | 17 |
+| B | F | lookup | 96.35 | -0.19 | 21520 | -0.52 | 7 | 29.31 | 634 | 20 |
+| B | F | select | 96.65 | 0.11 | 21723 | 0.42 | 6 | 30.35 | 599 | 20 |
+| B | F | masked | 98.30 | 1.76 | 21013 | -2.87 | 5 | 29.79 | 650 | 11 |
+| B | R | both | 97.49 | 0.00 | 21464 | 0.00 | 8 | 30.14 | 615 | 13 |
+| B | R | lookup | 97.79 | 0.30 | 21110 | -1.65 | 7 | 28.89 | 677 | 15 |
+| B | R | select | 95.75 | -1.74 | 21793 | 1.53 | 9 | 30.77 | 634 | 17 |
+| B | R | masked | 97.28 | -0.21 | 21082 | -1.78 | 8 | 29.97 | 663 | 15 |
+
+Gaps and audio include warmup. The audio worklet reported 74–102 short
+callbacks in A and 23–43 in B, all within the first five seconds.
+These counts cannot establish audible quality. Lookup reduced the number
+of long canvas gaps in A and increased it in B.
+
+### What to carry forward
+
+- **Lookup** saved 259–481 ms of guest CPU in A and 113–354 ms
+  in B over about 24 seconds of guest time. A still used over 25 seconds
+  of guest CPU. Test lookup against the control in longer alternating
+  runs before considering a default change.
+- **Select** shrank the comparison test module from 1,412 to 1,142 bytes.
+  The effect on actual emission was smaller. Bytes per emitted guest
+  operation fell 0.61% in A and 0.79–1.21% in B. Guest CPU time rose
+  in both B trials. The smaller module alone does not justify a switch.
+- **Masked** saved 1.78–2.87% of guest CPU in B and cost 0.35–3.16% in
+  A. The larger helper share in B makes it a better target for this
+  change. Keep it separate from lookup.
+
+The [dispatch fixture](test/dispatch/scan.cpp) matched 181 cases per
+configuration, including live cache-slot replacement. The separate
+[instruction oracle](test/guest-oracle.mjs) matched 312 programs for
+each tested engine with fused arithmetic off and on. The masked guard
+also matched 8,192 randomized programs per setting. Neither test measures
+playback performance.
+
 ## Phase 4I bounded idle synchronization
 
 **Keep the [bounded wait](ARCHITECTURE.md#phase-4i-bounded-idle-synchronization) experimental.**
