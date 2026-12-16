@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 // The interpreter and candidate each start from the same register file,
 // scratch memory, PC and cycle budget. Compare at the first exit because
 // re-entering the interpreter could hide an early bailout.
-export function checkMsr({baseline, core, mask, modes, pc, state, compile, compare, install, makeRng, randomState}) {
+export function checkMsr({baseline, core, mask, modes, pc, state, compile, compare, install,
+  checkNested, makeRng, randomState}) {
   const ee = 0x8000, pr = 0x4000, fp = 0x2000, se = 0x400, dr = 0x10;
   const external = 4, decrementer = 1, fex = 0x40000000;
   const addi = 0x38630001, mtmsr5 = 0x7ca00124, blr = 0x4e800020;
@@ -134,36 +135,11 @@ export function checkMsr({baseline, core, mask, modes, pc, state, compile, compa
   compare(input(0, 0, {pending:external}), 2, dispatch, 1000, start);
   assert.equal(core.regionChainStats().chained, before + 4);
 
-  // Two bl calls across three modules. Only a guest return (3) to the
-  // expected LR can resume each caller. The continuations add to r3 and
-  // store it to scratch. A guard exit (0) or helper halt (2) must pass
-  // through both callers without executing either continuation.
-  const outer = start + 0x10000;
-  const middle = outer + 0x100, leaf = middle + 0x100;
-  const mflr6 = 0x7cc802a6, mtlr6 = 0x7cc803a6;
-  install(compile([0x48000101, suffix[0], 0x480003f8], outer, core, true)); // bl middle; stw; b out
-  install(compile([mflr6, 0x480000fd, addi, mtlr6, blr], middle, core, true)); // bl leaf
-  install(compile([addi, mtmsr5, blr], leaf, core, true));
-  const m = core.module;
-  for (const [words, steps, end, stops] of [
-    [input(0x900, ee), 11, outer + 0x400, 0],
+  checkNested(start + 0x10000, [addi, mtmsr5, blr], (leaf, end) => [
+    [input(0x900, ee), 11, end, 0],
     [input(0, 0, {pending:external}), 5, leaf + 8, 0],
     [input(0x900, se), 5, leaf + 8, 0],
     [input(0, ee, {pending:external}), 5, 0x500, 1],
     [input(0, 0x800, {fpscr:fex}), 5, 0x700, 1]
-  ]) {
-    core.regionStats(0);
-    m._DolphinWeb_RegionCallStats(1);
-    try {
-      compare(words, steps, dispatch, 1000, outer);
-      assert.equal(core.pc(), end);
-      const ptr = m._DolphinWeb_RegionCallStats(-1) >>> 0;
-      const calls = new Uint32Array(m.HEAPU8.buffer, ptr, 6);
-      assert.equal(calls[0], 2);
-      assert.equal(calls[5], 2); // peak depth
-      assert.equal(core.regionStats().regionStops, stops);
-    } finally {
-      m._DolphinWeb_RegionCallStats(0);
-    }
-  }
+  ]);
 }

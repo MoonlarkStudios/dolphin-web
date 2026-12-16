@@ -6,7 +6,9 @@ import {verifyProbeSet} from '../scripts/browser-engine.mjs';
 import {loadDirectOracle} from './direct-oracle.mjs';
 
 const msr = process.argv.includes('--msr');
-const names = msr ? ['region-fe', 'region-msr'] : ['regions', 'region-fe'];
+const xer = process.argv.includes('--xer');
+assert.ok(!(msr && xer), 'Select a single compiler comparison');
+const names = xer ? ['region-msr', 'region-xer'] : msr ? ['region-fe', 'region-msr'] : ['regions', 'region-fe'];
 const probes = verifyProbeSet(names);
 const source = pathToFileURL((process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin') + '/');
 const upstream = file => import(new URL(file, source));
@@ -29,7 +31,8 @@ function identity({module:m}) {
   const ptr = m._malloc(16);
   try {
     m._DolphinWeb_AotKeyParts(ptr);
-    return {version:new Uint32Array(m.HEAPU8.buffer)[ptr / 4], layout:m._DolphinWeb_AotLayoutHash() >>> 0};
+    const [version, codegen] = new Uint32Array(m.HEAPU8.buffer, ptr, 2);
+    return {version, codegen, layout:m._DolphinWeb_AotLayoutHash() >>> 0};
   } finally { m._free(ptr); }
 }
 
@@ -40,6 +43,9 @@ for (const c of [baseline, core]) {
 const old = identity(baseline), current = identity(core);
 assert.notEqual(old.version, current.version);
 assert.notEqual(old.layout, current.layout);
+assert.equal(old.codegen, current.codegen);
+assert.equal(current.codegen & 0x3fffffff, mask);
+assert.equal(Boolean(current.codegen >>> 31), fprf);
 const statePtr = m._DolphinWeb_AotTestSetUp() >>> 0;
 const layout = m._malloc(16);
 m._DolphinWeb_JitStateLayout(layout);
@@ -97,7 +103,7 @@ const stock = compile(arithmetic, pc, baseline);
 const body = compile(arithmetic);
 for (const fe of modes) {
   baseline.loadState(state(fe), pc);
-  assert.equal(baseline.runRegion(stock.handle), msr ? 0 : 4);
+  assert.equal(baseline.runRegion(stock.handle), msr || xer ? 0 : 4);
   for (const values of [[1.5,-2], [Infinity,-Infinity], [NaN,1], [-0,0], [Number.MIN_VALUE,1]]) {
     compare(state(fe, {values}), 4, () => assert.equal(core.runRegion(body.handle), 0));
   }
@@ -125,7 +131,7 @@ const fpscrOps = [0xfc000080, 0xfc00048e, 0xfc00008c, 0xfc00004c, 0xfc00010c, 0x
 const msrOps = [0x7c600124, 0x4c000064]; // mtmsr, rfi
 for (const op of [...fpscrOps, ...msrOps]) {
   // The candidate must still defer mtmsr when the feature bit is off.
-  const codegen = msr && op === msrOps[0] ? mask & ~(1 << 27) : mask;
+  const codegen = (msr || xer) && op === msrOps[0] ? mask & ~(1 << 27) : mask;
   const prefix = compile([addi, op, 0x38600000, blr], pc, core, false, codegen);
   assert.ok(!prefix.entries.includes(pc + 4));
   for (const fe of [0, ...modes]) {
@@ -212,10 +218,39 @@ core.invalidate(target, 4);
 compare(state(0x900), 2, () => assert.equal(core.dispatchRegion(), 1));
 assert.equal(core.pc(), target);
 assert.equal(core.dispatchRegion(), 0);
-if (msr) {
-  const {checkMsr} = await import('./region-msr-cases.mjs');
-  const {makeRng, randomState} = await upstream('tests/helpers/jit-oracle.mjs');
-  checkMsr({baseline, core, mask, modes, pc, state, compile, compare, install, makeRng, randomState});
+
+// Two bl calls across three modules. Only a guest return (3) to the
+// expected LR can resume each caller. The continuations add to r3 and
+// store it to scratch. A guard exit (0) or helper halt (2) must pass
+// through both callers without executing either continuation.
+function checkNested(outer, leafProgram, cases) {
+  const middle = outer + 0x100, leaf = middle + 0x100;
+  const mflr6 = 0x7cc802a6, mtlr6 = 0x7cc803a6;
+  install(compile([0x48000101, stw, 0x480003f8], outer, core, true)); // bl middle; stw; b out
+  install(compile([mflr6, 0x480000fd, addi, mtlr6, blr], middle, core, true)); // bl leaf
+  install(compile(leafProgram, leaf, core, true));
+  for (const [words, steps, end, stops] of cases(leaf, outer + 0x400)) {
+    core.regionStats(0);
+    m._DolphinWeb_RegionCallStats(1);
+    try {
+      compare(words, steps, () => assert.equal(core.dispatchRegion(), 1), 1000, outer);
+      assert.equal(core.pc(), end);
+      const ptr = m._DolphinWeb_RegionCallStats(-1) >>> 0;
+      const calls = new Uint32Array(m.HEAPU8.buffer, ptr, 6);
+      assert.equal(calls[0], 2);
+      assert.equal(calls[5], 2); // peak depth
+      assert.equal(core.regionStats().regionStops, stops);
+    } finally {
+      m._DolphinWeb_RegionCallStats(0);
+    }
+  }
 }
-console.log(trials, msr ? 'region MSR' : 'region FE', 'trials matched, fprf=' + fprf);
+
+if (msr || xer) {
+  const check = xer ? (await import('./region-xer-cases.mjs')).checkXer :
+    (await import('./region-msr-cases.mjs')).checkMsr;
+  const {makeRng, randomState} = await upstream('tests/helpers/jit-oracle.mjs');
+  check({baseline, core, mask, modes, pc, state, compile, compare, install, checkNested, makeRng, randomState});
+}
+console.log(trials, xer ? 'region XER' : msr ? 'region MSR' : 'region FE', 'trials matched, fprf=' + fprf);
 assert.ok(probes.equals(verifyProbeSet(names)), 'Probes changed during the oracle run');
