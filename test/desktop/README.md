@@ -603,6 +603,41 @@ GAMECUBE_DISC="$INPUTS/D.iso" GAMECUBE_STATE="$INPUTS/D.sav" \
   BENCH_REGIONS=diagnostic taskset -c 2,3 node test/benchmark.mjs direct > "$OUT-transition.json"
 ```
 
+### Compare guarded machine-state writes
+
+Use the [same five checkpoints and affinity](#compare-direct-playback).
+Set `INPUTS` to the private input directory and `OUT` to an existing
+private parent directory. Use fresh subdirectories for each pass.
+Complete the build and differential checks before any timing.
+
+```sh
+npm run build:direct-regions
+npm run build:browser-dispatch -- region-msr region-fe regions
+node test/guest-oracle.mjs --direct regions region-fe region-msr
+npm run test:region-fe
+npm run test:region-msr
+export DOLPHIN_LINUX_GPU=1
+taskset -c 2,3 node test/playback-suite.mjs run-msr-diagnostic "$OUT/diag" "$INPUTS" D
+taskset -c 2,3 node test/playback-suite.mjs run-msr "$OUT/forward" "$INPUTS"
+taskset -c 2,3 node test/playback-suite.mjs run-msr-reverse "$OUT/reverse" "$INPUTS"
+node test/playback-suite.mjs check-msr "$OUT/forward" "$OUT/reverse" "$OUT/diag"
+```
+
+The [comparison](../compare-msr.mjs) pairs `region-fe` and `region-msr`
+on each scene, alternating which runs first and reversing those choices
+for the second pass. Both arms run the direct player with regions and
+idle synchronization enabled. Display and audio experiments are off.
+Keep the same probe set, browser and input files across passes. Plans
+may differ between compilers but must match on repeated runs of the
+same compiler. The runner checks field counts, guest clocks, controller
+traces, GPU counters and CPU period totals.
+
+Use `ABCDE` in place of `D` to collect all five diagnostic pairs.
+The diagnostic directory is optional for `check-msr`. Use `check DIR`
+to revalidate one completed pass. Keep all raw reports private. Report
+CPU time separately from wall time and withhold speed for D and for
+all diagnostic runs.
+
 ### Compare timer policies
 
 Use the local disc, raw state and hardware setup above. Build the direct

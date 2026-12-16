@@ -753,6 +753,43 @@ combined hits of the busiest one, eight and 64 sites. No addresses or
 instruction words leave the probe. An exit count measures frequency.
 It cannot tell us how long a fallback took.
 
+## Phase 5G guarded machine-state writes
+
+The direct `region-msr` probe (25) builds on `region-fe` (23). The
+[staged compiler](emulatorjs/patches/CachedInterpreter.cpp.patch)
+can continue a region after a PowerPC `mtmsr` instruction. EE is the
+machine-state bit that enables external interrupts. A guest can clear
+it, update data, and restore it in one region. Dolphin retains control
+of privilege checks, page tables, exception delivery and cycle accounting.
+The ordinary browser engine, Libretro and the Rust transfer policy are
+unchanged.
+
+* The existing FE entry checks stay in place. Only a direct, unskipped
+  `mtmsr` at the end of a block can qualify, with code generation bit
+  27 enabled. The compiler still cuts the prefix before `rfi`, all
+  other machine-state writers and all floating-point control operations.
+* The pinned emitter saves the old MSR and executes the write. Its
+  normal system helper handles privilege checks, deferred page-table
+  updates and exceptions. If the helper stops execution, its exit
+  takes precedence. Otherwise the region advances the PC and charges
+  the block before checking the remaining budget.
+* Before a successor or a link can run, the generated code checks
+  `((old_msr ^ new_msr) & ~0x8000) | pending_exceptions`. A nonzero
+  result writes back the live frame and returns to dispatch. Even an
+  unchanged MSR can leave a masked interrupt pending. Continuing on
+  the register comparison alone would miss that case.
+* The candidate has its own compiler version and layout hash. The host
+  and CPU reject incompatible modules. On upstream upgrades, revisit
+  the exception field offset, opcode classification and block terminator
+  assumptions together with the emitter.
+
+The [differential cases](test/region-msr-cases.mjs) compare the
+interpreter and generated code at the first exit, including 248 state
+words, scratch memory, next PC and remaining cycles. The test CPU also
+exposes a [read-only flag](test/msr-oracle.cpp) for the deferred page-table
+update that the state snapshot omits. The [replay protocol](test/desktop/README.md#compare-guarded-machine-state-writes)
+measures live execution separately from transition counting.
+
 ## How to qualify a replacement
 
 1. **Establish the baselines.** Keep the [engine and frontend pins](emulatorjs/README.md#phase-3t-dependency-review)
