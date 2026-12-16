@@ -4,6 +4,26 @@ Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to pr
 
 ## Phase 5K guarded rfi
 
+**Guarded `rfi` saved 4.9–5.6% of emulation-thread CPU time on D
+with four cores. Two-core repeats increased from 11 to 24 across
+two passes.** Keep this compiler opt-in.
+
+On four cores both builds delivered all 2,880 fresh pictures across
+the two runs with no slow fields. Mean CPU time fell from 15.30 to
+14.50 ms per field while wall time stayed near 16.68 ms. All six
+periods of each pair favored RFI. The six periods in each run
+share the same replay and are statistically dependent.
+
+On two cores CPU savings varied from 0.4% to 3.4%. Mean wall time
+fell only from 18.77 to 18.67 ms per field. The candidate spent about
+3.3–3.5 ms per field waiting for a CPU while runnable. It repeated nine
+pictures against four in the first order and 15 against seven in the
+second. All 24 repeats reused the preceding scanout target. Nine had
+no copy between swaps and none was an explicit stale hold.
+[Scanout and scheduler evidence](ARCHITECTURE.md#scanout-and-replay)
+cannot establish whether any particular scheduling delay caused a
+repeat. The timing improvement alone is insufficient for promotion.
+
 ### What the compiler executed
 
 The [guarded compiler](ARCHITECTURE.md#phase-5k-guarded-return-from-interrupt)
@@ -38,6 +58,91 @@ Unmapped successors fell by 94.63% while calls from the CPU loop rose
 by 0.055%. This is consistent with removing an interpreter detour and
 retaining the dispatch after each restore. Counts from separate runs
 cannot be matched instruction for instruction.
+
+### Matched timing runs
+
+The [five fixed checkpoints](#five-scenes-and-two-passes) ran on the
+direct WebGPU host in separate Chromium 145 processes. For each launch
+the guest warmed up for 300 fields and then ran six 240-field periods.
+The [comparison](test/desktop/README.md#compare-guarded-return-from-interrupt)
+checked the guest thread's affinity, input trace, clock progress, picture
+coverage and compilation plan. Each allocation covered two physical
+cores or those same cores plus two more.
+
+D ran XER then RFI on two cores, then RFI and XER on four. Its second
+pass reversed the entire sequence. Each other scene ran once per
+compiler and allocation between those passes. Launch positions were
+balanced across those four scenes. All scheduler runs include the cost
+of sampling. Timing runs disable the diagnostic counters while retaining
+the candidate's terminal exit and helper and interpreter checks.
+
+Each pair shows **XER / RFI**. CPU and wall time are mean milliseconds
+per field. Change uses unrounded CPU time. P99 is the 99th percentile
+field duration in milliseconds. Slow counts fields longer than 33.37 ms.
+Fresh counts new guest pictures across 1,440 resolved fields. C and E
+expect 120 fresh pictures per period. D permits repeats. No instrumented
+run receives a speed score.
+
+| Scene and pass | Cores | CPU | CPU change | Wall | P99 | Slow | Fresh |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| D 1 | 2 | 15.25 / 14.72 | -3.4% | 18.81 / 18.65 | 31.35 / 31.04 | 8 / 4 | 1436 / 1431 |
+| D 1 | 4 | 15.28 / 14.54 | -4.9% | 16.69 / 16.68 | 19.15 / 19.48 | 0 / 0 | 1440 / 1440 |
+| D 2 | 2 | 15.03 / 14.97 | -0.4% | 18.73 / 18.69 | 30.88 / 31.69 | 4 / 8 | 1433 / 1425 |
+| D 2 | 4 | 15.31 / 14.46 | -5.6% | 16.68 / 16.68 | 19.70 / 19.68 | 0 / 0 | 1440 / 1440 |
+| A | 2 | 9.17 / 9.29 | +1.4% | 16.68 / 16.68 | 24.83 / 26.53 | 0 / 1 | 1440 / 1440 |
+| A | 4 | 9.18 / 9.27 | +1.0% | 16.68 / 16.68 | 20.09 / 20.68 | 0 / 0 | 1440 / 1440 |
+| B | 2 | 7.29 / 7.17 | -1.7% | 16.68 / 16.68 | 27.40 / 27.85 | 6 / 3 | 1440 / 1440 |
+| B | 4 | 7.61 / 7.18 | -5.7% | 16.68 / 16.68 | 23.56 / 24.28 | 3 / 3 | 1440 / 1440 |
+| C | 2 | 5.26 / 5.30 | +0.8% | 16.68 / 16.68 | 36.30 / 34.92 | 73 / 46 | 720 / 720 |
+| C | 4 | 5.30 / 5.33 | +0.6% | 16.68 / 16.68 | 27.93 / 28.56 | 1 / 1 | 720 / 720 |
+| E | 2 | 10.61 / 10.51 | -0.9% | 16.74 / 16.74 | 28.63 / 28.86 | 3 / 3 | 720 / 720 |
+| E | 4 | 10.58 / 10.58 | <0.1% | 16.68 / 16.68 | 28.07 / 28.12 | 1 / 1 | 720 / 720 |
+
+### Reversing the launch order
+
+After seeing the first pairs, we ran six additional launches with the
+same build, guest inputs, plans and CPU allocations. We selected A as
+the first integration scene and B on four cores because the initial
+5.7% reduction appeared in every period. The table below keeps these
+checks separate from the original 24 scheduler runs. All six delivered
+1,440 fresh guest pictures.
+
+| Scene | Cores | Original CPU change | Reverse XER / RFI CPU (ms per field) | Reverse CPU change |
+| --- | ---: | ---: | ---: | ---: |
+| A | 2 | +1.4% | 9.265 / 9.161 | −1.12% |
+| A | 4 | +1.0% | 9.201 / 9.233 | +0.35% |
+| B | 4 | −5.7% | 7.293 / 7.375 | +1.13% |
+
+The small four-core cost on A persisted. The two-core result on A and
+the four-core result on B changed direction. C and E each reached the
+expected half-rate picture count. On two cores C had fewer slow fields
+with RFI, but also less runnable delay. With one pair at that allocation
+we cannot isolate a pacing effect.
+
+### Verification and limits
+
+All 26 scheduled and diagnostic reports passed the combined offline
+check. We checked the six extra launches separately against the original
+build, inputs, paired plans and scheduler observations. These short
+direct-host runs measure guest execution and guest pictures. They do
+not qualify display delivery, audio continuity, native parity or
+performance through EmulatorJS.
+
+The [differential suite](test/region-rfi-cases.mjs) matched the
+interpreter on 488 cases per floating-point result flag setting,
+including 256 seeded states. Cases include privilege faults, masked
+interrupts, translation changes, deferred page-table updates, unaligned
+targets, budget boundaries, warm links, invalidation and nested calls
+whose continuation matches SRR0. The isolated test CPU had no active
+JIT memory base, so the register, feature flag and page-table checks
+cannot establish live memory-base selection. Translation changes retain
+Dolphin's system helper.
+
+The earlier return, XER, MSR and FE suites matched on 141, 996, 511
+and 106 trials respectively per setting. The [block oracle](test/guest-oracle.mjs)
+matched 322 programs per fused-arithmetic setting across the direct
+baseline and all six region probes. The runner also reproduced the
+archived 5F–5J reports byte for byte.
 
 ## Phase 5J dispatch returns
 
