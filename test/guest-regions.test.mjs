@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {createHash} from 'node:crypto';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {checkPreparation, checkRegions, regionMode} from './guest-regions.mjs';
 import {standaloneVariants} from '../scripts/guest-variants.mjs';
 import {compareQueue, compareRegionFe} from './compare-region-fe.mjs';
 import {compareRegions} from './compare-regions.mjs';
+import {comparePlayback, compareSuite} from './compare-playback.mjs';
+import {checkSuite, fixtures, playbackEnv} from './playback-suite.mjs';
 import {guestVariant} from './guest.mjs';
 
 test('the target selects the region binary and only the diagnostic can count scanner modes', () => {
@@ -236,4 +242,114 @@ test('presentation comparisons hold the compiler, plan and replay fixed', () => 
   }
   pair[1].preparation.prepared.bytes++;
   assert.throws(() => compareQueue(pair, 'full'));
+});
+
+function playbackTrial(scene, arm) {
+  const row = guardedTrials(scene === 'C' || scene === 'E')[1];
+  const gpu = arm === 'both' || arm === 'gpu';
+  const audio = arm === 'both' || arm === 'audio';
+  const g = row.guest;
+  g.mask = 0x8270000;
+  g.thread.all.fields = 1440;
+  g.thread.all.wallMs = 24024;
+  row.seconds = g.wallMs / 1000;
+  for (const [i,p] of g.periods.entries()) {
+    p.ticks = 1945944000;
+    p.wallMs = i === 5 ? 20 : 16;
+  }
+  g.ticks = 6 * 1945944000;
+  g.guestSeconds = g.ticks / 486000000;
+  row.speedPercent = g.guestSeconds * 100 / row.seconds;
+  if (scene === 'D') {
+    g.periods[1].newPresents -= 3;
+    g.newPresents -= 3;
+    g.thread.pictures.fresh.fields -= 3;
+    g.thread.pictures.duplicate.fields = 3;
+  }
+  const p = row.profile;
+  for (const group of Object.values(g.thread.pictures)) group.observedSwaps = group.fields;
+  p.includesWarmup = true;
+  p.captureVideo = false;
+  p.audioUnderruns = 1;
+  p.firstFiveSeconds = 1;
+  p.display.validationScopes = 100;
+  Object.assign(p.display.queue, {mode:'bounded', split:gpu ? 'on' : 'off', noProof:gpu ? 6 : 2,
+    eligible:4, recovered:gpu ? 4 : 0, retired:gpu ? 2 : 0, nonAdjacent:0});
+  p.startup = {mode:audio ? 'serviced' : 'observe', epoch:4, frames:240000, target:5760,
+    prefill:128, firstSignal:256, initialFill:4096, consumed:239872, signalFrames:192000,
+    longestQuiet:128, afterSignal:0, underruns:0, underrunFrames:0, longestGap:0, gaps:0,
+    skips:1, fills:4, slices:audio ? 1 : 0, refilled:audio ? 64 : 0, waitMs:100, stepMs:1};
+  return row;
+}
+
+test('five-scene playback keeps controls, half cadence, stress and attribution separate', () => {
+  const results = compareSuite(playbackTrial);
+  assert.equal(results.length, 12);
+  assert.equal(results.filter(r => r.scene === 'A').length, 4);
+  assert.equal(results.filter(r => r.fresh === 720).length, 4);
+  assert.equal(results.filter(r => r.speedPercent === null && r.duplicate === 3).length, 2);
+  const stress = playbackTrial('D', 'control');
+  assert.throws(() => comparePlayback(stress, stress, 'full', 'control'));
+  assert.throws(() => comparePlayback(stress, stress, 'half', 'control'));
+  const env = playbackEnv({BENCH_CPU:'1', BENCH_SPLIT:'bad', PATH:'bin'}, 'audio', 'disc', 'save');
+  assert.equal(env.BENCH_CPU, undefined);
+  assert.equal(env.BENCH_SPLIT, 'off');
+  assert.equal(env.BENCH_AUDIO_START, 'serviced');
+  assert.equal(env.PATH, 'bin');
+});
+
+test('refuse mismatched playback arms, dropped evidence and mixed browser versions', () => {
+  for (const alter of [
+    r => r.profile.startup.epoch++, r => r.profile.startup.mode = 'observe',
+    r => r.profile.display.queue.split = 'off', r => r.profile.display.validationScopes = 0,
+    r => r.profile.display.queue.retired = 5, r => r.profile.firstFiveSeconds++,
+    r => r.profile.startup.underrunFrames++, r => r.profile.display.queue.noEncoder--,
+    r => r.guest.periods[0].ticks++, r => r.speedPercent++, r => r.guest.warmup--,
+    r => r.guest.thread.pictures.fresh.observedSwaps--, r => r.profile.captureVideo = true,
+    r => r.profile.includesWarmup = false, r => r.guest.thread.all.fields--,
+    r => r.profile.display.newHz++, r => r.profile.display.over50Ms = 9999,
+    r => r.guest.hash++, r => r.guest.thread.pictures.pending.fields++,
+    r => r.preparation.prepared.bytes++, r => r.guest.periods[0].newPresents--
+  ]) {
+    assert.throws(() => compareSuite((scene, arm) => {
+      const r = playbackTrial(scene, arm);
+      if (scene === 'D' && arm === 'both') alter(r);
+      return r;
+    }));
+  }
+  assert.throws(() => compareSuite((scene, arm) =>
+    ({...playbackTrial(scene, arm), browser:scene})), /browsers/);
+});
+
+test('private inputs must match and all five checkpoints must be distinct and stable', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'playback-input-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  for (const scene of 'ABCDE') {
+    for (const ext of ['iso', 'sav']) writeFileSync(join(dir, scene + '.' + ext), scene.repeat(6));
+  }
+  const pinned = fixtures(dir);
+  assert.equal(pinned.get('E')().length, 2);
+  writeFileSync(join(dir,'E.sav'), 'AAAAAA more data');
+  assert.throws(pinned.get('E'), /inputs changed/);
+  assert.throws(() => fixtures(dir), /Mismatched/);
+  writeFileSync(join(dir,'E.iso'), 'AAAAAA');
+  assert.throws(() => fixtures(dir), /distinct/);
+});
+
+test('offline recheck detects reports copied between scenes', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'playback-report-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const digests = {};
+  const expected = compareSuite((scene, arm) => {
+    const name = scene + '-' + arm + '.json';
+    const row = {...playbackTrial(scene, arm), bootMs:scene.charCodeAt(0)};
+    const bytes = JSON.stringify(row);
+    writeFileSync(join(dir, name), bytes);
+    digests[name] = createHash('sha256').update(bytes).digest('hex');
+    return row;
+  });
+  writeFileSync(join(dir, 'suite.json'), JSON.stringify({build:'a'.repeat(64), digests}));
+  assert.deepEqual(checkSuite(dir), expected);
+  writeFileSync(join(dir, 'C-control.json'), JSON.stringify({...playbackTrial('E','control'), bootMs:69}));
+  assert.throws(() => checkSuite(dir), /report changed/);
 });

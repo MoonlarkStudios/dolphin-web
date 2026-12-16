@@ -34,9 +34,7 @@ function directEvidence({guest, gpu, preparation}, mode, fresh) {
     throw Error('Mismatched direct compilation and CPU installation');
 }
 
-// A half-rate fixture must be selected ahead of time. Never infer a lower
-// expected rate from a replay that failed the full-rate check.
-export function checkRegionReplay(row, reference, mode, variant, fresh = 1440) {
+function checkRegionEvidence(row, reference, mode, variant, fresh) {
   const {preparation, guest, profile} = row;
   const direct = reference.target === 'direct';
   const timed = mode !== 'diagnostic';
@@ -52,10 +50,6 @@ export function checkRegionReplay(row, reference, mode, variant, fresh = 1440) {
       !(guest.thread?.all.cpuMs > 0) || !(guest.wallMs > 0) ||
       (timed ? !(Number.isFinite(row.speedPercent) && row.speedPercent > 0) : row.speedPercent !== null))
     throw Error('Mismatched region replay configuration');
-  if (fresh === 1440) checkPictures(row, true, reference);
-  else if (fresh !== 720 || !direct || guest.periods?.length !== 6 ||
-      guest.periods.some(p => p.newPresents !== 120))
-    throw Error('Expected six periods with one fresh picture every two fields');
   if (guest.fields !== 1440 || guest.newPresents !== fresh ||
       guest.periods.reduce((sum, p) => sum + p.newPresents, 0) !== fresh)
     throw Error('Incomplete region picture delivery');
@@ -63,6 +57,25 @@ export function checkRegionReplay(row, reference, mode, variant, fresh = 1440) {
   const stats = guest.regions;
   checkRegions(stats, mode, scan);
   if (direct) directEvidence(row, mode, fresh);
+}
+
+// A half-rate fixture must be selected ahead of time. Never infer a lower
+// expected rate from a replay that failed the full-rate check.
+export function checkRegionReplay(row, reference, mode, variant, fresh = 1440) {
+  if (fresh === 1440) checkPictures(row, true, reference);
+  else if (fresh !== 720 || reference.target !== 'direct' || row.guest.periods?.length !== 6 ||
+      row.guest.periods.some(p => p.newPresents !== 120))
+    throw Error('Expected six periods with one fresh picture every two fields');
+  checkRegionEvidence(row, reference, mode, variant, fresh);
+}
+
+// Stress replays record every explicit repeat. They are never speed trials.
+export function checkPlaybackStress(row, reference) {
+  checkPictures(row, false, reference);
+  const fresh = row.guest.newPresents;
+  if (reference.target !== 'direct' || !Number.isSafeInteger(fresh) || fresh > 1440)
+    throw Error('Invalid stress replay');
+  checkRegionEvidence(row, reference, 'on', 'region-fe', fresh);
 }
 
 export function comparePlans(a, b) {
