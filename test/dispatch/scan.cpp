@@ -196,13 +196,14 @@ struct Block {
   alignas(void*) u8 code[256];
   size_t used = 0;
 
-  template<class T> void emit(CI::Callback<T> fn, const T& operands) {
+  template<class T> T* emit(CI::Callback<T> fn, const T& operands) {
     auto cb = CI::AnyCallbackCast(fn);
     assert(used + sizeof(cb) + sizeof(T) <= sizeof(code));
     std::memcpy(code + used, &cb, sizeof(cb));
     used += sizeof(cb);
-    std::memcpy(code + used, &operands, sizeof(T));
+    auto* stored = static_cast<T*>(std::memcpy(code + used, &operands, sizeof(T)));
     used += sizeof(T);
+    return stored;
   }
 
   void build(Body body, StaticExitLinks::Descriptor links = {}) {
@@ -403,9 +404,15 @@ void checkTail(u32 fault) {
 
 namespace joined {
 enum class Exit { Loop, Budget, Pause, Epoch, Feature, Missing, Wrong, Mode, Pending, Helper,
-                  Halt, InitiallyPending, Perfmon, Step, Idle, Track, Lookup };
+                  Halt, InitiallyPending, Perfmon, Step, Idle, Track, Lookup, Leading,
+                  Unlink, Replace, NewCharge };
 Exit reason;
 unsigned at;
+struct Rewrite {
+  StaticExitLinks::Cell* cell;
+  const u8* target;
+};
+Rewrite rewrite{};
 
 template<unsigned i>
 int body(int address) {
@@ -414,6 +421,8 @@ int body(int address) {
   effect(state, 21 + i);
   if (i == 3) state.npc = 100;
   if (i != at) return 0;
+  // WriteLinkBlock can redirect a cell while the cache epoch stays valid.
+  if (rewrite.cell) StaticExitLinks::WriteEntry(rewrite.cell, rewrite.target);
   if (reason == Exit::Pause) machine.m_system.status = CPU::State::Paused;
   if (reason == Exit::Epoch) ++machine.m_block_cache.epoch;
   if (reason == Exit::Feature) ++state.feature_flags;
@@ -452,16 +461,32 @@ void check(Exit exit, unsigned index = 0) {
   // Distinct charges expose stale operands at both interior and final exits.
   constexpr s32 cost[] = {5, 11, 18, 26};
   state.downcount = exit == Exit::Loop ? 52 : exit == Exit::Budget ? cost[index] : 26;
-  Block blocks[4];
+  Block blocks[4], replacement;
+  std::array<CI::WasmBlockOperands*, 4> operands{};
+  if (exit == Exit::Leading)
+    blocks[0].emit(CI::Interpret<false>, CI::InterpretOperands{interpreter, interpret, 0, 13});
   for (unsigned i = 0; i < bodies.size(); ++i) {
     const unsigned target = (i + 1) % 4;
     auto link = StaticExitLinks::Fallthrough(100 + 4 * target);
     if (exit != Exit::Missing || i != index)
       StaticExitLinks::WriteEntry(&link.cells[0], blocks[target].code);
-    blocks[i].emit(CI::RunWasmBlock, CI::WasmBlockOperands{
+    operands[i] = blocks[i].emit(CI::RunWasmBlock, CI::WasmBlockOperands{
         reinterpret_cast<s32>(bodies[i]), 0, 5 + i, 2 * i, 3 - i, 1, link});
   }
-  const bool lookup = exit == Exit::Epoch || exit == Exit::Feature || exit == Exit::Missing;
+  if (exit == Exit::Unlink || exit == Exit::Replace || exit == Exit::NewCharge) {
+    rewrite.cell = &operands[index]->links.cells[0];
+    if (exit != Exit::Unlink) {
+      // NewCharge retains the predicted code handle but changes the live
+      // charge. Replace additionally requires leaving the joined module.
+      auto updated = *operands[index + 1];
+      ++updated.downcount;
+      if (exit == Exit::Replace) updated.handle = reinterpret_cast<s32>(compiled);
+      replacement.emit(CI::RunWasmBlock, updated);
+      rewrite.target = replacement.code;
+    }
+  }
+  const bool lookup = exit == Exit::Epoch || exit == Exit::Feature || exit == Exit::Missing ||
+                      exit == Exit::Unlink;
   machine.m_block_cache = {blocks[0].code, lookup ? blocks[index + 1].code : nullptr};
 #ifdef DOLPHIN_GUEST_JOIN
   auto& session = guest_join::session;
@@ -480,16 +505,19 @@ void check(Exit exit, unsigned index = 0) {
   session.begin_measurement(policy);
 #endif
   execute(exit != Exit::Step);
+  rewrite = {};
+  if (exit == Exit::Replace || exit == Exit::NewCharge)
+    assert(machine.m_block_cache.epoch == 1 && state.downcount == -1 && state.cycles == 27);
   const bool halted = exit == Exit::Halt;
   assert(machine.m_block_cache.lookups == 1u + (lookup || halted));
   assert(machine.miss == (halted ? 100u + 4 * index : 0u));
 #ifdef DOLPHIN_GUEST_JOIN
   const auto& counts = session.counts;
   const bool skipped = exit == Exit::InitiallyPending || exit == Exit::Perfmon || exit == Exit::Step ||
-                       policy != Policy::Execute;
+                       exit == Exit::Leading || policy != Policy::Execute;
   assert(counts.bypassed == (exit == Exit::Lookup));
   assert(session.helpers() == (exit == Exit::Helper || exit == Exit::Track || exit == Exit::Lookup));
-  const unsigned full = exit == Exit::Loop ? 2 : 0;
+  const unsigned full = exit == Exit::Loop ? 2 : exit == Exit::NewCharge ? 1 : 0;
   assert(counts.attempts == (skipped ? 0u : full ? full : 1u));
   assert(counts.inside == (full ? 3 * full : index));
   assert(counts.full == full && counts.halts == halted);
@@ -507,10 +535,11 @@ void replay() {
   for (auto fn : bodies) guest_census::table.install(reinterpret_cast<u32>(fn), {1, 7});
 #endif
   for (Exit exit : {Exit::Loop, Exit::InitiallyPending, Exit::Perfmon, Exit::Step,
-                    Exit::Idle, Exit::Track, Exit::Lookup}) check(exit);
+                    Exit::Idle, Exit::Track, Exit::Lookup, Exit::Leading}) check(exit);
   for (unsigned i = 0; i < 3; ++i)
     for (Exit exit : {Exit::Budget, Exit::Pause, Exit::Epoch, Exit::Feature, Exit::Missing,
-                      Exit::Wrong, Exit::Mode, Exit::Pending, Exit::Helper})
+                      Exit::Wrong, Exit::Mode, Exit::Pending, Exit::Helper,
+                      Exit::Unlink, Exit::Replace, Exit::NewCharge})
       check(exit, i);
   for (unsigned i = 0; i < 4; ++i) check(Exit::Halt, i);
 }
