@@ -570,6 +570,39 @@ Compare first nonzero output, total signal and the longest stretch of zeros
 alongside underruns and mixer fills. See the [measurement boundaries](../../ARCHITECTURE.md#phase-5e-playback-probes)
 and [results](../../BENCHMARK.md#phase-5e-playback).
 
+### Compare mixer input after restore
+
+Use the [same five inputs and cadence checks](#compare-direct-playback)
+and the [guarded build prerequisites](#compare-guarded-floating-point-regions).
+Build the direct probes in one invocation. Use a new private output path.
+
+```sh
+npm run build:direct-regions
+npm run build:browser-dispatch -- region-audio region-fe both regions region-modes
+node test/guest-oracle.mjs --direct both regions region-fe region-modes region-audio
+npm run test:region-fe
+DOLPHIN_LINUX_GPU=1 taskset -c 2,3 node test/playback-suite.mjs run-audio "$OUT" "$INPUTS"
+node test/playback-suite.mjs check "$OUT"
+```
+
+The ten replays alternate the first arm across A, B, E, C and D.
+Both arms use the instrumented mixer, bounded presentation, split recovery
+and audio service during admission. `measured` leaves the refill policy
+alone. `reserve` caps pulls during startup. Compare both
+[mixer snapshots and the worklet evidence](../../ARCHITECTURE.md#phase-5f-mixer-and-cpu-diagnostics).
+An offline check uses the suite recorded in the manifest. Keep different
+suites in separate directories.
+
+For a separate transition diagnostic, start with a clean benchmark
+environment and one input. Do not compare speeds from diagnostic runs.
+
+```sh
+GAMECUBE_DISC="$INPUTS/D.iso" GAMECUBE_STATE="$INPUTS/D.sav" \
+  DOLPHIN_LINUX_GPU=1 BENCH_PROFILE=guest BENCH_TRACE=1 BENCH_HOLD_A=1 \
+  BENCH_PICTURES=1 BENCH_CONTROL=sync-idle BENCH_VARIANT=region-audio \
+  BENCH_REGIONS=diagnostic taskset -c 2,3 node test/benchmark.mjs direct > "$OUT-transition.json"
+```
+
 ### Compare timer policies
 
 Use the local disc, raw state and hardware setup above. Build the direct

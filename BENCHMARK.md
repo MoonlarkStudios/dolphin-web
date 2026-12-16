@@ -2,6 +2,37 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5F mixer and execution diagnostics
+
+### Repeated exits on D
+
+Three separate diagnostic replays from the same stress checkpoint had
+matching controller traces and 1,440 fresh pictures each. The timing
+suite still treats D as a stress case. These diagnostics do not
+score speed. Two of the three replays ran alongside linking on the host.
+
+| Probe | Active cycles inside regions | Unmapped exits | Returns to regions |
+| --- | ---: | ---: | ---: |
+| Earlier region compiler | 98.24% | 39,864,203 | 39,972,965 |
+| Guarded floating-point regions | 97.73% | 98,614,470 | 98,717,137 |
+| Same guards with mixer instrumentation | 97.73% | 98,620,383 | 98,725,301 |
+
+The [transition probe](ARCHITECTURE.md#locate-waits-and-region-exits)
+found 171 unmapped destinations. The busiest eight accounted for
+97,752,217 exits (99.1%). The first instruction at the destination was
+`mtmsr` for 58,793,776 exits, another special-register operation for
+19,409,818 and `rfi` for 19,377,634. The most frequent single destination
+accounted for 19,707,536. Unmapped exits can run short interpreter
+callbacks without ever entering a compiled block.
+
+The [guarded compiler](#phase-5d-guarded-floating-point-regions) ends a
+region before every machine-state write. The earlier compiler can
+continue after `mtmsr` when only the external interrupt enable bit
+changes. Restoring that narrow path is a candidate for a separate
+test. Keep exits for other mode changes and exceptions. Check pending
+interrupts, cycle budgets and state against the interpreter before
+measuring speed. These counts cannot establish safety or a speedup.
+
 ## Phase 5E playback
 
 **In both passes, the combined settings recovered every eligible WebGPU

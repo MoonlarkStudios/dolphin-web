@@ -691,6 +691,68 @@ restore and GPU epoch confirmation and includes guest warmup. Its late
 count starts five seconds into that profile. These three windows have
 different clocks and start points. None measures speaker latency.
 
+## Phase 5F mixer and CPU diagnostics
+
+Only the `region-audio` direct probe links the [staged mixer](emulatorjs/patches/Mixer.cpp.patch).
+It uses the same floating-point guards and compiler as `region-fe`. The
+browser checks the two extra exports against the probe name and the
+benchmark checks dispatch mode 24. The normal browser and Libretro builds
+continue to use the pinned mixer.
+
+### Follow the input through the mixer
+
+The [probe](test/mixer-provenance.h) tags each accepted DMA and streaming
+window before the queue head is published. A window contains 256 stereo
+input frames and overlaps the preceding window by 128. The mixing thread
+counts the actual slot copied, including overflow jumps. A refill can
+still copy a fresh window before moving the next read position backwards.
+Each FIFO has its own clock. Do not add the two counts or equate either
+with worklet frames.
+
+| Counter | Meaning since the last successful, drained restore |
+| --- | --- |
+| Published | Accepted input windows, including the first two |
+| Dropped | Rejected publications to a full FIFO |
+| Fresh | First read of a fully post-restore window, which may contain silence |
+| Replayed | Another read of the same tagged window |
+| Stale | Explicit zero replacement, empty slot, untagged history or either of the first two windows that could overlap old input |
+| Skipped | Unseen post-restore windows up to the highest observed tag, excluding the first two and pending future input. A rewind can reduce this gauge. |
+
+Both arms service admission waits. For the first five seconds after
+unmute, [reserve](test/audio-reserve.mjs) limits each pull using the
+staged producer's shorter nonempty FIFO estimate less its 4 ms allowance.
+It also permits a top-up to 40 ms in the ring and preserves the existing
+startup threshold. Rate control stays off. The estimate uses the last
+mix rate and a mirror of the queue indices. It starts at zero until both
+indices are known. A pending enqueue can lead publication by one slot,
+and a rewind can make the queue look full of repeated input.
+
+The worker takes cumulative snapshots before the first pull or telemetry
+sample at or after five and six seconds. Record the ring occupancy and
+sampling delay at both. Guest publication continues until each snapshot.
+The extra second exposes refills deferred until the cap expires. Compare
+with the [independent worklet clock](#audio-during-admission-waits).
+
+### Locate waits and region exits
+
+[Admission timing](test/admission-stalls.mjs) covers the first 300 waits
+after restore. The first two credits may precede the CPU's response, so
+waits 0–2 form the opening group. The remaining waits are grouped by
+whether the guarded block JIT was observed before, during or after the
+wait. The peak is the first longest wait. The full span includes work
+between waits. Completed compilation, disc and graphics operations can
+cross sample boundaries or overlap. Shader translation is part of pipeline
+creation. Neither subtraction nor addition gives an exclusive time profile.
+
+Only a separate diagnostic run [summarizes transitions](test/guest-transitions.h).
+It counts destinations that stop a region chain and entries that stop a
+block chain. The CPU thread reads one aligned instruction per canonical
+MEM1 destination at capture end. Changes to code or mappings can affect
+classification. The report contains weighted opcode families and the
+combined hits of the busiest one, eight and 64 sites. No addresses or
+instruction words leave the probe. An exit count measures frequency.
+It cannot tell us how long a fallback took.
+
 ## How to qualify a replacement
 
 1. **Establish the baselines.** Keep the [engine and frontend pins](emulatorjs/README.md#phase-3t-dependency-review)
