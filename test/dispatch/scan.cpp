@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include "CachedInterpreterLink.h"
 #ifdef DOLPHIN_GUEST_CENSUS
+#include <emscripten/emscripten.h>
 #include "../guest-census.h"
 #endif
 
@@ -412,6 +413,14 @@ int main() {
 #ifdef DOLPHIN_GUEST_CENSUS
   const auto hits = guest_census::table.links();
   assert(hits.linked == 1 && hits.predicted == 1 && hits.disjoint == 1);
+#include "census.inc"
+  assert(EM_ASM_INT({
+    const report = globalThis.dolphinCensus;
+    const p = report.pairs;
+    return report.entries === $0 && report.errors === 0 && p.linked === 1 &&
+      p.trained === 1 && p.predicted === 1 && p.disjoint === 1 &&
+      p.disjointNoCalls === 1 && p.disjointSimple === 1;
+  }, double(c.entries)));
 #endif
   for (Gate stop : {Gate::Linked, Gate::Epoch, Gate::Feature, Gate::Budget, Gate::Pause,
                     Gate::Region, Gate::Miss, Gate::Halt})

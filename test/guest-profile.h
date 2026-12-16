@@ -199,15 +199,17 @@ static void end_field() {
 #ifdef DOLPHIN_GUEST_CENSUS
   const auto c = guest_census::table.summarize();
   const auto pairs = guest_census::table.links();
+  // The pinned EM_ASM bridge only binds $0 through $15.
   EM_ASM({
     globalThis.dolphinCensus = ({entries:$0, ops:$1, locals:$2, present:$3, loaded:$4,
-      skipped:$5, shortBlocks:$6, hottest:$7, active:$8, errors:$9,
-      pairs:{linked:$10, self:$11, returns:$12, noCalls:$13, simple:$14, selfNoCalls:$15,
-        trained:$16, untracked:$17, predicted:$18, disjoint:$19,
-        disjointNoCalls:$20, disjointSimple:$21}});
+      skipped:$5, shortBlocks:$6, hottest:$7, active:$8, errors:$9});
   }, double(c.entries), double(c.ops), double(c.locals), double(c.present), double(c.loaded),
-     double(c.skipped), double(c.short_blocks), double(c.hottest), c.active, c.errors,
-     double(pairs.linked), double(pairs.self), double(pairs.returns), double(pairs.noCalls),
+     double(c.skipped), double(c.short_blocks), double(c.hottest), c.active, c.errors);
+  EM_ASM({
+    globalThis.dolphinCensus.pairs = ({linked:$0, self:$1, returns:$2, noCalls:$3,
+      simple:$4, selfNoCalls:$5, trained:$6, untracked:$7, predicted:$8,
+      disjoint:$9, disjointNoCalls:$10, disjointSimple:$11});
+  }, double(pairs.linked), double(pairs.self), double(pairs.returns), double(pairs.noCalls),
      double(pairs.simple), double(pairs.selfNoCalls), pairs.trained, double(pairs.untracked),
      double(pairs.predicted), double(pairs.disjoint),
      double(pairs.disjointNoCalls), double(pairs.disjointSimple));

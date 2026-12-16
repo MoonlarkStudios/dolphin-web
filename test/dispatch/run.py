@@ -48,6 +48,11 @@ def prepare(tmp):
         raise ValueError('Review compiled continuation dispatch')
     scan = scan.replace(chain, '++continuations;\n        ' + chain)
     (tmp / 'dispatch.inc').write_text(operands + methods + scan)
+    # Exercise the actual Emscripten handoff. Native totals alone cannot
+    # detect JavaScript arguments lost during linking.
+    profile = (ROOT / 'test/guest-profile.h').read_text()
+    (tmp / 'census.inc').write_text(extract(profile,
+        '  const auto c = guest_census::table.summarize();', '\n#endif'))
 
 
 def replay(tmp, block, fast, lookup=0, diagnostics=0, chain=0, census=0):
