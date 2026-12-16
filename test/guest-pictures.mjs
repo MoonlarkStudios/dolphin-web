@@ -24,11 +24,16 @@ function readSwaps(words) {
   return records;
 }
 
-export function pictureIntervals({boundaries, swaps}, intervals, samples, period) {
+export function pictureIntervals({boundaries, swaps, targets, swapCopies}, intervals, samples, period,
+  scanouts = false) {
   if (!Array.isArray(boundaries) || boundaries.length !== 5 * (intervals.length + 1) ||
       !boundaries.every(n => Number.isSafeInteger(n) && n >= 0))
     throw Error('Invalid guest picture boundaries');
   const records = readSwaps(swaps);
+  if (scanouts && (!Array.isArray(targets) || targets.length !== intervals.length + 1 ||
+      !Array.isArray(swapCopies) || swapCopies.length !== records.length ||
+      swapCopies.some((v, i) => !word(v) || v === unknown || (i > 0 && v < swapCopies[i - 1]))))
+    throw Error('Incomplete guest scanout observations');
   const first = records[0].vi;
   let prior, blocksInPeriod = 0;
   let minimum = 0, maximum = Infinity;
@@ -44,10 +49,18 @@ export function pictureIntervals({boundaries, swaps}, intervals, samples, period
       const delta = (blocks - prior.blocks) >>> 0;
       blocksInPeriod += delta;
       const swap = vi === prior.vi ? undefined : records[vi - first];
+      const slot = vi - first;
+      // A swap can finish several CPU fields later. Pair by the source VI
+      // and use the preceding swap, including the warmup prefix, as baseline.
+      if (scanouts && (!swap || slot < 1 || ![1,2].includes(targets[i]) ||
+          (head && swapCopies[head - 1] > copies)))
+        throw Error('Invalid guest scanout or copy clock');
       let kind = vi === prior.vi ? 'noOutput' : 'pending';
       if (swap) kind = swap.fresh ? 'fresh' : 'duplicate';
       result.push({...intervals[i - 1], picture:{kind, blocks:delta, idle:idle - prior.idle,
-        copies:copies - prior.copies, ...(swap && {held:swap.held, behind:swap.behind,
+        copies:copies - prior.copies,
+        ...(scanouts && {sameTarget:targets[i] === 2, betweenSwaps:swapCopies[slot] - swapCopies[slot - 1]}),
+        ...(swap && {held:swap.held, behind:swap.behind,
           bytes:swap.bytes, late:vi >= first + head})}});
     }
     if (i % period === 0) {

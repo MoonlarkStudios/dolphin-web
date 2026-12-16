@@ -13,6 +13,7 @@ import { guestAssets, guestControls, guestVariant, dispatchVariants, compareGues
 import { beginGuestCpu, directEntry, supportsGuestCpu } from './guest-worker.mjs';
 import { parseGuestSymbols } from './guest-cpu.mjs';
 import { beginGuestTrace } from './guest-trace.mjs';
+import {withGuestScheduler} from './guest-scheduler.mjs';
 import {traceDisplay} from './guest-display.mjs';
 import {queueMode, traceQueue} from './display-queue.mjs';
 import {traceMixer} from './audio-mixer.mjs';
@@ -69,6 +70,10 @@ const variant = guestVariant(variantName, {guest, targets, control});
 const regions = regionMode(process.env.BENCH_REGIONS, {variant, control, traceGuest, sampleCpu, pictures, recovery});
 const directRegions = variant?.build === 'direct-regions';
 const display = process.env.BENCH_DISPLAY === '1';
+const scheduling = process.env.BENCH_SCHEDULER === '1';
+if (process.env.BENCH_SCHEDULER !== undefined && (!scheduling || regions !== 'on' || display ||
+    !['region-fe','region-msr'].includes(variantName)))
+  throw Error('Use BENCH_SCHEDULER=1 only with direct FE or MSR timing replays without display sampling');
 const queue = queueMode(process.env.BENCH_QUEUE, display);
 const split = process.env.BENCH_SPLIT;
 const audioStart = process.env.BENCH_AUDIO_START;
@@ -392,10 +397,11 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const replay = control === 'replay-4' && await beginReplayBudget(page);
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
-  const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control),
+  const capture = scheduler => measureGuest(page, result.promise, guestControls.get(control),
     {linked:linked || browserHost, finishTrace, finishCpu, variant, pacing:control, joinPolicy, regions,
-      expectedRecovery:browserHost ? recovery : undefined, pictures, syncBudgetUs})
-    : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
+      expectedRecovery:browserHost ? recovery : undefined, pictures, syncBudgetUs, scheduler});
+  const metrics = scheduling ? await withGuestScheduler(browser, capture) : guest ? await capture() :
+    await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
   if (audioStart) metrics.profile.startup = startupReport(audioEpoch, await readAudio(), audioStart);
   if (stability) Object.assign(metrics, summarizeStability(metrics.audio, metrics.presentation, seconds));

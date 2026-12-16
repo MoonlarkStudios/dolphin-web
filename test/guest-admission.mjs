@@ -1,7 +1,7 @@
 // Direct worker turns can start while a field is still running. Join by
 // the active sequence on resume, never by the nearest worker timestamp.
 // guestThreads has already validated the guest timeline and resume pairs.
-export function summarizeAdmission(admits, boundaries, resumes, intervals, threshold) {
+export function summarizeAdmission(admits, boundaries, resumes, intervals, threshold, byField) {
   const first = boundaries.get(0);
   const host = admits[0]?.tid;
   const ordered = [...admits].sort((a, b) => a.ts - b.ts);
@@ -55,6 +55,7 @@ export function summarizeAdmission(admits, boundaries, resumes, intervals, thres
     const slow = interval.wall > threshold;
     if (turn.arm === undefined) {
       rows.push({slow, reset:resume.ts - stop});
+      if (byField) byField[i] = rows.at(-1);
       continue;
     }
     // Clip the previous turn, armed timer and current turn to the
@@ -65,12 +66,13 @@ export function summarizeAdmission(admits, boundaries, resumes, intervals, thres
     const due = Math.min(wake, Math.max(stop, turn.due));
     rows.push({slow, before:turn.ts < stop, priorTurn:arm - stop, planned:due - arm,
       overshoot:wake - due, inTurn:resume.ts - wake});
+    if (byField) byField[i] = rows.at(-1);
   }
   if (cursor === start && !rows.length) throw Error('Missing guest admission turns');
-  return {turns:cursor - start, all:summary(rows), slow:summary(rows.filter(r => r.slow))};
+  return {turns:cursor - start, all:summarizeTurns(rows), slow:summarizeTurns(rows.filter(r => r.slow))};
 }
 
-function summary(rows) {
+export function summarizeTurns(rows) {
   const matched = rows.filter(r => r.reset === undefined);
   const sumMs = key => rows.reduce((n, r) => n + (r[key] ?? 0), 0) / 1000;
   const delays = matched.map(r => r.overshoot).sort((a, b) => a - b);

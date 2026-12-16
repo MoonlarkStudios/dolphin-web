@@ -170,7 +170,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   control:active, dispatch, speed, syncOnIdle, recovery, pictures:recording, syncStats, census, join,
   regions:regionStats}, control = 0,
   {marks, linked = false, cpu, variant, pacing, expectedRecovery, pictures = false, syncBudgetUs = 0,
-    joinPolicy, regions} = {}) {
+    joinPolicy, regions, scheduler} = {}) {
   const direct = expectedRecovery !== undefined;
   const regionBuild = direct ? 'direct-regions' : 'regions';
   if (Boolean(regions) !== (variant?.build === regionBuild) ||
@@ -240,8 +240,10 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   const guestSeconds = totals.ticks / 486000000;
   const intervals = fieldIntervals(timeline, samples, fields);
   const slowThresholdMs = 2 * guestSeconds * 1000 / fields;
-  const traced = pictures ? pictureIntervals(recording, intervals, samples, periodFields) : intervals;
-  const thread = marks && guestThreads(marks, traced, slowThresholdMs, {linked, direct, periodFields, cpu});
+  const traced = pictures ? pictureIntervals(recording, intervals, samples, periodFields, Boolean(scheduler)) :
+    intervals;
+  const thread = marks && guestThreads(marks, traced, slowThresholdMs,
+    {linked, direct, periodFields, cpu, scheduler, repeatContext:Boolean(scheduler)});
   const maxGprs = control & 4 ? 4 : 32;
   for (const [i, row] of periods.entries()) {
     const start = i * periodFields;

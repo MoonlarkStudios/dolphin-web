@@ -41,6 +41,19 @@ test('a known duplicate cannot account for a fresh picture while its swap is out
   assert.throws(run, /fresh-picture/);
 });
 
+test('scanout reuse and intervening copies follow the VI even when swaps complete late', () => {
+  const {recording,samples} = capture();
+  recording.boundaries.length = 15;
+  recording.targets = [0, 2, 1];
+  recording.swapCopies = [7, 7, 9];
+  const run = input => pictureIntervals(input, [{},{}], samples.slice(0,2), 2, true);
+  assert.deepEqual(run(recording).map(({picture:p}) => [p.sameTarget,p.betweenSwaps,p.copies]),
+    [[true,0,2],[false,2,0]]);
+  for (const change of [{targets:[0,0,1]}, {targets:[0,2]}, {swapCopies:[7,6,8]},
+    {swapCopies:[7,7,10]}, {swapCopies:[7,7,0xffffffff]}, {swapCopies:undefined}])
+    assert.throws(() => run({...recording, ...change}), /scanout/);
+});
+
 test('the presentation callback can precede the swap head, but only for outstanding VIs', () => {
   const {run, samples} = capture();
   samples[2].newPresents++;

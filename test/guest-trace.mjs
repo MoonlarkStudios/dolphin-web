@@ -1,4 +1,5 @@
 import {guestCpuSampler, summarizeCpu} from './guest-cpu.mjs';
+import {summarizeRepeats, validateRepeatContext} from './guest-repeats.mjs';
 import {summarizeAdmission} from './guest-admission.mjs';
 
 // User Timing instant events carry Chromium's monotonic wall and thread
@@ -27,7 +28,8 @@ export async function beginGuestTrace(browser) {
 
 // A resume mark comes from RetroArch, on a different thread. Its wall
 // timestamp divides the field. Its CPU clock has no relation to Dolphin's.
-export function guestThreads(marks, intervals, threshold, {linked, direct = false, periodFields = intervals.length, cpu}) {
+export function guestThreads(marks, intervals, threshold,
+  {linked, direct = false, periodFields = intervals.length, cpu, repeatContext = false, scheduler}) {
   if (!Number.isSafeInteger(periodFields) || periodFields <= 0 || intervals.length % periodFields)
     throw Error('Incomplete guest trace period');
   const boundaries = new Map(), resumes = new Map(), entries = new Map(), admits = [];
@@ -94,16 +96,23 @@ export function guestThreads(marks, intervals, threshold, {linked, direct = fals
   }
   const slow = rows.filter(r => r.slow);
   const pictures = intervals.some(i => i.picture);
-  return {maxSkewMs, periods, all:summary(rows), slow:summary(slow),
-    ...(pictures && {pictures:pictureGroups(rows)}),
-    ...(direct && {admission:summarizeAdmission(admits, boundaries, resumes, intervals, threshold)}),
+  if (repeatContext && (!direct || !pictures)) throw Error('Repeat context requires direct guest pictures');
+  const turns = repeatContext ? [] : undefined;
+  const admission = direct && summarizeAdmission(admits, boundaries, resumes, intervals, threshold, turns);
+  const thread = {maxSkewMs, periods, all:summary(rows), slow:summary(slow),
+    ...(pictures && pictureGroups(rows, turns)),
+    ...(direct && {admission}),
     slowResumed:summary(slow.filter(r => r.resumed)),
     slowContinuous:summary(slow.filter(r => !r.resumed))};
+  if (repeatContext) validateRepeatContext(thread);
+  if (scheduler) thread.scheduler = scheduler(first, boundaries.get(intervals.length));
+  return thread;
 }
 
 // The CPU's VI ID determines the source interval. Groups of neighbors
 // cross period boundaries but never wrap across the capture.
-function pictureGroups(rows) {
+function pictureGroups(rows, turns) {
+  if (turns) rows = rows.map((row, i) => ({...row, turn:turns[i]}));
   const groups = {fresh:[], duplicate:[], noOutput:[], pending:[],
     beforeFresh:[], afterFresh:[], beforeDuplicate:[], afterDuplicate:[]};
   for (const [i, row] of rows.entries()) {
@@ -116,7 +125,7 @@ function pictureGroups(rows) {
     if (i > 0) (fresh ? groups.beforeFresh : groups.beforeDuplicate).push(rows[i - 1]);
     if (i + 1 < rows.length) (fresh ? groups.afterFresh : groups.afterDuplicate).push(rows[i + 1]);
   }
-  return Object.fromEntries(Object.entries(groups).map(([name, fields]) => {
+  const pictures = Object.fromEntries(Object.entries(groups).map(([name, fields]) => {
     const swaps = fields.map(r => r.interval.picture).filter(p => p.behind !== undefined);
     const sum = fn => fields.reduce((n, {interval}) => n + fn(interval), 0);
     const video = fn => swaps.reduce((n, p) => n + fn(p), 0);
@@ -126,6 +135,7 @@ function pictureGroups(rows) {
       behind:video(p => p.behind > 0), behindChunks:video(p => p.behind), fifoBytes:video(p => p.bytes),
       gpuWaitMs:sum(f => f.gpuWait), sleepMs:sum(f => f.sleep)}];
   }));
+  return {pictures, ...(turns && {repeatContext:summarizeRepeats(rows, groups)})};
 }
 
 function summary(rows) {

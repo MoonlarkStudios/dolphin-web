@@ -15,7 +15,15 @@
 +  guest_profile::restore();
    s_harness_vi_since_load = 0;
    s_harness_load_generation.fetch_add(1, std::memory_order_release);
-@@ -1960,4 +1962,5 @@
+@@ -1104,4 +1106,7 @@
+   DetTraceOnViOutput(s_harness_vi_since_boot);
+ #endif
++#if defined(DOLPHIN_BROWSER_CLOCK) && defined(DOLPHIN_GUEST_REGION_FE)
++  guest_pictures::scanout(xfb, width, stride, height);
++#endif
+   if (!s_harness_enabled.load(std::memory_order_relaxed))
+     return;
+@@ -1960,4 +1965,5 @@
      const std::lock_guard<std::mutex> lock(s_input_state_mutex);
      poll = s_pad_latches[pad_num].Poll(ticks, [pad_num, ticks] { return ReadPadForPoll(pad_num, ticks); });
 +    guest_profile::apply(pad_num, poll);
