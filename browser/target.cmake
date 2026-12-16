@@ -15,6 +15,7 @@ add_browser_host(dolphin_browser "${RETRO_ROOT}/libretro-build/browser" "${DOLPH
 
 function(add_browser_probe target directory)
   add_browser_host(${target} "${RETRO_ROOT}/libretro-build/${directory}" "${probe}" "${interpreter}")
+  target_link_options(${target} PRIVATE --emit-symbol-map)
   target_compile_definitions(${target} PRIVATE DOLPHIN_GUEST_PROFILE ${ARGN})
   target_include_directories(${target} PRIVATE "${RETRO_ROOT}/test")
 endfunction()

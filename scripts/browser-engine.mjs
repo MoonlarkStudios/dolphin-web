@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {readFileSync, writeFileSync} from 'node:fs';
+import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 
 const bindings = ['ticks', 'init', 'boot', 'id', 'deadline', 'wait', 'pad', 'step', 'drain', 'stop',
   'samples', 'count', 'mix', 'save', 'load'];
@@ -37,8 +37,8 @@ export function checkBrowserMemory({imports, pages}) {
     throw Error('Browser memory does not match the pinned JIT');
 }
 
-// Never stage a half-linked pair or substitute the instrumented build for
-// the standalone player. The build writes the manifest only after linking.
+// Never stage a half-linked engine or substitute the instrumented build for
+// the standalone player. A probe's symbol indices belong to that exact link.
 function linkedEngine(probe, name) {
   const directory = browserDirectory(probe, name);
   const read = ext => readFileSync(directory + 'engine.' + ext);
@@ -52,19 +52,28 @@ function linkedEngine(probe, name) {
   }
   if (js.includes('dolphin.admit.') !== probe || js.includes('dolphinRecovery') !== probe)
     throw Error('Wrong browser scheduling probe');
-  const manifest = {js:hash(js), wasm:hash(wasm)};
-  return {js, wasm, manifest, path:directory + 'engine.json'};
+  const symbolMap = probe && read('js.symbols');
+  const manifest = {js:hash(js), wasm:hash(wasm), ...(probe && {symbols:hash(symbolMap)})};
+  return {js, wasm, symbolMap, manifest, path:directory + 'engine.json'};
+}
+
+// Ninja can report success without relinking. Never certify a replacement
+// map on a no-op build, even when the unchecked glue also changed.
+export function checkProbeSymbols(previous, next) {
+  if (previous.wasm === next.wasm && previous.symbols !== next.symbols)
+    throw Error('Symbol map changed without a new WASM binary. Rebuild the probe in a clean directory.');
 }
 
 export function publishBrowserEngine(probe, inspectMemory, name) {
   const {wasm, path, manifest} = linkedEngine(probe, name);
   checkBrowserMemory(inspectMemory(wasm));
+  if (probe && existsSync(path)) checkProbeSymbols(JSON.parse(readFileSync(path)), manifest);
   writeFileSync(path, JSON.stringify(manifest));
   return manifest.wasm;
 }
 
 export function browserEngine(probe, name) {
-  const {js, wasm, path, manifest} = linkedEngine(probe, name);
+  const {js, wasm, symbolMap, path, manifest} = linkedEngine(probe, name);
   if (readFileSync(path, 'utf8') !== JSON.stringify(manifest)) throw Error('Browser engine changed since link');
-  return {js, wasm};
+  return {js, wasm, ...(probe && {symbolMap})};
 }

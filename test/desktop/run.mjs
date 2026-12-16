@@ -16,7 +16,7 @@ const sampleCpu = probe === 'cpu';
 const unlimited = mode === 'unlimited';
 const direct = timers || variants[0] === '--direct';
 if (variants[0] === '--direct') variants.shift();
-if (direct && sampleCpu) throw Error('The direct probe supports trace only');
+if (timers && sampleCpu) throw Error('Timer comparisons require tracing without CPU sampling');
 const targets = timers ? [timerTarget(variants)] : players(unlimited, variants, direct);
 const dir = 'emulatorjs-build/desktop';
 const exe = join(dir, 'runtime/dolphin-emu-nogui');

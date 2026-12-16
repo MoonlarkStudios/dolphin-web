@@ -14,7 +14,7 @@ test('only the ordinary browser engine is visible in the direct demo', () => {
   assert.ok(wasm.equals(read('engine.wasm')));
   const files = JSON.parse(read('files.json'));
   assert.deepEqual(files.filter(name => name.endsWith('.wasm')), ['engine.wasm']);
-  assert.ok(!files.some(name => /core-host|upstream-discio-worker|libretro|retroarch|probe\//.test(name)));
+  assert.ok(!files.some(name => /core-host|upstream-discio-worker|libretro|retroarch|probe\/|\.symbols$/.test(name)));
 });
 
 test('device allowlist matches static imports plus the explicit worker and worklet entries', () => {

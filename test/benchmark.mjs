@@ -10,7 +10,8 @@ import { measureCanvas } from './measure-canvas.mjs';
 import { observeAudioSchedule } from './audio-schedule.mjs';
 import { measureSegments, segmentCount, summarizeStability } from './stability.mjs';
 import { guestAssets, guestControls, guestVariant, dispatchVariants, compareGuest, measureGuest } from './guest.mjs';
-import { beginGuestCpu } from './guest-worker.mjs';
+import { beginGuestCpu, directEntry, supportsGuestCpu } from './guest-worker.mjs';
+import { parseGuestSymbols } from './guest-cpu.mjs';
 import { beginGuestTrace } from './guest-trace.mjs';
 import { beginReplayBudget, installReplayBudget } from './replay-budget.mjs';
 import { beginBrowserProfile, gpuBudgets, installProfile, observeStandalone, setGpuBudget } from './profile.mjs';
@@ -35,8 +36,8 @@ if (process.env.BENCH_RECOVERY !== undefined &&
   throw Error('Use BENCH_RECOVERY=1 with the direct guest profile only');
 const sampleCpu = process.env.BENCH_CPU === '1';
 if (process.env.BENCH_CPU !== undefined &&
-    (!sampleCpu || !guest || !traceGuest || targets.some(t => !['emulatorjs-worker', 'webgpu'].includes(t))))
-  throw Error('Use BENCH_CPU=1 with BENCH_PROFILE=guest BENCH_TRACE=1 and emulatorjs-worker or webgpu');
+    (!sampleCpu || !guest || !traceGuest || !targets.every(supportsGuestCpu)))
+  throw Error('Use BENCH_CPU=1 with BENCH_PROFILE=guest BENCH_TRACE=1 and emulatorjs-worker, webgpu or direct');
 if (process.env.BENCH_TRACE !== undefined && (!guest || !traceGuest))
   throw Error('Use BENCH_TRACE=1 with BENCH_PROFILE=guest only');
 const stability = profile === 'stability';
@@ -153,12 +154,13 @@ async function startRetroArch({holdA, stability}) {
 // engine. Never serve it through the direct demo.
 function directAssets() {
   checkStagedTimer();
-  const {js, wasm} = browserEngine(true, variantName);
+  const {js, wasm, symbolMap} = browserEngine(true, variantName);
+  const symbols = sampleCpu && parseGuestSymbols(symbolMap.toString());
   const headers = {'Cross-Origin-Embedder-Policy':'require-corp', 'Cache-Control':'no-store'};
   const setup = 'globalThis.dolphinGuestTrace=' + traceGuest + ';globalThis.dolphinRecovery=' + recovery + ';\n';
   const body = Buffer.concat([Buffer.from(setup), js]);
-  return {assets:new Map([
-    ['/player/engine.js', {body, headers, contentType:'text/javascript'}],
+  return {symbols, assets:new Map([
+    [directEntry, {body, headers, contentType:'text/javascript'}],
     ['/player/engine.wasm', {body:wasm, headers, contentType:'application/wasm'}]
   ])};
 }
@@ -261,7 +263,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const linked = renderers.has(target);
   const browserHost = target === 'direct';
   const gpuMode = browserHost || (linked && renderers.get(target) !== 'software');
-  const finishCpu = symbols && await beginGuestCpu(browser, cdp, symbols, {linked});
+  const finishCpu = symbols && await beginGuestCpu(browser, cdp, symbols, target);
   const finishTrace = traceGuest && await beginGuestTrace(browser);
   await page.evaluate(async () => {
     const bytes = await document.querySelector('#state').files[0].arrayBuffer();

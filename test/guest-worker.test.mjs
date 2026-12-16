@@ -10,12 +10,16 @@ const pageSession = {async send(method) {
   return {targetInfo:page};
 }};
 
-function harness(active = ['guest'], failure, linked = true) {
-  const blob = 'blob:http://127.0.0.1:3800/id';
-  const entry = 'http://127.0.0.1:3800/player/cores/dolphin/dolphin-core-upstream.js';
-  const worker = {type:'worker', title:'em-pthread', browserContextId:'ctx', url:linked ? blob : entry};
+const urls = new Map([
+  ['emulatorjs-worker', 'blob:http://127.0.0.1:3800/id'],
+  ['webgpu', 'http://127.0.0.1:3800/player/cores/dolphin/dolphin-core-upstream.js'],
+  ['direct', 'http://127.0.0.1:3800/player/engine.js']
+]);
+function harness(active = ['guest'], failure, target = 'emulatorjs-worker') {
+  const worker = {type:'worker', title:'em-pthread', browserContextId:'ctx', url:urls.get(target)};
   const targetInfos = [{targetId:'guest'}, {targetId:'idle'}, {targetId:'other', browserContextId:'another'},
-    {targetId:'wrongPlayer', url:linked ? entry : blob}, {targetId:'suffix', url:entry + '.other'},
+    ...[...urls].filter(([name]) => name !== target).map(([targetId, url]) => ({targetId, url})),
+    {targetId:'suffix', url:urls.get('direct') + '.other'}, {targetId:'query', url:urls.get('webgpu') + '?other'},
     {targetId:'external', url:'blob:http://127.0.0.1:38001/id'}, {targetId:'host', title:'player'}]
     .map(t => ({...worker, ...t}));
   const cdp = new EventEmitter();
@@ -47,13 +51,12 @@ function harness(active = ['guest'], failure, linked = true) {
     cdp.emit(event, {sessionId, message:JSON.stringify(reply)});
   };
   return {starts, attached, detached:() => detached,
-    begin:() => beginGuestCpu({newBrowserCDPSession:async () => cdp}, pageSession, symbols, {linked})};
+    begin:() => beginGuestCpu({newBrowserCDPSession:async () => cdp}, pageSession, symbols, target)};
 }
 
-for (const linked of [false, true]) {
-  const player = linked ? 'linked' : 'standalone';
+for (const player of urls.keys()) {
   test(player + ' sampling holds only the matching guest worker through replay', async () => {
-    const run = harness(['guest'], undefined, linked);
+    const run = harness(['guest'], undefined, player);
     const finish = await run.begin();
     assert.deepEqual(run.starts, ['guest','idle','guest']);
     assert.deepEqual([...run.attached], ['guest']);
@@ -65,6 +68,12 @@ for (const linked of [false, true]) {
     assert.ok(run.detached());
   });
 }
+
+test('an unknown CPU target cannot default to another player', async () => {
+  const run = harness(['guest'], undefined, 'unknown');
+  await assert.rejects(run.begin, /Unsupported guest CPU target/);
+  assert.deepEqual(run.starts, []);
+});
 
 test('worker selection rejects missing or ambiguous loops, command errors and disconnects', async () => {
   await Promise.all([[[], undefined, /one active/], [['guest','idle'], undefined, /one active/],

@@ -3,7 +3,15 @@ import {test} from 'node:test';
 import {commandQueue, connect, fieldTimer} from '../browser/control.js';
 import {checkBudget, stopAndPersist} from '../browser/checkpoint.js';
 import {session} from '../dist/session.js';
-import {checkBrowserMemory, checkStagedTimer} from '../scripts/browser-engine.mjs';
+import {checkBrowserMemory, checkProbeSymbols, checkStagedTimer} from '../scripts/browser-engine.mjs';
+
+test('a no-op probe build cannot publish a different symbol map', () => {
+  const pair = {wasm:'wasm', symbols:'map'};
+  checkProbeSymbols(pair, {...pair});
+  checkProbeSymbols(pair, {wasm:'new', symbols:'new'});
+  assert.throws(() => checkProbeSymbols(pair, {...pair, symbols:'stale'}), /Symbol map/);
+  assert.throws(() => checkProbeSymbols(pair, {wasm:'wasm'}), /Symbol map/);
+});
 
 test('dynamic blocks and the engine require one fixed, shared wasm32 memory', () => {
   const memory = {module:'minified', minimum:100, maximum:100, shared:true, memory64:false};

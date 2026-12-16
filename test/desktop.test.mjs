@@ -186,6 +186,13 @@ test('direct dispatch comparisons require every requested build with its own rep
     both.guest.dispatch = wrong;
     assert.throws(() => compare(rows), /binary/);
   }
+  both.guest.dispatch = 10;
+  const sampled = () => comparePlayers(rows, false, {direct:true, variants, sampleCpu:true});
+  for (const row of rows.slice(1, -1)) row.guest.thread = {all:{cpuProfile:{samples:1}}};
+  assert.throws(sampled, /sampling/);
+  both.guest.thread = {all:{cpuProfile:{samples:1}}};
+  sampled();
+  assert.throws(() => compare(rows), /sampling/);
 });
 
 test('fast comparisons require distinct interpreters, matching CPU sampling and full picture cadence', () => {

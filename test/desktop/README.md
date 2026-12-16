@@ -105,8 +105,10 @@ npm run --silent bench:desktop -- paced reverse trace --direct block exit both
 Each name adds one trial after the direct baseline. Use a subset to narrow
 a comparison. The runner verifies the requested mode against the staged
 interpreter after restore and watches each manifest throughout the comparison.
-The direct experiments require paced playback with no CPU sampling. They
-change neither the default demo nor the standalone and EmulatorJS controls.
+The direct experiments require paced playback. For CPU attribution replace
+`trace` with `cpu` to sample **all** browser players. Rebuild older probes
+first. Each direct probe now pins its own symbol map in the manifest.
+Only the local runner reads the map. Timer comparisons remain trace-only.
 
 The [WASM test](../dispatch/run.py) stages the pinned source in a temporary
 directory. It compiles Dolphin's callback loop, operand layouts, interpreter
