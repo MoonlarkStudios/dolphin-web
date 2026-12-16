@@ -2,6 +2,123 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4I bounded idle synchronization
+
+**Keep the [bounded wait](ARCHITECTURE.md#phase-4i-bounded-idle-synchronization) experimental.**
+On two cores a 1 ms allowance recovered 338 and 351 fresh pictures in
+scene A. Full synchronization recovered every picture, ran slightly
+faster and had fewer slow fields in both orders. In B the two policies
+restored all pictures and traded places on speed.
+
+### Three policies on the same engine
+
+The [comparison](test/desktop/README.md#compare-bounded-idle-synchronization)
+used the [Phase 4H checkpoints](#phase-4h-guest-work-and-repeated-pictures)
+on CPUs 2 and 3. Each replay used a fresh Chromium 145 process, direct
+WebGPU, audio, the regular timer, combined dispatch and exit optimizations,
+and picture tracing without V8 sampling. The engine and timer scripts
+were fixed across captures. Controller input, guest timing and arithmetic
+settings matched Phase 4H. No WebGPU readbacks, skipped draws, missing
+pipelines or missing bind groups were recorded.
+
+Forward (F) ran off, full, bounded. Reverse (R) ran bounded, full, off.
+Full always ran second, so its position is a possible source of bias.
+A ran R then F and B ran F then R. After 300 warmup fields, we measured
+six periods of 240 fields. Both off runs in A missed the minimum of
+216 fresh pictures in every period. A dash excludes a run from speed
+and throughput comparisons if any period failed.
+
+Fresh counts new Dolphin pictures. Fresh/s uses measured wall time.
+Slow counts fields longer than twice the nominal interval (about
+33.4 ms). P99 is field duration. CPU is emulation-thread time and
+flush counts time in Dolphin's full GPU waits. Gaps count intervals
+over 50 ms between new tagged canvas submissions, including the window
+edges. Audio counts short worklet callbacks. Both gaps and audio
+include warmup. Several callbacks can belong to one gap.
+
+| Scene | Order | Sync | Fresh | Speed % | Fresh/s | Slow | P99 ms | CPU ms | Blocks M | Flush ms | Gaps | Audio | After 5 s |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | off | 1100 | — | — | 86 | 46.69 | 20921 | 281 | 0 | 60 | 23 | 0 |
+| A | F | 1 ms | 1438 | 80.40 | 48.12 | 12 | 31.11 | 25609 | 361 | 0 | 44 | 11 | 0 |
+| A | F | full | 1440 | 80.79 | 48.42 | 4 | 29.87 | 25684 | 363 | 1153 | 38 | 101 | 0 |
+| A | R | off | 1088 | — | — | 67 | 42.95 | 20770 | 283 | 0 | 66 | 27 | 0 |
+| A | R | 1 ms | 1439 | 79.02 | 47.33 | 18 | 36.19 | 25980 | 364 | 0 | 44 | 10 | 0 |
+| A | R | full | 1440 | 80.89 | 48.48 | 0 | 28.96 | 25988 | 363 | 1092 | 46 | 86 | 0 |
+| B | F | off | 1435 | 96.99 | 57.94 | 5 | 28.27 | 22115 | 325 | 0 | 15 | 0 | 0 |
+| B | F | 1 ms | 1440 | 93.66 | 56.14 | 5 | 29.81 | 22706 | 337 | 0 | 24 | 0 | 0 |
+| B | F | full | 1440 | 96.09 | 57.60 | 6 | 28.33 | 21729 | 322 | 691 | 15 | 35 | 0 |
+| B | R | off | 1429 | 99.14 | 58.97 | 8 | 29.39 | 21566 | 324 | 0 | 20 | 0 | 0 |
+| B | R | 1 ms | 1440 | 98.07 | 58.79 | 5 | 28.56 | 21325 | 323 | 0 | 13 | 0 | 0 |
+| B | R | full | 1440 | 96.81 | 58.03 | 7 | 29.59 | 21720 | 322 | 599 | 20 | 27 | 0 |
+
+In A the guest executed 80–81 million more blocks and used 4.7–5.2 more
+seconds of thread CPU time with bounded waits than with sync off. Each replay
+represents about 24 seconds of guest time. With nearly all pictures
+restored, the emulation thread alone consumed over 25 seconds of CPU.
+Even instant wakeups would leave a CPU bottleneck at that workload.
+Full sync improved guest field pacing over bounded waits. The canvas gap
+counts were mixed. Full sync also produced more short audio callbacks
+near restore. These counts alone cannot establish audible quality.
+
+### Requested and observed waits
+
+All times below are in milliseconds over the measured fields. Waited
+counts fields with a pause. Spent counts fields that used up the
+allowance. Reached, timeout and interrupted count individual idle waits.
+Elapsed includes the time until the worker resumed. Excess sums only
+the portion of each field's elapsed waits beyond 1 ms. Max is the
+longest per-field sum.
+
+| Scene | Order | Waited | Spent | Reached | Timeout | Interrupted | Pauses | Requested | Elapsed | Excess | Max |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | 1440 | 341 | 2630 | 33 | 0 | 4554 | 227 | 1257 | 368 | 5.01 |
+| A | R | 1440 | 370 | 2625 | 38 | 0 | 4597 | 229 | 1283 | 374 | 3.94 |
+| B | F | 697 | 167 | 654 | 52 | 0 | 1876 | 93 | 476 | 92 | 4.76 |
+| B | R | 770 | 187 | 719 | 64 | 0 | 2057 | 102 | 533 | 102 | 4.17 |
+
+Each pause requested at most 50 µs. Across a replay the thread spent
+about five times the requested duration inside waits. The policy limits
+new requests after a late wake. It cannot guarantee a wall-clock deadline.
+
+### Shorter allowances
+
+Eight more captures used the same settings and inputs. Each scene
+ran both budgets twice, in opposite orders. Pass 1 ran A at 50 then
+250 µs, followed by B at 250 then 50 µs. Pass 2 reversed that sequence.
+These were separate single-policy replays. The controls above were
+not rerun. Min is the lowest fresh count in a 240-field period.
+
+```sh
+BENCH_PROFILE=guest BENCH_TRACE=1 BENCH_PICTURES=1 BENCH_HOLD_A=1 \
+  BENCH_VARIANT=both BENCH_SYNC_US=250 taskset -c 2,3 node test/benchmark.mjs direct
+```
+
+The single replay emits raw speed. Apply the same per-period picture
+check before interpreting it, or use the three-policy comparison with
+`--budget-us=250` or `--budget-us=50` to apply the check automatically.
+
+| Scene | Budget µs | Pass | Fresh | Min | Speed % | Fresh/s | Slow | Requested ms | Elapsed ms | Max ms | Gaps | After 5 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 50 | 1 | 1299 | 212 | — | — | 88 | 72 | 436 | 3.11 | 52 | 0 |
+| A | 50 | 2 | 1333 | 217 | 88.62 | 49.17 | 76 | 72 | 415 | 2.84 | 48 | 0 |
+| A | 250 | 1 | 1401 | 229 | 85.05 | 49.60 | 78 | 128 | 860 | 3.27 | 46 | 0 |
+| A | 250 | 2 | 1409 | 232 | 82.71 | 48.51 | 95 | 127 | 877 | 3.90 | 48 | 0 |
+| B | 50 | 1 | 1436 | 236 | 93.94 | 56.15 | 6 | 39 | 281 | 4.51 | 19 | 0 |
+| B | 50 | 2 | 1437 | 238 | 95.17 | 56.93 | 8 | 41 | 303 | 3.87 | 22 | 0 |
+| B | 250 | 1 | 1440 | 240 | 94.41 | 56.59 | 4 | 61 | 400 | 3.41 | 15 | 0 |
+| B | 250 | 2 | 1440 | 240 | 96.31 | 57.73 | 3 | 67 | 382 | 4.31 | 17 | 0 |
+
+In A, 250 µs passed both times and increased average speed relative to
+the earlier 1 ms runs. It also lost 31–39 pictures and recorded 78–95
+slow fields. At 50 µs one run missed the picture threshold in three
+periods. In B, 250 µs preserved every picture. Neither short allowance
+consistently improved on the earlier controls across both scenes.
+
+These 20 short runs on one machine do not establish a general speedup.
+The next useful comparison is guest CPU time at matched picture counts.
+Keep the full synchronization control and measure where those additional
+guest blocks spend time before tuning the wait duration further.
+
 ## Phase 4H guest work and repeated pictures
 
 **Keep idle synchronization opt-in.** Under two-core contention, scene A

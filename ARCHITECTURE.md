@@ -197,6 +197,33 @@ the local comparison can wrap the module factory to request idle
 synchronization. Dolphin reports the effective setting after restore.
 The ordinary host, engine ABI and Libretro adapter remain unchanged.
 
+## Phase 4I bounded idle synchronization
+
+The direct profiling build can give the video thread time to catch up
+before the cached interpreter skips a guest idle loop. The
+[adapter](test/guest-sync-probe.h) runs on the emulation pthread only
+when the guest still has cycles to skip. It leaves Dolphin's idle and
+event handling intact. The hook is compiled out of ordinary builds.
+
+The adapter samples one target from the port's graphics FIFO. The video
+thread can consume a chunk between the two reads, so the sampled target
+can fall short. Reaching it indicates progress through the software
+queue. Hardware execution and presentation may still be pending.
+Single-core, deterministic and synchronous GPU modes bypass the wait.
+The adapter checks for pending interrupts, disabled reads and breakpoints
+before sleeping and between pauses so the CPU can service the device.
+
+The [policy](test/guest-sync.h) owns no Dolphin or browser state.
+Every idle call in a video field draws on the same time allowance
+and 32-pause limit. A pause requests at most 50 µs on a private WASM
+atomic word. The video thread needs no wakeup code. The policy charges
+the larger of requested and observed time, stops on a bad clock and
+discards unused credit at the field boundary. A late wake can still
+exceed the allowance. The [comparison](test/desktop/README.md#compare-bounded-idle-synchronization)
+reports this excess separately from requested time and full flushes.
+Restore and the end of warmup reset counters. Measurement end disables
+the policy.
+
 ### Compiler and execution research
 
 Keep compiler policy fixed while comparing hosts. Separate changes to
