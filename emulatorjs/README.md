@@ -56,7 +56,18 @@ Set `DOLPHIN_LINUX_GPU=1` for the headless ANGLE/Vulkan configuration used in th
 
 The inspector extracts the JavaScript and WASM from the archive, checks them against the current link outputs and resolves all 29 GameManager functions, 25 Libretro entry points and 11 Dolphin hooks. [Build tests](../test/emulatorjs-build.mjs) cover stale packages and retries using a temporary local Git fixture.
 
-The [browser test](../test/emulatorjs-browser.mjs) uses a temporary Chromium profile restricted to the local server. It checks rejected content, the threaded archive request, PowerPC JIT execution, changing screenshots and nonzero Web Audio buffers. It verifies the GameCube controller bits for keyboard and GameManager input, the reset switch, pause, resume and the applied checkpoint. It checks a toolbar save against another key, reopens the game and induces a core shutdown by removing a required callback. Its timing assumes an animated opening with sound in the first 1,020 emulated fields. The browser profile and its IndexedDB saves are discarded after the test.
+The [browser test](../test/emulatorjs-browser.mjs) uses a temporary Chromium profile restricted to the local server. It checks rejected content, the threaded archive request, PowerPC JIT execution, changing screenshots and nonzero Web Audio buffers. It verifies the GameCube controller bits for keyboard and GameManager input, the reset switch, pause, resume and the applied checkpoint. It checks a toolbar save against another key, reopens the game and induces a core shutdown by removing a required callback. The browser profile and its IndexedDB saves are discarded after the test.
+
+By default the opening must show two distinct nonuniform images before
+the first Start press. For a disc that waits for input, move that press
+to just after the sample at field 480. Both modes check the same six
+screenshots through field 1,020 and verify the press and release in Dolphin.
+The early press falls inside the profiling window. Use this mode for
+functional checks only.
+
+```sh
+GAMECUBE_DISC=/absolute/path/to/disc.rvz RENDERER=webgpu-worker npm run test:emulatorjs -- --early-start
+```
 
 ## Check a directory of discs
 

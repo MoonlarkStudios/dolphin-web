@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync, statSync } from 'node:fs';
+import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
 import { chromiumOptions, requireHardware } from './chromium.mjs';
 
+const {values} = parseArgs({options:{'early-start':{type:'boolean', default:false}}});
 const disc = process.env.GAMECUBE_DISC;
 if (!disc) throw Error('Set GAMECUBE_DISC to a local GameCube disc');
 const renderer = process.env.RENDERER || 'software';
@@ -147,7 +149,7 @@ async function runBrowser() {
   };
   await openDisc();
   await page.exposeFunction('startKey', down => down ? page.keyboard.down('Enter') : page.keyboard.up('Enter'));
-  const results = await page.evaluate(async () => {
+  const results = await page.evaluate(async earlyStart => {
     const e = window.EJS_emulator;
     const { gameManager:m, Module:c } = e;
     const check = (value, error) => { if (!value) throw Error(error); };
@@ -184,6 +186,22 @@ async function runBrowser() {
     } else {
       check(!c._DolphinWeb_Profile(1), 'Profiling requires direct mode');
     }
+    // Read Dolphin's port-zero SI poll, downstream of both input adapters.
+    const polled = (bit, down) => {
+      sync();
+      const stats = c.UTF8ToString(c._GetVideoStats());
+      const match = stats.match(/ buttons:([0-9a-f]+)/);
+      return match && Boolean(parseInt(match[1], 16) & bit) === down;
+    };
+    const press = async (bit, send) => {
+      check(polled(bit, false), 'Button was already pressed');
+      await send(1);
+      await until(() => polled(bit, true), 'GameCube button press ' + bit);
+      await send(0);
+      await until(() => polled(bit, false), 'GameCube button release ' + bit);
+    };
+    // Some openings wait for input. Keep all six samples and move only
+    // the keyboard press so both paths verify the same controller events.
     const images = new Set();
     let uploads, firstField;
     const canvas = document.createElement('canvas');
@@ -218,6 +236,7 @@ async function runBrowser() {
       if (max - min > 10) images.add(hash);
       sync();
       console.log('Progress',frame(),pictures(),c._GetPpcWasmBlockRunCount(),images.size);
+      if (earlyStart && target === 480) await press(0x1000, window.startKey);
     }
     if (gpu?.direct) {
       const p = JSON.parse(c.UTF8ToString(c._DolphinWeb_Profile(0)));
@@ -229,21 +248,7 @@ async function runBrowser() {
       check(measured > 0 && measured <= p.total + 0.01 && p.longest <= p.total, 'Invalid field timing');
       check(!c._DolphinWeb_Profile(0), 'Reused a stale profile');
     }
-    // Read Dolphin's port-zero SI poll, downstream of both input adapters.
-    const polled = (bit, down) => {
-      sync();
-      const stats = c.UTF8ToString(c._GetVideoStats());
-      const match = stats.match(/ buttons:([0-9a-f]+)/);
-      return match && Boolean(parseInt(match[1], 16) & bit) === down;
-    };
-    const press = async (bit, send) => {
-      check(polled(bit, false), 'Button was already pressed');
-      await send(1);
-      await until(() => polled(bit, true), 'GameCube button press ' + bit);
-      await send(0);
-      await until(() => polled(bit, false), 'GameCube button release ' + bit);
-    };
-    await press(0x1000, window.startKey);
+    if (!earlyStart) await press(0x1000, window.startKey);
     await until(() => frame() > 1400, 'title screen');
     await press(0x1000, down => m.simulateInput(0, 3, down));
     await until(() => frame() > 1620, 'game menu');
@@ -266,7 +271,7 @@ async function runBrowser() {
     if (gpu) check(gpu.active && gpu.draws > 0 && gpu.presents >= gpu.frames, 'WebGPU did not draw');
     const measured = {frames:frame(), pictures:pictures(), draws:gpu?.draws, readbacks:gpu?.readbacks,
       jitBlocks:c._GetPpcWasmBlockRunCount()>>>0,
-      images:images.size, ...window.outputStats};
+      images:images.size, earlyStart, ...window.outputStats};
     // Keep a sentinel for another ID of the same file type. Exercise the real
     // toolbar and read back IndexedDB rather than trusting the success toast.
     const stateKey = e.getBaseFileName() + '.state';
@@ -350,9 +355,10 @@ async function runBrowser() {
     check(driver().resets > priorReset, 'Reset did not discard old audio');
     await until(() => c._DolphinWeb_ResetPressed() === 0, 'reset release');
     return {...measured, stateBytes:state.byteLength};
-  });
+  }, values['early-start']);
   console.log(results);
-  assert.ok(results.pictures > 0 && results.images >= 2 && results.nonSilent > 0 && results.jitBlocks > 0);
+  assert.ok(results.images >= 2, 'Expected two distinct nonuniform images in the opening 1,020 fields');
+  assert.ok(results.pictures > 0 && results.nonSilent > 0 && results.jitBlocks > 0);
   if (webgpu) assert.ok(direct ? results.readbacks === 0 : results.readbacks > 0);
   await closeDisc();
   await openDisc();
