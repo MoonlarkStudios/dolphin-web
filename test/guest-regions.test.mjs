@@ -42,6 +42,10 @@ test('the target selects the region binary and only the diagnostic can count sca
   assert.equal(msr.boundaries, true);
   assert.equal(fe.transitions, true);
   assert.throws(() => resolve('region-msr', 'webgpu'), /BENCH_VARIANT/);
+  const xer = resolve('region-xer', 'direct');
+  assert.deepEqual(xer, {...msr, mode:26});
+  assert.equal(regionMode('diagnostic', {...opts, variant:xer}), 'diagnostic');
+  assert.throws(() => resolve('region-xer', 'webgpu'), /BENCH_VARIANT/);
 });
 
 test('only diagnostic FE trials report both complete transition histograms', () => {

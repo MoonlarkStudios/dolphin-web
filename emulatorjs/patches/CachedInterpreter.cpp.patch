@@ -939,13 +939,18 @@
 +#endif
    StaticExitLinks::Descriptor static_links;
    if (fuse_end_block)
-@@ -14988,5 +15568,14 @@
+@@ -14988,5 +15568,19 @@
      h *= 0x01000193u;
    }
 +#if defined(DOLPHIN_GUEST_REGION_MSR) && !defined(DOLPHIN_GUEST_REGION_FE)
 +#error The guarded mtmsr probe requires FE entry checks
 +#endif
-+#ifdef DOLPHIN_GUEST_REGION_MSR
++#if defined(DOLPHIN_GUEST_REGION_XER) && !defined(DOLPHIN_GUEST_REGION_MSR)
++#error The guarded mtxer probe requires the MSR probe
++#endif
++#ifdef DOLPHIN_GUEST_REGION_XER
++  h = (h ^ 0x58455231u) * 0x01000193u;  // XER1
++#elif defined(DOLPHIN_GUEST_REGION_MSR)
 +  h = (h ^ 0x4d535231u) * 0x01000193u;  // MSR1
 +#elif defined(DOLPHIN_GUEST_REGION_FE)
 +  // CPU installation must also reject a module emitted under the old guards.
@@ -954,9 +959,41 @@
    return h != 0 ? h : 1;
  }
 
-@@ -15139,5 +15728,21 @@
+@@ -15057,4 +15651,7 @@
+   // successor) as long as only MSR.EE changed; else it exits as `exits`.
+   bool msr_guard = false;
++#ifdef DOLPHIN_GUEST_REGION_XER
++  bool xer_guard = false;
++#endif
+ };
+
+@@ -15108,4 +15705,13 @@
+ }
+
++#ifdef DOLPHIN_GUEST_REGION_XER
++bool CanGuardMtxer(const PPCAnalyst::CodeOp& op, u32 pc)
++{
++  return op.address == pc && !op.skip && !op.canEndBlock && op.inst.OPCD == 31 &&
++         op.inst.SUBOP10 == 467 && !op.inst.Rc && DecodeMtsprIndex(op.inst) == SPR_XER &&
++         IsPpcWasmDirectInstructionCandidate(op);
++}
++#endif
++
+ bool BuildFragmentBlock(Core::System& system, u32 pc, u32 limit, FragmentBlock* out)
+ {
+@@ -15139,5 +15745,31 @@
    {
      const PPCAnalyst::CodeOp& op = buffer[prefix];
++#ifdef DOLPHIN_GUEST_REGION_XER
++    // The analyzer normally continues past mtxer. Preserve the existing
++    // cut before it, then isolate the write in its own fallthrough block.
++    if (prefix == 0 && CanGuardMtxer(op, pc))
++    {
++      out->xer_guard = true;
++      ++prefix;
++      break;
++    }
++#endif
 +#ifdef DOLPHIN_GUEST_REGION_FE
 +    // Cut before FPSCR control even when inline interpretation is possible.
 +    if (op.opinfo->type == OpType::SystemFP)
@@ -976,7 +1013,39 @@
      if ((!IsPpcWasmDirectInstructionCandidate(op) && !RegionInterpretsInline(op)) ||
          ((op.opinfo->flags & FL_USE_FPU) != 0 && !ppc.msr.FP && !t_aot_translating) ||
          RegionMaySetSo(op))
-@@ -15586,4 +16191,10 @@
+@@ -15164,4 +15796,10 @@
+   }
+   const PPCAnalyst::CodeOp& last = buffer[prefix - 1];
++#ifdef DOLPHIN_GUEST_REGION_XER
++  // Validate the reanalyzed prefix before using the ordinary XER writer
++  // and NPC store. Only PC + 4 may follow a committed write.
++  if (out->xer_guard && (prefix != 1 || !CanGuardMtxer(last, pc) || resume_pc != pc + 4))
++    return false;
++#endif
+   const bool ends_with_branch = last.canEndBlock;
+   WasmFragmentRelocs fragment;
+@@ -15577,4 +16215,20 @@
+     code.push_back(0x0d);  // br_if $X
+     EmitU32Leb(code, exit_depth);
++#ifdef DOLPHIN_GUEST_REGION_XER
++    if (b.xer_guard)
++    {
++      // The XER write, PC advance and cycle charge are complete. A set
++      // SO would invalidate lazy CR compares. Exit through the same frame
++      // flush as downcount so even a nested caller returns to dispatch.
++      EmitStateLoadU8(code, static_cast<u32>(reinterpret_cast<std::uintptr_t>(&ppc.xer_so_ov) - base));
++      EmitI32Const(code, 2);
++      code.push_back(0x71);  // i32.and
++      load_field(static_cast<u32>(reinterpret_cast<std::uintptr_t>(&ppc.Exceptions) - base));
++      code.push_back(0x72);  // i32.or
++      out->relocs.push_back({static_cast<u32>(code.size()), 4, 0});
++      code.push_back(0x0d);  // br_if $X
++      EmitU32Leb(code, exit_depth);
++    }
++#endif
+     if (b.msr_guard)
+     {
+@@ -15586,4 +16240,10 @@
        EmitI32Const(code, static_cast<s32>(~0x8000u));
        code.push_back(0x71);  // i32.and
 +#ifdef DOLPHIN_GUEST_REGION_MSR
@@ -987,10 +1056,12 @@
 +#endif
        out->relocs.push_back({static_cast<u32>(code.size()), 4, 0});  // mode changed: unlikely
        code.insert(code.end(), {0x04, 0x40});  // if
-@@ -16032,5 +16643,12 @@
+@@ -16032,5 +16692,14 @@
  extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_AotKeyParts(u32* out)
  {
-+#ifdef DOLPHIN_GUEST_REGION_MSR
++#ifdef DOLPHIN_GUEST_REGION_XER
++  out[0] = AOT_COMPILER_VERSION | 0x70000000u;
++#elif defined(DOLPHIN_GUEST_REGION_MSR)
 +  out[0] = AOT_COMPILER_VERSION | 0x60000000u;
 +#elif defined(DOLPHIN_GUEST_REGION_FE)
 +  // Distinct session compiler identity, even when the codegen mask matches.
