@@ -5,7 +5,7 @@ import {packagedVariants, standaloneFiles} from '../scripts/guest-variants.mjs';
 import {browserDirectory, browserProbeNames} from '../scripts/browser-engine.mjs';
 import {checkSyncStats} from './sync-budget.mjs';
 import {checkCensus} from './guest-census.mjs';
-import {checkJoin} from './join/check.mjs';
+import {checkJoin, joinPolicyCode} from './join/check.mjs';
 import {compareGuest, dispatchVariants, guestControls, guestMetrics, guestVariant, loadGuestAssets,
   standaloneVariants} from './guest.mjs';
 
@@ -295,6 +295,7 @@ test('block census checks coverage, local counts and diagnostic isolation', () =
 
 test('four-block join accounts for work up to the last possible edge of each exit', () => {
   const join = {installed:127, rejected:1, bytes:2048, skipped:48, compileMs:0.025,
+    policy:0, warmAttempts:2, helpers:9, bypassed:0,
     captured:10240, denied:1, missing:2, untracked:3,
     attempts:4, full:2, stops:1, halts:1, inside:11, barriers:1};
   checkJoin(join, 15);
@@ -303,14 +304,35 @@ test('four-block join accounts for work up to the last possible edge of each exi
   for (const key of Object.keys(join))
     assert.throws(() => checkJoin({...join, [key]:undefined}, 15), /join/);
   for (const change of [{installed:0}, {installed:129, rejected:0}, {rejected:2}, {rejected:-1},
+    {policy:1}, {warmAttempts:0}, {helpers:0}, {bypassed:1},
     {captured:0}, {captured:67108865}, {denied:-1}, {missing:-1}, {untracked:-1}, {skipped:127 * 96 + 1},
     {bytes:0}, {bytes:0.5}, {skipped:0}, {compileMs:0}, {compileMs:Infinity}, {compileMs:'1'},
     {attempts:0}, {attempts:5}, {full:0, halts:3, inside:0}, {inside:5}, {inside:12}, {barriers:2}])
     assert.throws(() => checkJoin({...join, ...change}, 20), /join/);
 });
 
+test('join controls attest to warmup, helper marking and real eligible lookups', () => {
+  const lookup = {installed:1, rejected:0, bytes:64, skipped:1, compileMs:1,
+    captured:4096, denied:0, missing:0, untracked:0, policy:1, warmAttempts:3, helpers:21, bypassed:8,
+    attempts:0, full:0, stops:0, halts:0, inside:0, barriers:0};
+  const track = {...lookup, policy:2, bypassed:0};
+  const idle = {...track, policy:3, helpers:0};
+  checkJoin(lookup, 8, 'lookup');
+  checkJoin(track, 8, 'track');
+  checkJoin(idle, 8, 'idle');
+  assert.throws(() => checkJoin(lookup, 7, 'lookup'), /join/);
+  assert.throws(() => checkJoin(lookup, 8, 'track'), /join/);
+  assert.throws(() => checkJoin({...track, helpers:0}, 8, 'track'), /join/);
+  assert.throws(() => checkJoin({...idle, helpers:1}, 8, 'idle'), /join/);
+  for (const change of [{bypassed:0}, {bypassed:-1}, {helpers:0}, {warmAttempts:0},
+    {attempts:1}, {full:1}, {stops:1}, {halts:1}, {inside:1}, {barriers:1}])
+    assert.throws(() => checkJoin({...lookup, ...change}, 8, 'lookup'), /join/);
+  for (const name of ['', '0', 'join', 'other']) assert.throws(() => joinPolicyCode(name), /join/);
+});
+
 test('only the join variant reports four-block execution and preserves measured speed', () => {
   const join = {installed:1, rejected:0, bytes:64, skipped:1, compileMs:1,
+    policy:0, warmAttempts:1, helpers:3, bypassed:0,
     captured:4096, denied:0, missing:0, untracked:0,
     attempts:1, full:1, stops:0, halts:0, inside:3, barriers:0};
   const data = {...replay(0), recovery:false, syncStats:inactiveSync, dispatch:18, join};
@@ -319,6 +341,7 @@ test('only the join variant reports four-block execution and preserves measured 
   const {guest, speedPercent} = guestMetrics(data, 0, options);
   assert.deepEqual(guest.join, join);
   assert.equal(speedPercent, 80);
+  assert.throws(() => guestMetrics(data, 0, {...options, joinPolicy:'lookup'}), /join/);
   for (const invalid of [undefined, null, {...join, attempts:150000001, full:150000001, inside:450000003}])
     assert.throws(() => guestMetrics({...data, join:invalid}, 0, options), /join/);
   assert.throws(() => guestMetrics({...replay(), join}), /join/);

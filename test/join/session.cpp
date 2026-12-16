@@ -58,4 +58,18 @@ int main() {
   assert(s.training && s.collecting && !s.lookup(2) && !s.counts.full && !s.captured);
   s.freeze(install);
   assert(installs == 2 && s.plans.empty());
+
+  for (auto policy : {Policy::Idle, Policy::Track, Policy::Lookup, Policy::Execute}) {
+    session.restore();
+    assert(session.policy == Policy::Execute);
+    session.freeze(install);
+    mark_helper();
+    session.counts = {3, 1, 1, 1, 4, 1, 0};
+    session.begin_measurement(policy);
+    assert(session.warmAttempts == 3 && session.policy == policy && !session.helpers());
+    const auto& c = session.counts;
+    assert(!(c.attempts || c.full || c.stops || c.halts || c.inside || c.barriers || c.bypassed));
+    mark_helper();
+    assert(session.helpers() == (policy != Policy::Idle));
+  }
 }

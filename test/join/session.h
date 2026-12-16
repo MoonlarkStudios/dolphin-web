@@ -5,12 +5,18 @@
 #include <memory>
 
 namespace guest_join {
+// Only the measured window varies. All modes train, install and enter
+// joined paths during warmup, using the same compiled scanner.
+enum class Policy : unsigned { Execute, Lookup, Track, Idle };
+inline thread_local std::uint64_t helper_serial;
+
 struct Plan {
   std::array<unsigned, 4> handles;
   unsigned fn;
 };
 struct Counts {
   std::uint64_t attempts = 0, full = 0, stops = 0, halts = 0, inside = 0, barriers = 0;
+  std::uint64_t bypassed = 0;
 };
 
 // One direct replay per worker. Learn from the restored scene only, but allow
@@ -31,6 +37,17 @@ struct Session {
   unsigned rejected = 0, bytes = 0, skipped = 0;
   double compileMs = 0;
   Counts counts;
+  Policy policy = Policy::Execute;
+  std::uint64_t warmAttempts = 0, initialHelpers = 0;
+
+  void begin_measurement(Policy selected) {
+    warmAttempts = counts.attempts;
+    counts = {};
+    initialHelpers = helper_serial;
+    policy = selected;
+  }
+
+  std::uint64_t helpers() const { return helper_serial - initialHelpers; }
 
   void restore() {
     if (!collecting) *this = Session{};
@@ -99,5 +116,8 @@ struct Session {
 };
 
 inline thread_local Session session;
-inline thread_local std::uint64_t helper_serial;
+inline void mark_helper() {
+  // Idle is selected after training and can never enter a joined path.
+  if (session.policy != Policy::Idle) ++helper_serial;
+}
 }  // namespace guest_join

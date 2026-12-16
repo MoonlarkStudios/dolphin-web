@@ -165,12 +165,14 @@ function emissionDelta(first, last, maxGprs) {
 
 export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused,
   control:active, dispatch, speed, syncOnIdle, recovery, pictures:recording, syncStats, census, join}, control = 0,
-  {marks, linked = false, cpu, variant, pacing, expectedRecovery, pictures = false, syncBudgetUs = 0} = {}) {
+  {marks, linked = false, cpu, variant, pacing, expectedRecovery, pictures = false, syncBudgetUs = 0,
+    joinPolicy} = {}) {
   const direct = expectedRecovery !== undefined;
   if (Boolean(variant?.diagnostic) !== (census !== undefined) ||
       (variant?.diagnostic && (!direct || !pictures || pacing !== 'sync-idle' || recovery || cpu)))
     throw Error('Unexpected block census or playback configuration');
-  if ((variant?.mode === 18) !== (join !== undefined))
+  if ((variant?.mode === 18) !== (join !== undefined) ||
+      (joinPolicy !== undefined && (!direct || !join || !pictures || pacing !== 'sync-idle' || recovery || cpu)))
     throw Error('Four-block join probe mismatch. Rebuild the direct probe.');
   if (pictures !== (recording !== undefined) || (pictures && (!direct || !marks || !recording)))
     throw Error('Guest picture probe mismatch. Rebuild the direct probe.');
@@ -222,7 +224,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
     [key, periods.reduce((sum, row) => sum + row[key], 0)]));
   const seconds = totals.wallMs / 1000;
   if (variant?.diagnostic) checkCensus(census, totals.blocks);
-  if (join !== undefined) checkJoin(join, totals.blocks);
+  if (join !== undefined) checkJoin(join, totals.blocks, joinPolicy);
   if (direct) checkSyncStats(syncStats, syncBudgetUs, fields, totals.wallMs);
   if (unlimited && totals.sleepMs !== 0) throw Error('Unexpected throttle sleep in unlimited replay');
   const guestSeconds = totals.ticks / 486000000;

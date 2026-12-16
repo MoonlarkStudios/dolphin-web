@@ -11,9 +11,16 @@
            !ppc_state.Exceptions && !(ppc_state.feature_flags & FEATURE_FLAG_PERFMON);
   };
   const auto try_join = [&](const u8* entry) {
-    const auto* plan = joins.lookup(complete_handle(entry));
-    if (!plan || !eligible())
+    if (joins.policy == guest_join::Policy::Idle || joins.policy == guest_join::Policy::Track)
       return false;
+    const auto* plan = joins.lookup(complete_handle(entry));
+    if (!plan || !eligible() || !plan->fn)
+      return false;
+    if (joins.policy == guest_join::Policy::Lookup) {
+      // Observe real eligible plan hits even when ordinary dispatch is used.
+      ++joins.counts.bypassed;
+      return false;
+    }
 
     // Copy charges before calling guest code. A helper may invalidate the
     // callback stream. Only Resolve can dereference the published descriptor.

@@ -73,7 +73,7 @@ with TemporaryDirectory() as directory:
     tmp = Path(directory)
     prepare(tmp)
     reference = replay(tmp, 0, 0)
-    if len(reference) != 226:
+    if len(reference) != 229:
         raise ValueError(f'Incomplete dispatch matrix ({len(reference)} cases)')
     for options in [
             dict(block=1, fast=0), dict(block=0, fast=1), dict(block=1, fast=1),

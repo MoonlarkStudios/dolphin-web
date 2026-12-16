@@ -120,10 +120,11 @@ SkipDuplicateXFBs = False
 }
 
 function browser({target, recovery, policy}) {
-  const {player, candidate} = browserPlayer(target);
+  const {player, candidate, joinPolicy} = browserPlayer(target);
   const output = launch(process.execPath, ['test/benchmark.mjs', player],
     {BENCH_PROFILE:'guest', BENCH_HOLD_A:'1', ...(unlimited && {BENCH_CONTROL:'unlimited'}),
       ...(candidate && {BENCH_VARIANT:candidate}), ...(trace && {BENCH_TRACE:'1'}),
+      ...(joinPolicy && {BENCH_JOIN_POLICY:joinPolicy}),
       ...(policy && {BENCH_PICTURES:'1'}), ...(policy === 'full' && {BENCH_CONTROL:'sync-idle'}),
       ...(policy === 'bounded' && {BENCH_SYNC_US:String(budgetUs)}),
       ...(recovery && {BENCH_RECOVERY:'1'}), ...(sampleCpu && {BENCH_CPU:'1'})}, 200000);

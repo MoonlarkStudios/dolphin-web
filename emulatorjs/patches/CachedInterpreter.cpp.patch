@@ -73,7 +73,7 @@
  extern "C" u32 DolphinWeb_CachedInterpreterReadU32(int state_ptr, u32 address)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.memory;
@@ -84,7 +84,7 @@
  extern "C" void DolphinWeb_CachedInterpreterWriteU32(int state_ptr, u32 address, u32 value)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.memory;
@@ -95,7 +95,7 @@
  extern "C" u32 DolphinWeb_CachedInterpreterReadU8(int state_ptr, u32 address)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.memory;
@@ -106,7 +106,7 @@
  extern "C" void DolphinWeb_CachedInterpreterWriteU8(int state_ptr, u32 address, u32 value)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.memory;
@@ -117,7 +117,7 @@
  extern "C" u32 DolphinWeb_CachedInterpreterReadU16(int state_ptr, u32 address)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.memory;
@@ -128,7 +128,7 @@
  extern "C" void DolphinWeb_CachedInterpreterWriteU16(int state_ptr, u32 address, u32 value)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.memory;
@@ -139,7 +139,7 @@
                                                  u32 current_pc, u32 downcount)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.other;
@@ -150,7 +150,7 @@
                                                   u32 current_pc, u32 downcount)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.other;
@@ -161,7 +161,7 @@
                                                  u32 current_pc, u32 downcount)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.other;
@@ -172,7 +172,7 @@
                                                  u32 downcount)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.other;
@@ -183,7 +183,7 @@
                                                     u32 downcount, u32 unused)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.other;
@@ -194,7 +194,7 @@
                                                                   u32 unused_b)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.other;
@@ -205,7 +205,7 @@
                                                   u32 downcount, u32 unused)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.other;
@@ -242,7 +242,7 @@
                                                     u32 downcount, u32 unused)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.other;
@@ -253,7 +253,7 @@
                                                        int write_pc, u32 downcount)
  {
 +#ifdef DOLPHIN_GUEST_JOIN
-+  ++guest_join::helper_serial;
++  guest_join::mark_helper();
 +#endif
 +#ifdef DOLPHIN_GUEST_CENSUS
 +  ++guest_census::helpers.other;

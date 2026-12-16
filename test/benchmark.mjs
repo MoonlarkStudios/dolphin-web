@@ -14,6 +14,7 @@ import { beginGuestCpu, directEntry, supportsGuestCpu } from './guest-worker.mjs
 import { parseGuestSymbols } from './guest-cpu.mjs';
 import { beginGuestTrace } from './guest-trace.mjs';
 import { parseSyncBudget } from './sync-budget.mjs';
+import { joinPolicyCode } from './join/check.mjs';
 import { beginReplayBudget, installReplayBudget } from './replay-budget.mjs';
 import { beginBrowserProfile, gpuBudgets, installProfile, observeStandalone, setGpuBudget } from './profile.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
@@ -57,6 +58,10 @@ if (syncBudgetUs && (!pictures || control !== undefined || recovery))
   throw Error('Use BENCH_SYNC_US with a direct picture trace, regular timer and no other control');
 const variantName = process.env.BENCH_VARIANT;
 const variant = guestVariant(variantName, {guest, targets, control});
+const joinPolicy = process.env.BENCH_JOIN_POLICY;
+if (joinPolicy !== undefined && (variantName !== 'join' || !pictures || control !== 'sync-idle' ||
+    recovery || sampleCpu))
+  throw Error('Use BENCH_JOIN_POLICY only with a matched join replay');
 if (variant?.diagnostic && (!pictures || control !== 'sync-idle' || recovery || sampleCpu))
   throw Error('Use the census only with a direct sync-idle picture trace without sampling');
 const directTargets = ['emulatorjs-webgpu', 'emulatorjs-worker'];
@@ -168,7 +173,8 @@ function directAssets() {
   const symbols = sampleCpu && parseGuestSymbols(symbolMap.toString());
   const headers = {'Cross-Origin-Embedder-Policy':'require-corp', 'Cache-Control':'no-store'};
   const setup = 'globalThis.dolphinGuestTrace=' + traceGuest + ';globalThis.dolphinRecovery=' + recovery +
-    ';globalThis.dolphinPictures=' + pictures + ';globalThis.dolphinSyncBudgetUs=' + syncBudgetUs + ';\n';
+    ';globalThis.dolphinPictures=' + pictures + ';globalThis.dolphinSyncBudgetUs=' + syncBudgetUs +
+    ';globalThis.dolphinJoinPolicy=' + joinPolicyCode(joinPolicy) + ';\n';
   const body = Buffer.concat([Buffer.from(setup), js]);
   const script = {body, headers, contentType:'text/javascript'};
   const assets = new Map([
@@ -302,7 +308,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
   const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control),
-    {linked:linked || browserHost, finishTrace, finishCpu, variant, pacing:control,
+    {linked:linked || browserHost, finishTrace, finishCpu, variant, pacing:control, joinPolicy,
       expectedRecovery:browserHost ? recovery : undefined, pictures, syncBudgetUs})
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();

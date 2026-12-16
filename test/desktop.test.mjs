@@ -184,7 +184,40 @@ function syncRows() {
   });
 }
 
-test('matched comparisons require distinct direct builds, full sync and complete picture traces', () => {
+test('matched join policies reuse one physical engine and verify each measured treatment', () => {
+  const names = ['join-idle', 'join-track', 'join-lookup', 'join'];
+  const rows = matchedTargets(names).map((target, i) => {
+    const {candidate, mode, joinPolicy} = browserPlayer(target);
+    assert.equal(candidate, 'join');
+    assert.equal(mode, 18);
+    assert.equal(joinPolicy, ['idle', 'track', 'lookup', undefined][i]);
+    const row = syncRows()[1];
+    row.target = target;
+    row.variant = candidate;
+    row.guest.dispatch = mode;
+    row.guest.thread.pictures.fresh = {fields:1440};
+    row.guest.blocks = 100;
+    row.guest.join = {policy:3 - i, installed:5, rejected:0, bytes:1024, skipped:3, compileMs:2 + i,
+      captured:8192 + i, denied:0, missing:0, untracked:0, warmAttempts:7, helpers:i ? 2 : 0,
+      bypassed:i === 2 ? 15 : 0, attempts:i === 3 ? 10 : 0, full:i === 3 ? 10 : 0,
+      inside:i === 3 ? 30 : 0, stops:0, halts:0, barriers:0};
+    return row;
+  });
+  compareMatched(rows, names, false);
+  compareMatched([...rows].reverse(), names, true);
+  for (const change of [{policy:2}, {bytes:1023}, {installed:4}, {rejected:1}, {skipped:2},
+    {attempts:1}, {bypassed:0}]) {
+    const copy = structuredClone(rows);
+    Object.assign(copy[2].guest.join, change);
+    assert.throws(() => compareMatched(copy, names, false), /join/);
+  }
+  for (const invalid of [['join-track', 'join-track'], ['join', 'join-execute'], ['join', 'join-no']])
+    assert.throws(() => matchedTargets(invalid), /direct variants/);
+  assert.throws(() => players(false, ['join-track'], true), /variants/);
+  assert.throws(() => directTarget(['join-track']), /compiler variant/);
+});
+
+test('matched comparisons require distinct trials, full sync and complete picture traces', () => {
   const names = ['both', 'lookup'];
   assert.deepEqual(matchedTargets(names), ['direct-both', 'direct-lookup']);
   for (const invalid of [[], ['both'], ['both', 'both'], ['both', 'fp'], ['both', 'census']])

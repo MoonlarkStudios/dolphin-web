@@ -403,7 +403,7 @@ void checkTail(u32 fault) {
 
 namespace joined {
 enum class Exit { Loop, Budget, Pause, Epoch, Feature, Missing, Wrong, Mode, Pending, Helper,
-                  Halt, InitiallyPending, Perfmon, Step };
+                  Halt, InitiallyPending, Perfmon, Step, Idle, Track, Lookup };
 Exit reason;
 unsigned at;
 
@@ -420,7 +420,8 @@ int body(int address) {
   if (reason == Exit::Mode) state.msr.Hex ^= 0x2000;
   if (reason == Exit::Pending) state.Exceptions = EXCEPTION_DSI;
 #ifdef DOLPHIN_GUEST_JOIN
-  if (reason == Exit::Helper) ++guest_join::helper_serial;
+  if (reason == Exit::Helper || reason == Exit::Idle || reason == Exit::Track || reason == Exit::Lookup)
+    guest_join::mark_helper();
 #endif
   return reason == Exit::Halt;
 }
@@ -473,6 +474,10 @@ void check(Exit exit, unsigned index = 0) {
   session.plans.push_back(plan);
   session.slots.resize(plan.handles[0] + 1);
   session.slots[plan.handles[0]] = 1;
+  using guest_join::Policy;
+  const auto policy = exit == Exit::Idle ? Policy::Idle : exit == Exit::Track ? Policy::Track :
+                      exit == Exit::Lookup ? Policy::Lookup : Policy::Execute;
+  session.begin_measurement(policy);
 #endif
   execute(exit != Exit::Step);
   const bool halted = exit == Exit::Halt;
@@ -480,7 +485,10 @@ void check(Exit exit, unsigned index = 0) {
   assert(machine.miss == (halted ? 100u + 4 * index : 0u));
 #ifdef DOLPHIN_GUEST_JOIN
   const auto& counts = session.counts;
-  const bool skipped = exit == Exit::InitiallyPending || exit == Exit::Perfmon || exit == Exit::Step;
+  const bool skipped = exit == Exit::InitiallyPending || exit == Exit::Perfmon || exit == Exit::Step ||
+                       policy != Policy::Execute;
+  assert(counts.bypassed == (exit == Exit::Lookup));
+  assert(session.helpers() == (exit == Exit::Helper || exit == Exit::Track || exit == Exit::Lookup));
   const unsigned full = exit == Exit::Loop ? 2 : 0;
   assert(counts.attempts == (skipped ? 0u : full ? full : 1u));
   assert(counts.inside == (full ? 3 * full : index));
@@ -498,7 +506,8 @@ void replay() {
 #ifdef DOLPHIN_GUEST_CENSUS
   for (auto fn : bodies) guest_census::table.install(reinterpret_cast<u32>(fn), {1, 7});
 #endif
-  for (Exit exit : {Exit::Loop, Exit::InitiallyPending, Exit::Perfmon, Exit::Step}) check(exit);
+  for (Exit exit : {Exit::Loop, Exit::InitiallyPending, Exit::Perfmon, Exit::Step,
+                    Exit::Idle, Exit::Track, Exit::Lookup}) check(exit);
   for (unsigned i = 0; i < 3; ++i)
     for (Exit exit : {Exit::Budget, Exit::Pause, Exit::Epoch, Exit::Feature, Exit::Missing,
                       Exit::Wrong, Exit::Mode, Exit::Pending, Exit::Helper})

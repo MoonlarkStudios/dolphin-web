@@ -66,11 +66,19 @@ struct Replay : guest_replay::Sequence {
 static Replay replay;
 static std::atomic<unsigned> new_presents{0};
 static bool trace = false;
+#ifdef DOLPHIN_GUEST_JOIN
+// Boot reads the host worker's globals. The CPU owns its own TLS session.
+static guest_join::Policy join_policy = guest_join::Policy::Execute;
+#endif
 static void end_field();
 
 // Control runs change a single feature or restore the original linked
 // defaults before the first block compiles. Only the test build has this.
 static void boot() {
+#ifdef DOLPHIN_GUEST_JOIN
+  join_policy = static_cast<guest_join::Policy>(
+      EM_ASM_INT({ return globalThis.dolphinJoinPolicy | 0; }));
+#endif
   trace = EM_ASM_INT({ return globalThis.dolphinGuestTrace === true ? 1 : 0; });
 #ifdef DOLPHIN_BROWSER_CLOCK
   guest_trace::trace_turns = trace;
@@ -147,7 +155,7 @@ static void end_field() {
 #ifdef DOLPHIN_GUEST_JOIN
     // Leave one second of game time for the new modules to warm up.
     if (replay.field == warmup - 60) DolphinGuestJoinCompile();
-    if (replay.field == warmup) guest_join::session.counts = {};
+    if (replay.field == warmup) guest_join::session.begin_measurement(join_policy);
 #endif
 #ifdef DOLPHIN_BROWSER_CLOCK
     // Apply the policy throughout warmup, then count measured fields only.
@@ -255,6 +263,10 @@ static void end_field() {
      double(counts.attempts), double(counts.full), double(counts.stops), double(counts.halts),
      double(counts.inside), double(counts.barriers), joins.captured, joins.denied,
      double(joins.missing), double(joins.untracked));
+  // Keep each bridge call within the pinned 16-argument limit.
+  EM_ASM({
+    Object.assign(globalThis.dolphinJoin, {policy:$0, warmAttempts:$1, helpers:$2, bypassed:$3});
+  }, unsigned(joins.policy), double(joins.warmAttempts), double(joins.helpers()), double(counts.bypassed));
 #endif
   guest_pictures::finish();
   guest_sync::finish();
