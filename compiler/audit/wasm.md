@@ -88,7 +88,8 @@ lines 206–222. `src/upstream-discio-worker.js` lines 3433–3438 and
 3744 gate activation on tail-call support. `src/aot-orchestrator.js`
 line 838 requests translation. The fragment path reuses the block
 emitter (C 15167–15175). `src/aot-region-module.js` line 345 assembles
-fragments. The worker queues bytes and plan metadata at lines 9284–9356.
+fragments. `prepareAotRegion` in `src/upstream-discio-worker.js` lines
+9284–9356 queues bytes and plan metadata.
 
 `ExecuteOneBlock` attempts regions before ordinary dispatch (C 10835).
 The fragment owns its PC and cycle updates (C 13564–13575, 15280–15286).
@@ -123,8 +124,11 @@ The ordinary control took less CPU time in every paired period.
 1. Compare standalone regions off and on in the same build, with a
    cold preparation pass and separate warm replays in both orders.
    Check installed regions, actual region cycles, total and idle cycles,
-   and mode refusals separately. Use `DolphinWeb_JitRegionStats`
-   (C 10824) and deltas of cumulative `DolphinWeb_RegionGuardRefusals`
+   and mode refusals separately. `DolphinWeb_JitRegionStats(0)`
+   (C 10824) requests a reset. Confirm `ApplyRegionStatsRequest`
+   (C 10201) has applied it on the CPU thread before measuring.
+   Take both snapshots on that thread or while it is quiescent.
+   Use deltas of the separate cumulative `DolphinWeb_RegionGuardRefusals`
    (C 16045) while stats are on. A filter hit may lack an entry, and
    refusal reasons overlap. Track chaining separately (C 10431–10441).
 2. Test budget exhaustion, FP-unavailable entry, helper faults, changed

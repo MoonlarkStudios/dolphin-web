@@ -4,6 +4,8 @@ An experimental TypeScript library for running local GameCube discs in the brows
 
 The [browser host design](ARCHITECTURE.md) describes how Dolphin's execution and state handling are shared between a direct browser player and Libretro.
 
+**Phase 5A** — The [compiler audit](compiler/README.md) compares JIT64, JITArm64, the browser block JIT and ahead-of-time regions. The [Rust prototype](compiler/src/lib.rs) bounds storage per compilation job. Both players still use the pinned compiler.
+
 **Phase 4O** — The [new compiled-block entry path](ARCHITECTURE.md#phase-4o-compiled-block-entry) reduced CPU time by 2.37% against the previous four-block experiment in A. B showed no consistent gain. [Ordinary dispatch remained faster in both scenes](BENCHMARK.md#phase-4o-compiled-block-entry) and stays enabled.
 
 **Phase 4N** — The [same-binary comparison](BENCHMARK.md#phase-4n-four-block-dispatch-costs) separated helper tracking, lookup and guarded execution. Lookup and execution each added CPU time in both scenes and both orders. Helper tracking alone showed no consistent penalty across scenes. Four-block execution remains experimental.

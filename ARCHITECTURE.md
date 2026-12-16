@@ -485,6 +485,19 @@ each internal link against the current cache. The [scanner fixture](test/dispatc
 counts lookups separately from hits and exercises interrupted training.
 Those extra counters stay out of the [timed engines](BENCHMARK.md#phase-4o-compiled-block-entry).
 
+## Phase 5A compiler ownership
+
+The [backend audit](compiler/README.md) selects Rust for the new
+PowerPC-to-Wasm compiler. Dolphin owns instruction analysis, the
+reference interpreter, guest memory, timing, invalidation and live
+links. The compiler works on a snapshot. Only the emulation thread
+can install a result against the current engine. The browser owns
+machine code generation and physical register allocation.
+
+The [memory contract](compiler/audit/memory.md) separates transport,
+worker storage and installed code. The first Rust implementation
+exercises the workspace in isolation. Neither playback adapter loads it.
+
 ### Compiler and execution research
 
 Keep compiler policy fixed while comparing hosts. Separate changes to
