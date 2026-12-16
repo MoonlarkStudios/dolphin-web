@@ -603,6 +603,39 @@ GAMECUBE_DISC="$INPUTS/D.iso" GAMECUBE_STATE="$INPUTS/D.sav" \
   BENCH_REGIONS=diagnostic taskset -c 2,3 node test/benchmark.mjs direct > "$OUT-transition.json"
 ```
 
+### Trace unmatched returns and repeated pictures
+
+Follow the [scheduler prerequisites](#trace-runnable-waits-and-picture-repeats).
+Use the five private disc and checkpoint pairs, a fresh private `OUT` and
+nested CPU masks on distinct physical cores. Substitute your own masks.
+Keep the same inputs and build throughout. Stop unrelated work before
+the timing pass.
+
+```sh
+npm run build:direct-regions
+npm run build:browser-dispatch -- region-unmatched region-rfi region-xer region-returns region-msr region-fe regions
+npm run test:region-unmatched
+npm run test:region-rfi
+node test/guest-oracle.mjs --direct regions region-fe region-msr region-xer region-returns region-rfi region-unmatched
+export DOLPHIN_LINUX_GPU=1
+node test/playback-suite.mjs run-unmatched-diagnostic "$OUT/exits" "$INPUTS" 2-3 2-5
+node test/playback-suite.mjs run-unmatched "$OUT/schedule" "$INPUTS" 2-3 2-5
+node test/playback-suite.mjs check-unmatched "$OUT/schedule" "$OUT/exits"
+```
+
+The first command after the export runs 12 diagnostic launches on mode 29.
+Only the second pass supplies timings. Its 24 launches pair XER and RFI on
+both allocations and repeat the stress combinations in reverse. Each
+process records 1,440 fields. The offline checker binds both passes to
+one build, input set and pair of actual CPU masks. It compares the
+unmatched plan with the RFI control, permits the XER plan to differ and
+requires predecessor data for every trial. Earlier saved campaigns retain
+their original checks.
+
+Read [the observer contract](../../ARCHITECTURE.md#phase-5l-unmatched-guest-returns)
+before interpreting destination counts or copy activity. Keep individual
+reports private. Publish only anonymous aggregates.
+
 ### Compare guarded return from interrupt
 
 Use the [Linux scheduler prerequisites](#trace-runnable-waits-and-picture-repeats)

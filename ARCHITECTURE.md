@@ -62,7 +62,7 @@ engine implementation. A session loads only one of those builds.
 
 ### First ROMD integration checkpoint
 
-ROMD will use its existing EmulatorJS player with a versioned
+The [ROMD demo](https://github.com/MoonlarkStudios/romd/pull/278) uses its existing EmulatorJS player with a versioned
 [RetroArch package](emulatorjs/README.md#build-and-play) and the Dolphin
 Libretro core. The direct host stays available for controlled measurements
 and isolating regressions. Keep guest execution and compiler changes in
@@ -72,7 +72,7 @@ state. The browser platform owns worker scheduling, WebGPU presentation
 and audio output. ROMD owns content authorization, profile selection,
 save identity and launch controls.
 
-The first demo can proceed independently of the compiler experiments.
+Qualify the first demo independently of the compiler experiments.
 
 1. Enable the package behind an opt-in flag on a supported desktop
    browser. Start with the existing block compiler and a qualified renderer.
@@ -1064,6 +1064,68 @@ the selected memory base when one exists. The isolated CPU has no active
 base on this build, so these checks cannot establish live JIT memory
 remapping. The [paired replays](test/desktop/README.md#compare-guarded-return-from-interrupt)
 provide additional gameplay evidence.
+
+## Phase 5L unmatched guest returns
+
+The region compiler can lower a guest call into a nested Wasm call. A
+return to the expected PC resumes the caller. A different PC propagates
+status 3 toward the next caller. An outer status 3 means no compiled
+continuation matched. It differs from an instruction that cannot enter
+compiled code and from a return from interrupt, which must unwind even
+when the PC happens to match.
+
+The [observer](test/guest-unmatched.h) records one status per outer region
+invocation. The six counters must account for all calls, with separate
+checks against native entry refusals, stops and completed interrupt
+returns. An unknown status fails verification. Existing rejected-frame
+and depth-limit counters are sampled as unsigned 32-bit differences over
+a short window. Every escape rejects at least one frame. A return may
+reject several frames and still match higher up, so frame misses count
+more than just escaped calls.
+
+### What the probe can establish
+
+Only status 3 triggers [destination inspection](test/guest-region.h).
+Reading the region map directly avoids filling the dispatch cache or
+verifying a cold region. The probe records live mappings, verification,
+positive budget and the CPU predicates used by the chain helper. It
+counts their intersection at the instant the return reaches the outer
+dispatcher. Global enable switches, invalidation epochs and pending work
+still matter. A positive observation grants no permission to execute.
+
+The instruction immediately before the destination is classified as a
+direct or indirect link, another word or unavailable. This is only a
+proxy for a possible caller. A guest can change its link register or code.
+Target addresses stay in memory. Reports contain population counts and
+the cumulative hits of the busiest one, eight and 64 destinations.
+
+Mode 29 uses mode 28's compiler identity. The [oracle](test/region-unmatched-cases.mjs)
+compares emitted bytes for register-only programs, executes both engines
+and checks against the interpreter. Independent Wasm tables need separate
+fragment handles and free-slot lists even when the test hosts two engines
+in one JS realm. The guest and its CPU implementation do not change.
+
+### Next dispatch experiment
+
+Test one bounded continuation from the outer dispatcher. Preserve the
+guest's actual target, start with an empty compiled call stack and reuse
+the existing chain lookup and invalidation rules. Recheck the execution
+budget, mode, exceptions and pending service work. Return to ordinary
+dispatch on any refusal. Leave status 9 and synchronous traps alone.
+Before timing, compare interrupted and invalidated returns, mismatches
+that match a higher caller, and repeated escapes at the budget boundary.
+
+### Repeated pictures
+
+The [picture summaries](test/guest-repeats.mjs) group each swap by the
+outcome and whether the previous CPU field observed any copies. Each group
+records prior scheduling and backlog, the swap target relationship,
+copy activity between swaps and the CPU and wall times two fields back.
+Pairs cross period boundaries, never the ends of a replay. Six duplicate
+counts and a gap histogram distinguish clustering from an expected
+half-rate cadence. A copied buffer may differ from the displayed buffer.
+To establish ordering, a future probe must correlate the copy destination
+with the selected scanout target and its completion time.
 
 ## How to qualify a replacement
 
