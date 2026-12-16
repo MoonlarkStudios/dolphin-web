@@ -14,6 +14,7 @@
 #include "../guest-census.h"
 #endif
 #ifdef DOLPHIN_GUEST_JOIN
+unsigned plan_lookups;
 #include "join/run.h"
 #include "join/session.h"
 #endif
@@ -154,6 +155,9 @@ Interpreter interpreter{machine.m_ppc_state};
 JitBlock::ProfileData profile;
 
 void execute(bool redispatch) {
+#ifdef DOLPHIN_GUEST_JOIN
+  plan_lookups = 0;
+#endif
   StaticExitLinks::Scope outer(&machine, &machine.m_ppc_state);
   const auto* parent = StaticExitLinks::active_context;
   machine.ExecuteOneBlock(redispatch);
@@ -275,6 +279,9 @@ void check(Body first, Body second) {
   assert(sampled == (gate == Gate::Sampling ? 100u : 0u));
   auto count = [&](Body body) -> u32 { return (first == body) + (chained && second == body); };
   const u32 calls = count(Body::Compiled) + count(Body::Prefix);
+#ifdef DOLPHIN_GUEST_JOIN_ENTRY
+  if (gate == Gate::Linked) assert(plan_lookups == count(Body::Compiled));
+#endif
   const u32 profiled = count(Body::Profiled);
   assert(s_wasm_block_run_count == calls && profile.spent == 5 * profiled);
   const u32 exits = completed - (halted ? 0 : count(Body::Compiled)) - profiled;
@@ -405,7 +412,7 @@ void checkTail(u32 fault) {
 namespace joined {
 enum class Exit { Loop, Budget, Pause, Epoch, Feature, Missing, Wrong, Mode, Pending, Helper,
                   Halt, InitiallyPending, Perfmon, Step, Idle, Track, Lookup, Leading,
-                  Unlink, Replace, NewCharge };
+                  Unlink, Replace, NewCharge, Prefix, LinkedEntry, FallbackEntry, Miss };
 Exit reason;
 unsigned at;
 struct Rewrite {
@@ -465,6 +472,11 @@ void check(Exit exit, unsigned index = 0) {
   std::array<CI::WasmBlockOperands*, 4> operands{};
   if (exit == Exit::Leading)
     blocks[0].emit(CI::Interpret<false>, CI::InterpretOperands{interpreter, interpret, 0, 13});
+  // The prefix and the complete callback behind it both have a real plan.
+  // Neither may start that plan or perform a speculative lookup.
+  if (exit == Exit::Prefix)
+    blocks[0].emit(CI::RunWasmBlock, CI::WasmBlockOperands{
+        reinterpret_cast<s32>(bodies[0]), 0, 99, 99, 99, 0, {}});
   for (unsigned i = 0; i < bodies.size(); ++i) {
     const unsigned target = (i + 1) % 4;
     auto link = StaticExitLinks::Fallthrough(100 + 4 * target);
@@ -488,6 +500,17 @@ void check(Exit exit, unsigned index = 0) {
   const bool lookup = exit == Exit::Epoch || exit == Exit::Feature || exit == Exit::Missing ||
                       exit == Exit::Unlink;
   machine.m_block_cache = {blocks[0].code, lookup ? blocks[index + 1].code : nullptr};
+  // A new block reached by either redispatch route has a new first callback.
+  Block prior;
+  const bool redispatched = exit == Exit::LinkedEntry || exit == Exit::FallbackEntry;
+  if (redispatched) {
+    state.pc = 96;
+    state.downcount += 5;
+    auto link = StaticExitLinks::Fallthrough(100);
+    if (exit == Exit::LinkedEntry) StaticExitLinks::WriteEntry(&link.cells[0], blocks[0].code);
+    prior.build(Body::Interpreted, link);
+    machine.m_block_cache = {prior.code, exit == Exit::FallbackEntry ? blocks[0].code : nullptr};
+  }
 #ifdef DOLPHIN_GUEST_JOIN
   auto& session = guest_join::session;
   session = {};
@@ -509,15 +532,20 @@ void check(Exit exit, unsigned index = 0) {
   if (exit == Exit::Replace || exit == Exit::NewCharge)
     assert(machine.m_block_cache.epoch == 1 && state.downcount == -1 && state.cycles == 27);
   const bool halted = exit == Exit::Halt;
-  assert(machine.m_block_cache.lookups == 1u + (lookup || halted));
+  assert(machine.m_block_cache.lookups == 1u + (lookup || halted || exit == Exit::FallbackEntry));
   assert(machine.miss == (halted ? 100u + 4 * index : 0u));
 #ifdef DOLPHIN_GUEST_JOIN
   const auto& counts = session.counts;
+  const bool tail = exit == Exit::Leading || exit == Exit::Prefix;
   const bool skipped = exit == Exit::InitiallyPending || exit == Exit::Perfmon || exit == Exit::Step ||
-                       exit == Exit::Leading || policy != Policy::Execute;
+                       tail || policy != Policy::Execute;
   assert(counts.bypassed == (exit == Exit::Lookup));
   assert(session.helpers() == (exit == Exit::Helper || exit == Exit::Track || exit == Exit::Lookup));
-  const unsigned full = exit == Exit::Loop ? 2 : exit == Exit::NewCharge ? 1 : 0;
+  const unsigned full = exit == Exit::Loop ? 2 : unsigned(exit == Exit::NewCharge || redispatched);
+#ifdef DOLPHIN_GUEST_JOIN_ENTRY
+  if (tail) assert(plan_lookups == 3); // Only B, C and D are eligible to probe.
+  if (full) assert(plan_lookups == full);
+#endif
   assert(counts.attempts == (skipped ? 0u : full ? full : 1u));
   assert(counts.inside == (full ? 3 * full : index));
   assert(counts.full == full && counts.halts == halted);
@@ -530,18 +558,89 @@ void check(Exit exit, unsigned index = 0) {
               machine.miss, s_wasm_block_run_count, unsigned(machine.m_system.status));
 }
 
+// Warmup uses the ordinary scanner. A bad edge out of A must not suppress
+// training from B onward, or connect A directly to C across an invalid B.
+void train(Exit exit, Body middle = Body::Compiled) {
+  machine = {};
+  gate = Gate::Linked;
+  reason = exit;
+  at = 0;
+  s_ppc_block_profile_enabled = s_sampling_lookups = false;
+  s_wasm_block_run_count = 0;
+  Block blocks[4];
+  auto& state = machine.m_ppc_state;
+  state.downcount = 20;
+  for (unsigned i = 0; i < bodies.size(); ++i) {
+    auto link = StaticExitLinks::Fallthrough(104 + 4 * i);
+    if (i < 3 && (i || (exit != Exit::Missing && exit != Exit::Miss)))
+      StaticExitLinks::WriteEntry(&link.cells[0], blocks[i + 1].code);
+    if (i == 1 && middle != Body::Compiled) {
+      blocks[i].build(middle, link);
+      continue;
+    }
+    if (i == 1 && exit == Exit::Leading)
+      blocks[i].emit(CI::Interpret<false>, CI::InterpretOperands{interpreter, interpret, 0, 13});
+    blocks[i].emit(CI::RunWasmBlock, CI::WasmBlockOperands{
+        reinterpret_cast<s32>(bodies[i]), 0, 5, 2, 3, 1, link});
+  }
+  const bool fallback = exit == Exit::Missing || exit == Exit::Epoch;
+  machine.m_block_cache = {blocks[0].code, fallback ? blocks[1].code : nullptr};
+#ifdef DOLPHIN_GUEST_JOIN
+  auto& session = guest_join::session;
+  session = {};
+  session.restore();
+  std::array<unsigned, 4> handles{};
+  for (unsigned i = 0; i < bodies.size(); ++i) {
+    handles[i] = reinterpret_cast<unsigned>(bodies[i]);
+    session.pending.ops = {0x01};
+    session.retain(handles[i]);
+  }
+#endif
+  execute(true);
+  const bool miss = exit == Exit::Miss;
+  assert(machine.m_block_cache.lookups == 1u + (fallback || miss));
+  assert(machine.miss == (miss ? 104u : 0u));
+  assert(state.downcount == (miss ? 15 : 0) && state.cycles == (miss ? 5u : 20u));
+#ifdef DOLPHIN_GUEST_JOIN_ENTRY
+  assert(!plan_lookups);
+#endif
+#ifdef DOLPHIN_GUEST_JOIN
+  assert(!session.counts.attempts && !session.missing);
+  // Supply only D→D to let the four-block selector expose every valid
+  // suffix, including C→D and B→C→D. Interrupted edges must be absent.
+  session.observe(handles[3], handles[3]);
+  const auto paths = session.selector.choose(4);
+  const unsigned first = miss || exit == Exit::Pending ? 3 :
+                         middle != Body::Compiled || exit == Exit::Leading ? 2 :
+                         exit == Exit::Loop ? 0 : 1;
+  assert(paths.size() == 4 - first);
+  for (unsigned i = first; i < 4; ++i) {
+    std::array<unsigned, 4> expected{};
+    for (unsigned j = 0; j < 4; ++j) expected[j] = handles[std::min(i + j, 3u)];
+    assert(std::any_of(paths.begin(), paths.end(), [&](const auto& p) { return p.handles == expected; }));
+  }
+#endif
+  std::printf("%u %u %d %u %u %u %u %u %u\n", state.pc, state.npc, state.downcount, state.value,
+              state.cycles, state.loads, state.fp, machine.miss, s_wasm_block_run_count);
+}
+
 void replay() {
 #ifdef DOLPHIN_GUEST_CENSUS
   for (auto fn : bodies) guest_census::table.install(reinterpret_cast<u32>(fn), {1, 7});
 #endif
   for (Exit exit : {Exit::Loop, Exit::InitiallyPending, Exit::Perfmon, Exit::Step,
-                    Exit::Idle, Exit::Track, Exit::Lookup, Exit::Leading}) check(exit);
+                    Exit::Idle, Exit::Track, Exit::Lookup, Exit::Leading, Exit::Prefix,
+                    Exit::LinkedEntry, Exit::FallbackEntry}) check(exit);
   for (unsigned i = 0; i < 3; ++i)
     for (Exit exit : {Exit::Budget, Exit::Pause, Exit::Epoch, Exit::Feature, Exit::Missing,
                       Exit::Wrong, Exit::Mode, Exit::Pending, Exit::Helper,
                       Exit::Unlink, Exit::Replace, Exit::NewCharge})
       check(exit, i);
   for (unsigned i = 0; i < 4; ++i) check(Exit::Halt, i);
+  for (Exit exit : {Exit::Loop, Exit::Missing, Exit::Miss, Exit::Epoch, Exit::Mode,
+                    Exit::Pending, Exit::Helper, Exit::Leading}) train(exit);
+  train(Exit::Loop, Body::Interpreted);
+  train(Exit::Loop, Body::Prefix);
 }
 }  // namespace joined
 
