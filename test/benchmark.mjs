@@ -15,6 +15,9 @@ import { parseGuestSymbols } from './guest-cpu.mjs';
 import { beginGuestTrace } from './guest-trace.mjs';
 import {traceDisplay} from './guest-display.mjs';
 import {queueMode, traceQueue} from './display-queue.mjs';
+import {traceMixer} from './audio-mixer.mjs';
+import {traceValidation, validateReplayWorker} from './display-validation.mjs';
+import {observeController, observeWorklet, startupReport} from './audio-startup.mjs';
 import { parseSyncBudget } from './sync-budget.mjs';
 import { joinPolicyCode } from './join/check.mjs';
 import {regionMode, setRegionPolicy, waitForRegions} from './guest-regions.mjs';
@@ -66,6 +69,9 @@ const directRegions = variant?.build === 'direct-regions';
 const display = process.env.BENCH_DISPLAY === '1';
 const queue = queueMode(process.env.BENCH_QUEUE, display);
 const split = process.env.BENCH_SPLIT;
+const audioStart = process.env.BENCH_AUDIO_START;
+if (audioStart !== undefined && (!split || !['observe','serviced'].includes(audioStart)))
+  throw Error('Use BENCH_AUDIO_START=observe|serviced with BENCH_SPLIT=off|on');
 if (split !== undefined && (queue !== 'bounded' || variantName !== 'region-fe' || regions !== 'on'))
   throw Error('Use BENCH_SPLIT only with bounded direct region-fe timing replays');
 if (process.env.BENCH_DISPLAY !== undefined && (!display || !directRegions || regions === 'diagnostic'))
@@ -195,10 +201,17 @@ function directAssets() {
     [directEntry, script],
     ['/player/engine.wasm', {body:wasm, headers, contentType:'application/wasm'}]
   ]);
-  if (queue) {
-    const path = '/player/devices/replay.js';
-    const replay = readFileSync('libretro-build/host-regions/devices/replay.js', 'utf8');
-    assets.set(path, {headers, contentType:'text/javascript', body:traceQueue(replay, queue, split)});
+  function instrument(path, transform) {
+    const source = readFileSync('libretro-build/host-regions/' + path, 'utf8');
+    assets.set('/player/' + path, {headers, contentType:'text/javascript', body:transform(source)});
+  }
+  if (queue) instrument('devices/replay.js', source => {
+    const replay = traceQueue(source, queue, split);
+    return split ? traceValidation(replay) : replay;
+  });
+  if (audioStart) {
+    instrument('devices/audio.js', observeController);
+    instrument('runtime.js', source => traceMixer(source, audioStart));
   }
   if (directRegions && regions === 'off')
     assets.set('/player/region-build.js', {headers, contentType:'text/javascript',
@@ -278,7 +291,7 @@ async function trial(target, url, browser) {
     await page.addInitScript(() => { window.EJS_dolphinDiagnostics = true; });
     await page.addInitScript(observeDiscWrite);
   }
-  else if (profile) await page.addInitScript(observeStandalone, display ? {control, display} : control);
+  else if (profile) await page.addInitScript(observeStandalone, display ? {control, display, split} : control);
   if (stability) await page.addInitScript(observeAudioSchedule);
   await page.goto(url);
   await page.evaluate(() => {
@@ -348,6 +361,11 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const trace = traceGuest && await beginGuestTrace(browser);
   const screen = display && await traceDisplay(page, trace);
   const finishTrace = screen ? screen.finish : trace;
+  const readAudio = () => page.evaluate(() => {
+    const player = document.querySelector('#view iframe').contentWindow;
+    return {...player.audioStartup(), mixer:player.mixerStartup};
+  });
+  const audioEpoch = audioStart && (await readAudio()).epoch;
   await page.evaluate(async () => {
     const bytes = await document.querySelector('#state').files[0].arrayBuffer();
     if (new TextDecoder().decode(new Uint8Array(bytes, 0, 6)) !== window.scene.gameId)
@@ -368,6 +386,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
       expectedRecovery:browserHost ? recovery : undefined, pictures, syncBudgetUs})
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
+  if (audioStart) metrics.profile.startup = startupReport(audioEpoch, await readAudio(), audioStart);
   if (stability) Object.assign(metrics, summarizeStability(metrics.audio, metrics.presentation, seconds));
   if (profile && linked) {
     const {calls, workerCalls} = metrics.profile.run;
@@ -381,6 +400,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
       const frames = await page.evaluate(() => document.querySelector('#view iframe').contentWindow.swaps);
       metrics.profile.presentation = summarizePresentation({from, to, frames});
       if (screen) metrics.profile.display = screen.summarize(frames, before.dropped, queue);
+      if (split) metrics.profile.display.validationScopes = await page.evaluate(validateReplayWorker);
       delete metrics.profile.from;
       delete metrics.profile.to;
     }
@@ -410,8 +430,11 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
 }
 
 async function run(target) {
+  // Chromium fetches AudioWorklet modules outside the Playwright route.
+  const transform = audioStart && ((route, body) => route === '/player/devices/audio-worklet-processor.js'
+    ? observeWorklet(body.toString()) : body);
   const server = await (renderers.has(target) ? serveEmulatorJS() :
-    serve(0, {direct:target === 'direct', regions:directRegions}));
+    serve(0, {direct:target === 'direct', regions:directRegions, transform}));
   let browser, timer;
   try {
     browser = await chromium.launch(chromiumOptions());

@@ -4,7 +4,7 @@ import { extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const types = { '.data': 'application/octet-stream', '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
-export async function serve(port = 0, {direct = false, regions = false} = {}) {
+export async function serve(port = 0, {direct = false, regions = false, transform} = {}) {
   const routes = new Map([['/', 'demo/index.html'], ['/demo.js', 'demo/demo.js']]);
   if (regions && !direct) throw Error('Regions require the direct host');
   const root = direct ? 'libretro-build/host' + (regions ? '-regions' : '') : 'dist';
@@ -12,12 +12,13 @@ export async function serve(port = 0, {direct = false, regions = false} = {}) {
   for (const name of files) {
     if (Object.hasOwn(types, extname(name))) routes.set('/player/' + name.replaceAll('\\', '/'), root + '/' + name);
   }
-  return serveFiles(routes, port);
+  return serveFiles(routes, port, {transform});
 }
 
-export async function serveFiles(routes, port = 0, {blobScripts = false} = {}) {
+export async function serveFiles(routes, port = 0, {blobScripts = false, transform} = {}) {
   const server = createServer((req, res) => {
-    const path = routes.get(req.url.split('?')[0]);
+    const route = req.url.split('?')[0];
+    const path = routes.get(route);
     if (!path || !['GET', 'HEAD'].includes(req.method)) {
       res.writeHead(404).end();
       return;
@@ -29,7 +30,9 @@ export async function serveFiles(routes, port = 0, {blobScripts = false} = {}) {
       'Cache-Control': 'no-store',
       'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'" + (blobScripts ? ' blob:' : '') + "; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'"
     });
-    res.end(req.method === 'HEAD' ? undefined : readFileSync(path));
+    if (req.method === 'HEAD') return res.end();
+    const body = readFileSync(path);
+    res.end(transform ? transform(route, body) : body);
   });
   await new Promise((resolve, reject) => {
     server.on('error', reject);

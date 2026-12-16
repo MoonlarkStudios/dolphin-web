@@ -13,6 +13,7 @@ export function setGpuBudget(microseconds) {
 export function observeStandalone(control) {
   if (window === window.top || location.pathname !== '/player/frame.html') return;
   const display = control?.display;
+  const split = control?.split;
   if (display) control = control.control;
   const inline = control === 'inline-jit';
   const unlimited = control === 'unlimited';
@@ -39,7 +40,9 @@ export function observeStandalone(control) {
     constructor(...args) {
       super(...args);
       this.addEventListener('message', ({data}) => {
+        if (data?.metrics?.mixerStartup) window.mixerStartup = data.metrics.mixerStartup;
         if (data?.type === 'ready' && data.direct) {
+          if (split) window.replayWorker = this;
           window.directStats = {direct:true, active:true, frames:0, readbacks:0, epoch:0};
           window.swaps = [];
         }
