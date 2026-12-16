@@ -2,6 +2,159 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5H scheduler waits and repeated pictures
+
+**On the D stress checkpoint, the guarded compiler averaged 16.68 ms
+per field on four cores in both orders, with all 1,440 pictures each time.**
+On two cores it averaged 19.20 and 19.44 ms, with three and four
+repeats. The control took 17.40 and 17.42 ms even on four cores.
+Its emulation-thread CPU time alone exceeded the 16.68 ms field budget.
+
+Under two-core contention the guarded build spent 3.44 and 3.61 ms
+per field off CPU. **93.9–94.5% of that time was runnable wait.**
+The upper bound for everything else was 0.22 ms per field. With
+four cores the queue cost fell to 0.034–0.041 ms and the player had
+time to pace the guest again. Changing affinity affected all browser
+threads and the local observer. These runs cannot identify a particular
+competitor or guarantee the same result on another machine.
+
+Keep the compiler opt-in. This is a test of one stress checkpoint
+under two CPU allocations. Meeting the average field budget leaves
+little margin for slower fields. It does not establish native parity,
+sustained gameplay, audio continuity or display delivery.
+
+### Replay design and limits
+
+The [scheduler campaign](test/desktop/README.md#trace-runnable-waits-and-picture-repeats)
+used the [same five checkpoints](#five-scenes-and-two-passes), hardware
+WebGPU and Chromium 145. Each fresh direct player used idle synchronization,
+300 warmup fields and six measured periods of 240 fields. The runner
+checked the build, inputs, controller sequence, clocks, installed plans
+and swap coverage. We left the optional display, audio and exit probes off
+during scheduler replays. No run had a missing or pending picture.
+
+The benchmark child and its browser shared either two physical cores
+or those same two plus two more. We checked the guest thread's actual
+affinity. On D we
+ran FE on two, MSR on four, MSR on two and FE on four, then reversed
+the entire sequence after the other four scenes. FE is the floating-point
+guard control. MSR adds [guarded machine-state writes](#phase-5g-guarded-mtmsr).
+The other scenes ran MSR once per allocation, alternating the first
+allocation across A, B, E and C.
+
+CPU, wall and off-CPU are mean milliseconds per field. Queue bounds
+are the [Linux runnable wait](ARCHITECTURE.md#time-ready-to-run) per
+field. Pre-resume is the span before the host requests a restart,
+averaged over **all** fields. It can overlap the wait and includes
+planned pacing. P99 is the 99th percentile of field duration in ms.
+Slow counts fields above 33.37 ms. Fresh counts guest pictures.
+All columns are rounded independently.
+
+The 16 replays covered 23,040 fields. The sampler used 44–85 ms of
+its own thread CPU time per capture for synchronous polling including
+warmup. The read brackets around the two endpoints ranged from 49.1 to
+52.1 ms. These measurements include observer overhead. We excluded
+setup pilots and checked the recorded order and report digests by
+replaying the comparison offline.
+
+### D with both compilers
+
+| Build and pass | Cores | CPU | Wall | Off CPU | Queue bounds | Pre-resume | P99 | Slow | Fresh |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| FE 1 | 2 | 17.68 | 20.74 | 3.06 | 2.882–2.900 | 0.00 | 32.42 | 12 | 1,440 |
+| FE 1 | 4 | 17.23 | 17.40 | 0.17 | 0.025–0.025 | 0.00 | 20.34 | 0 | 1,440 |
+| FE 2 | 2 | 17.48 | 20.48 | 2.99 | 2.827–2.844 | 0.00 | 32.54 | 9 | 1,438 |
+| FE 2 | 4 | 17.26 | 17.42 | 0.16 | 0.014–0.014 | 0.00 | 20.13 | 0 | 1,440 |
+| MSR 1 | 2 | 15.77 | 19.20 | 3.44 | 3.233–3.246 | 0.03 | 31.93 | 9 | 1,437 |
+| MSR 1 | 4 | 15.38 | 16.68 | 1.30 | 0.038–0.041 | 1.12 | 19.40 | 0 | 1,440 |
+| MSR 2 | 2 | 15.82 | 19.44 | 3.61 | 3.392–3.413 | 0.04 | 32.08 | 9 | 1,436 |
+| MSR 2 | 4 | 15.80 | 16.68 | 0.88 | 0.034–0.034 | 0.69 | 19.16 | 0 | 1,440 |
+
+### Other scenes with MSR
+
+| Scene | Cores | CPU | Wall | Off CPU | Queue bounds | Pre-resume | P99 | Slow | Fresh |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 2 | 9.25 | 16.68 | 7.43 | 2.442–2.465 | 4.29 | 25.67 | 1 | 1,440 |
+| A | 4 | 9.12 | 16.68 | 7.57 | 0.064–0.064 | 7.03 | 20.66 | 0 | 1,440 |
+| B | 2 | 7.25 | 16.68 | 9.44 | 2.614–2.627 | 5.85 | 26.93 | 5 | 1,440 |
+| B | 4 | 7.14 | 16.68 | 9.55 | 0.033–0.033 | 9.36 | 24.39 | 3 | 1,440 |
+| C | 2 | 5.28 | 16.68 | 11.41 | 1.938–1.948 | 9.15 | 35.54 | 50 | 720 |
+| C | 4 | 5.36 | 16.68 | 11.32 | 0.074–0.074 | 11.03 | 28.65 | 1 | 720 |
+| E | 2 | 10.66 | 16.74 | 6.08 | 1.046–1.053 | 4.81 | 28.75 | 4 | 720 |
+| E | 4 | 10.61 | 16.68 | 6.07 | 0.058–0.058 | 5.82 | 27.73 | 1 | 720 |
+
+A and B met their full-rate targets. C and E each delivered 120 fresh
+pictures per period. On these four scenes, shorter runnable waits left
+more room for pacing. C had the largest change in slow fields, from
+50 to one, while its mean field time stayed at 16.68 ms. Each has
+only one pair, so these are observations from the selected checkpoints.
+
+### What accompanied the repeats
+
+Across 11,520 D fields the two-core runs recorded nine isolated repeats,
+seven with MSR and two with FE. Both four-core pairs had zero. This
+small sample supports investigating contention. It cannot identify
+which thread delayed a particular picture.
+
+* All nine selected the same framebuffer and geometry as the previous
+  scanout. All 11,511 fresh fields changed targets. No repeat was a
+  stale-picture hold, a late observation, a resumed field or a field
+  longer than 33.37 ms. Raising the stale-hold threshold would miss
+  the observed pattern.
+* The CPU field **before** a repeat contained no video copy in eight
+  of nine cases. The same was true before only five of 11,503 fresh
+  fields with an observed predecessor. The first field of each replay
+  has no measured predecessor.
+* Between the actual video-thread swaps, **seven of nine** repeats had
+  one copy. Two had none. In contrast, 722 fresh pictures had no copy
+  in that interval. The video thread was behind on all nine repeats
+  and on 1,576 fresh pictures. A copy may target another buffer.
+  [These clocks](ARCHITECTURE.md#scanout-and-replay) describe different
+  windows. Neither backlog nor an empty copy interval uniquely predicts
+  a repeat.
+
+The half-rate scenes are useful controls. E alternated fresh pictures
+and repeats throughout both replays. Each C run had one
+adjacent pair and one longer gap. Across C and E, all 2,880 repeats
+reused their target and 2,878 had no copy between swaps. The next
+picture experiment should correlate the intended copy destination with
+the selected scanout, keeping addresses inside the core.
+
+### Two instructions dominate D's remaining exits
+
+The [separate diagnostic pair](ARCHITECTURE.md#compiler-destinations)
+counted 98,656,777 unmapped exits with FE and 39,885,718 with MSR.
+The destination began with `mtmsr` 58,817,445 times on FE and zero
+times on MSR. The two replays delivered 1,440 and 1,439 fresh pictures.
+We exclude their timings. The MSR breakdown was as follows.
+
+| Destination | Hits | Sites | Hits at busiest site |
+| --- | ---: | ---: | ---: |
+| Return from interrupt (`rfi`) | 19,409,486 | 1 | 19,409,486 |
+| Write XER (`mtxer`) | 19,371,633 | 2 | 19,361,392 |
+| Other special-register moves | 69,978 | 4 | 45,386 |
+| System call (`sc`) | 33,310 | 1 | 33,310 |
+
+Together `rfi` and `mtxer` account for **97.23% of unmapped exits**.
+These counts cannot predict the CPU savings. Similar frequencies
+cannot establish that the two instructions run as a pair or that
+the guest is idle. The table shows selected classes. Other classes
+include time-base reads, integer operations and loads.
+
+The most useful next experiment is a guarded `mtxer` at the start
+of a region block. The compiler currently assumes the XER summary
+overflow bit (SO) is clear when writing comparison results. Test a
+one-instruction prefix using the existing XER writer. Charge its two
+cycles once, advance the PC and return to dispatch on SO, pending
+exceptions or exhausted budget before any link can run. Differential
+cases should exercise carry, overflow, SO, reserved bits, condition
+register consumers and budgets on both sides of that cut. Measure
+actual dispatcher traffic and CPU time as well as missing destinations.
+
+Keep `rfi` on its current path. It restores machine state, may change
+address translation and resumes at a dynamic address. The EE-only
+guard used for `mtmsr` cannot establish that this transition is safe.
+
 ## Phase 5G guarded mtmsr
 
 **D used 11.1–12.1% less emulation-thread CPU time, but repeated
