@@ -23,13 +23,14 @@ Sibling headers and sources share that directory. Paths beginning with
   clears cached callbacks on the CPU thread (C 13486–13500, 13536–13556).
 - Mask bits 17 and 21 disable chain merging and short prefixes. Bits
   16, 18 and 27 enable region features **only when regions run** (C
-  428–451). The region switch starts false (C 9153). Neither engine
-  adapter requests activation or queues regions. Linking a compiler
-  worker cannot turn this on by itself.
+  428–451). The region switch starts false (C 9153). The normal direct
+  and Libretro adapters leave it disabled. The [experimental direct
+  adapter](../../browser/regions.js) queues the current session's work
+  and explicitly enables regions on successful preparation.
 - [Staging](../../scripts/stage_sources.py) lines 41–68 checks the
   pinned file digest before applying our patches. The [worker targets](../../emulatorjs/target.cmake)
   lines 55–79 and [direct targets](../../browser/target.cmake) lines
-  14–44 compile the staged interpreter for probes. Ordinary builds
+  14–47 compile the staged interpreter for probes. Ordinary builds
   retain the port's interpreter from the core archive.
 
 ## Block JIT
@@ -106,8 +107,11 @@ Give these exit protocols distinct types in Rust.
   the fragment can run integer blocks and leave at a block containing
   an FPU operation (C 15387–15404, 15453). Either FE bit blocks region
   entry entirely. [Scene B samples](../../BENCHMARK.md#why-the-shortcut-had-little-effect)
-  observed both set at selected operations. Measure whole-replay
-  eligibility before estimating coverage. Keep exception delivery intact.
+  observed both set at selected operations. The [direct scan](../../BENCHMARK.md#floating-point-exception-modes)
+  sees both at every outer mode refusal in B. The generated
+  `EmitFpFastPathMsrCondition` emits constant true for region code
+  (C 4224–4236). Dropping the entry restriction alone would break
+  that assumption, even if every sampled FPSCR enable bit was clear.
 
 ## Phase 4 evidence and Phase 5B checks
 

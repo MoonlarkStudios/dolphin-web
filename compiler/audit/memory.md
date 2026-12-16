@@ -47,6 +47,23 @@ analyze the original code again and verify it still matches. Compare
 the cost of that extra analysis with retaining all candidates. Record
 declined jobs and lost coverage alongside memory savings.
 
+## Direct region transfers
+
+The [Rust quote](../src/regions.rs) checks seven unsigned counts through
+an [isolated Wasm export](../region-policy/src/lib.rs). A zero result
+declines the job. Each admitted transfer costs its module length plus
+four bytes per entry PC, eight per range and twelve per member. The
+ceilings are 16 MiB per job, 192 MiB per session, 256 modules and 524,288
+entry PCs. Checked arithmetic prevents a wrapped size from passing.
+
+The [queue](../../browser/region-queue.js) owns the cumulative totals.
+It packs metadata and code into a single temporary engine allocation.
+Dolphin copies them before returning. The host frees the allocation
+even if submission throws. Charges survive restore and CPU rejection.
+Closing the player discards the session. The limits apply after
+translation and cover neither peak process memory nor the lifetime of
+code installed in the VM.
+
 ## Ownership and limits
 
 | Owner | What it retains | Release or refusal |

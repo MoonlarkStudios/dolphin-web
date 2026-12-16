@@ -4,7 +4,9 @@ An experimental TypeScript library for running local GameCube discs in the brows
 
 The [browser host design](ARCHITECTURE.md) describes how Dolphin's execution and state handling are shared between a direct browser player and Libretro.
 
-**Phase 5B** — In [standalone WebGPU replays](BENCHMARK.md#phase-5b-region-execution-and-conditional-branches), warm regions cut emulation-thread CPU time by 52.8–53.3% in A. B showed no consistent improvement. The [conditional branch census](BENCHMARK.md#could-one-conditional-fallthrough-cover-enough-work) found fewer than three eligible non-overlapping pairs per thousand entries in either scene. The direct and EmulatorJS players retain ordinary block dispatch.
+**Phase 5C** — The [experimental direct host](browser/README.md#experimental-region-compilation) compiles regions per session with a Rust limit on queue transfers. In [matched WebGPU replays](BENCHMARK.md#phase-5c-direct-region-execution), A reached real time with 49% less emulation-thread CPU time but dropped more pictures. B saw little change. Ordinary direct and EmulatorJS builds keep block dispatch.
+
+**Phase 5B** — In [standalone WebGPU replays](BENCHMARK.md#phase-5b-region-execution-and-conditional-branches), warm regions cut emulation-thread CPU time by 52.8–53.3% in A. B showed no consistent improvement. The [conditional branch census](BENCHMARK.md#could-one-conditional-fallthrough-cover-enough-work) found fewer than three eligible non-overlapping pairs per thousand entries in either scene.
 
 **Phase 5A** — The [compiler audit](compiler/README.md) compares JIT64, JITArm64, the browser block JIT and ahead-of-time regions. The [Rust prototype](compiler/src/lib.rs) bounds storage per compilation job. Both players still use the pinned compiler.
 

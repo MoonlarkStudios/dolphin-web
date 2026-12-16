@@ -551,6 +551,35 @@ performs a second lookup or changes the next target.
   These counts estimate opportunities across overlapping pairs. No
   instructions or dispatches are removed by the census.
 
+## Phase 5C direct region adapter
+
+The [experimental direct build](browser/README.md#experimental-region-compilation)
+selects its own manifest and worker modules at staging time. The normal
+direct host, standalone package and EmulatorJS do not opt in. The direct
+host accepts a file through the existing session API. There is no public
+entry point for loading executable bytes.
+
+1. The [adapter](browser/regions.js) uses the pinned disc planner and
+   translator with the active engine's compiler identity, code generation
+   mask, layout, helpers and heap bases. It checks these assumptions at
+   submission and skips stale work. The optimizer has no persistent store.
+2. The [session](browser/region-session.js) waits for exclusive access
+   after asynchronous yields. Closing cancels preparation. A fatal or
+   incomplete pass cannot enable regions. A completed pass may submit
+   only a subset. `ready` describes submission. Live CPU coverage
+   requires a separate measurement.
+3. The [Rust policy](compiler/audit/memory.md#direct-region-transfers)
+   sees counts only. The JS queue owns marshaling and cumulative charges.
+   Only Dolphin installs, verifies and retires executable code. Restore
+   retains submission totals and leaves validation to the CPU.
+4. The [direct comparison](test/desktop/README.md#compare-direct-region-execution)
+   requires every compiled module to be submitted, installed and live.
+   The diagnostic scanner counts visits without priming lookups. It
+   cannot authorize different exception semantics. The extra display
+   trace maps worker submissions onto the guest interval with two page
+   clock samples. Guest pictures, canvas submissions and physical display
+   refreshes are distinct measurements.
+
 ### Compiler and execution research
 
 Keep compiler policy fixed while comparing hosts. Separate changes to
@@ -561,9 +590,10 @@ the engine revision from changes to scheduling or generated code.
    frequency, restart latency and fresh picture delivery under contention
    before enabling any dispatch shortcut by default.
 2. **Preserve region eligibility checks.** The [standalone measurements](BENCHMARK.md#what-the-regions-ran)
-   show that installation counts alone cannot predict execution. Neither
-   engine-linked host installs ahead-of-time regions. Preserve exception
-   behavior and cache identity when evaluating an adapter.
+   show that installation counts alone cannot predict execution. The
+   [direct measurements](BENCHMARK.md#phase-5c-direct-region-execution)
+   reproduce that gap. Preserve exception behavior and cache identity
+   when evaluating any new mode.
 3. **Preserve link validation.** A generated continuation still needs
    the current link. The pinned block cache can rewrite a cell's entry
    through `WriteLinkBlock` without advancing the invalidation epoch.

@@ -427,6 +427,48 @@ to estimate the dispatch opportunity. The register counts use every
 eligible continuation, including overlaps. See the
 [definitions and limits](../../ARCHITECTURE.md#phase-5b-compiler-measurements).
 
+### Compare direct region execution
+
+Use the [direct region build](../../browser/README.md#experimental-region-compilation)
+and the same raw disc, state, private `OUT` directory and CPU affinity
+rules as the standalone test above. Set `GAMECUBE_DISC` and
+`GAMECUBE_STATE` for each scene. On the Linux hardware WebGPU setup
+use `DOLPHIN_LINUX_GPU=1`. Record and verify the inputs and staged
+engine digests before and after each replay. Run serially.
+
+```sh
+npm run build:direct-regions
+npm run build:browser-dispatch -- region-modes regions both
+node test/guest-oracle.mjs --direct both regions region-modes
+
+direct_region_trial() {
+  BENCH_PROFILE=guest BENCH_TRACE=1 BENCH_HOLD_A=1 BENCH_PICTURES=1 \
+    BENCH_CONTROL=sync-idle BENCH_VARIANT="$1" BENCH_REGIONS="$2" \
+    taskset -c 2,3 node test/benchmark.mjs direct > "$OUT/$3.json"
+}
+direct_region_trial region-modes diagnostic modes
+direct_region_trial regions diagnostic diagnostic
+direct_region_trial regions off off-1
+direct_region_trial regions on on-1
+direct_region_trial regions on on-2
+direct_region_trial regions off off-2
+node test/compare-regions.mjs "$OUT/off-1.json" "$OUT/on-1.json" \
+  "$OUT/on-2.json" "$OUT/off-2.json" "$OUT/diagnostic.json" "$OUT/modes.json"
+```
+
+Reverse the order of the two pairs for the second scene. Keep the arguments
+to the comparison in the order shown. The off and on trials use the same
+probe engine with combined dispatch and exits. Preparation precedes restore.
+Use only the two diagnostic runs for region coverage and scanner counts.
+They intentionally omit speed. The oracle checks individual compiled
+programs, leaving full region transitions to separate verification.
+
+For a separate pair, prefix each timing invocation with `BENCH_DISPLAY=1`
+and use fresh output names. Inspect `profile.display` for canvas submissions
+and reported drops during the 1,440 fields. Substitute the pair in the same
+order in the comparison to recheck eligibility. Keep these runs separate
+from the primary timings. The ordinary profile includes warmup.
+
 ### Compare timer policies
 
 Use the local disc, raw state and hardware setup above. Build the direct

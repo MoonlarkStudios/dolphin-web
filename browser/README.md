@@ -34,6 +34,34 @@ publication before the digest is written.
 See [the comparison runner](../test/desktop/README.md#include-the-direct-browser-host)
 for measuring both players on the same save.
 
+## Experimental region compilation
+
+With Rust and the `wasm32-unknown-unknown` target installed (tested on
+1.93.0), run these from the root after the setup above.
+
+```sh
+npm run build:direct-regions
+npm run demo:direct-regions
+```
+
+Only this separate `libretro-build/host-regions/` build attempts to
+compile groups of guest functions from the mounted raw ISO or GCM.
+Use a browser with Wasm tail calls. A compressed RVZ can still play
+using ordinary dispatch. Preparation runs again for each new session.
+There is no persistent region cache. In the [two measured scenes](../BENCHMARK.md#phase-5c-direct-region-execution)
+preparation took 5.6–7.7 seconds and submitted 138–152 MiB of code and
+metadata. Expect additional memory use for translation and compiled code.
+
+The experimental build adds `game.metrics().regions`. It starts in
+`preparing`. A `ready` report means preparation finished and submitted
+at least one module. The CPU separately checks which entries can run.
+Inspect `declined`, `invalid` and `stale` for skipped submissions.
+`fallback` and `failed` leave region execution disabled.
+
+Run `npm run test:direct-regions` with `GAMECUBE_DISC` set to a supported
+raw image and again with an RVZ to check both paths. For controlled
+timings use the [direct replay protocol](../test/desktop/README.md#compare-direct-region-execution).
+
 ## Runtime ownership
 
 - The [frame](frame.js) owns the audio context, four shared controller

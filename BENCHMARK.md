@@ -2,14 +2,139 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5C direct region execution
+
+**Keep the [direct region build](browser/README.md#experimental-region-compilation)
+opt-in.** A reached real time in both orders with about half the
+emulation-thread CPU time. The presenter dropped more frames and
+early audio underruns increased. B spent only 6.31% of active guest
+cycles in regions and had no repeatable elapsed-time improvement.
+
+### Direct timing pairs
+
+We ran the [direct replay protocol](test/desktop/README.md#compare-direct-region-execution)
+with the same two saves, raw disc contents, held input and clock and
+arithmetic settings as Phase 5B. Each process used a fresh Chromium
+145 with hardware WebGPU and two logical CPUs on separate physical
+cores. We checked the disc and state file identities and engine digests
+around each replay. F ran off then on, R ran on then off. The sequence
+was A F, B R, B F, A R.
+
+Both timing arms used the same instrumented engine with combined
+block dispatch and fast exits. The worker paced fields with full idle
+synchronization. The uninstrumented demo uses ordinary engine dispatch
+and was tested for session behavior separately. Preparation preceded
+restore. We excluded 300 warmup fields from CPU and wall time. Each
+of six periods produced 240 fresh guest pictures in all 16 replays
+including diagnostics and display trials. Matching counts cannot
+establish pixel, audio or full architectural state equivalence.
+
+CPU is time scheduled on the emulation thread. Wall covers 24.024
+emulated seconds. P99 and slow counts refer to field intervals, with
+a slow threshold of two nominal fields (33.37 ms). Gaps count canvas
+submission intervals above 50 ms. Gaps, presenter drops and audio
+underruns include warmup. Late counts underruns after the first five
+seconds of the audio observation.
+
+| Scene | Order | Regions | CPU s | Wall s | Real time % | P99 ms | Slow | Gaps | Drops | Audio | Late |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | off | 25.811 | 29.664 | 80.99 | 29.43 | 6 | 35 | 4 | 74 | 0 |
+| A | F | on | 13.152 | 24.014 | 100.04 | 24.28 | 2 | 25 | 59 | 228 | 0 |
+| A | R | on | 13.257 | 24.019 | 100.02 | 25.02 | 0 | 23 | 84 | 256 | 0 |
+| A | R | off | 25.891 | 29.877 | 80.41 | 28.69 | 3 | 40 | 1 | 74 | 0 |
+| B | F | off | 21.692 | 24.758 | 97.04 | 30.13 | 7 | 18 | 51 | 11 | 0 |
+| B | F | on | 21.635 | 24.915 | 96.42 | 30.08 | 10 | 11 | 70 | 0 | 0 |
+| B | R | on | 21.833 | 24.791 | 96.91 | 30.01 | 8 | 17 | 73 | 31 | 0 |
+| B | R | off | 21.954 | 25.242 | 95.17 | 30.69 | 10 | 21 | 57 | 31 | 0 |
+
+In A, CPU time fell 49.04% in F and 48.80% in R. Wall time fell
+19.05% and 19.61%. The direct host paces the guest, so reaching 100%
+here says little about uncapped headroom or native parity. In B, CPU
+time fell 0.26% and 0.55%. Elapsed time rose 0.64% in F and fell 1.79%
+in R. Two pairs cannot establish a small speedup.
+
+### Canvas submissions during the measured fields
+
+A separate on-first pair in A and off-first pair in B captured drop
+counters on each canvas submission. Two page marks mapped worker
+timestamps to the trace clock. The measured offset changed by at most
+0.003 ms. We used the last submission at or before each guest boundary
+and attributed drops to the first submission reporting them. Prior
+counts drops between the initial post-restore reading and field zero.
+New counts submissions with a fresh guest tag. Gaps include the edges
+of the measurement window.
+
+| Scene | Regions | New | New/s | P99 ms | Longest ms | Gaps above 50 ms | Drops | Prior |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | on | 1287 | 53.58 | 36.34 | 52.59 | 6 | 81 | 10 |
+| A | off | 1346 | 45.82 | 50.27 | 68.91 | 14 | 1 | 0 |
+| B | off | 1330 | 53.13 | 35.82 | 53.69 | 6 | 63 | 7 |
+| B | on | 1337 | 54.58 | 35 | 52.56 | 3 | 62 | 5 |
+
+A submitted more new pictures per second with fewer long gaps, but
+fewer pictures over the whole replay. The presenter reported 81
+drops during play and another 10 beforehand. The gap between guest output
+and canvas submissions also includes work outside the drop counter.
+These samples do not measure physical display refresh or prove the
+cause of missing submissions. Treat the single pair as a diagnostic.
+
+### Installed work and actual execution
+
+The [session adapter](ARCHITECTURE.md#phase-5c-direct-region-adapter)
+uses the pinned translator and a [Rust transfer limit](compiler/audit/memory.md#direct-region-transfers).
+Every enabled run deferred six plan items, submitted all compiled
+modules and kept every submission live. No queue decline, CPU refusal,
+stale submission or module drop was reported. Preparation times come
+from the two enabled timing runs. Installation can overlap preparation.
+Transferred MiB include metadata. Code MiB sum installed Wasm payloads.
+Neither figure measures VM memory.
+
+| Scene | Preparation s | Installation ms | Modules | Mapped PCs | Transfer MiB | Code MiB | Region cycles | Non-idle share |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 5.57–5.73 | 383–392 | 143 | 149,711 | 137.57 | 136.73 | 5,228,916,923 | 97.66% |
+| B | 7.63–7.66 | 460–468 | 207 | 220,910 | 152.45 | 151.21 | 260,603,526 | 6.31% |
+
+Separate diagnostic runs counted guest downcount consumed inside
+regions including chains. We divided by total downcount minus idle
+skips. Both shares agree with the [standalone measurements](#what-the-regions-ran).
+There were zero outer mode refusals in A. Every one of B's 297,182
+outer mode refusals had both MSR.FE0 and MSR.FE1 set.
+
+### Floating-point exception modes
+
+A [second diagnostic](test/guest-region.h) counted visits inside the
+block scanner, including internal links missed by the outer check.
+It looked up PCs in the live map without verifying code or priming a
+lookup. Visits can repeat at one address and carry different cycle costs.
+
+* A recorded 1,892,263 visits and none had either FE bit set.
+* In B, 607,429,801 of 607,809,085 visits had at least one FE bit set.
+  Of these, 603,131,685 passed the other observed entry restrictions
+  and had no pending CPU exception. At 596,216,106 visits the PC mapped
+  to a live region. Only 126,370,456 of those visits found a region
+  already verified.
+* At the mapped visits, no FPSCR exception enable or FEX bit was set.
+  There were 296,417,105 visits without a full Wasm block descriptor,
+  63,798,541 with a full descriptor reporting FP instructions and
+  236,000,460 with a full descriptor reporting none.
+
+The [pinned emitter](compiler/audit/wasm.md#region-compiler) assumes
+the FE bits were checked before executing generated FP code. A clean
+FPSCR sample at entry gives no guarantee about a later instruction.
+Keep that restriction. A next experiment could measure safe spans
+ending before an FPU instruction or a change to MSR or FPSCR. Any new
+mode needs distinct compiler identity, validation at entry and on
+linked transfers, and differential tests against Dolphin for exception
+delivery, exit PC, registers, memory, budget and invalidation. The
+current compiled-program oracle does not prove region equivalence.
+
 ## Phase 5B region execution and conditional branches
 
 **Test region support in the direct host behind an experimental flag.**
 In the standalone WebGPU player the inherited region compiler cut
 emulation-thread CPU time by 52.8–53.3% in A and brought uncapped
 throughput above real time.
-In B the timing difference changed sign. Both linked players still use
-the block compiler. The [integer fallthrough census](#could-one-conditional-fallthrough-cover-enough-work)
+In B the timing difference changed sign. The [integer fallthrough census](#could-one-conditional-fallthrough-cover-enough-work)
 found fewer than three removable dispatches per thousand entries in
 either scene. Keep that example for Rust correctness tests and focus
 performance work on coverage, safe memory operations and mode changes.

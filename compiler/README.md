@@ -4,10 +4,10 @@
 The [Phase 5B replays](../BENCHMARK.md#phase-5b-region-execution-and-conditional-branches)
 found too few eligible integer fallthroughs to justify starting a Rust
 backend with that optimization. Keep the branch case as a correctness
-fixture. Dolphin owns analysis, interpretation and execution. The Rust
-[workspace prototype](src/lib.rs) is the first implementation. It
-does not yet translate instructions. Playback and package builds
-remain unchanged.
+fixture. Dolphin owns analysis, instruction translation, interpretation
+and execution. The [experimental direct build](../browser/README.md#experimental-region-compilation)
+uses Rust to bound queue transfers. The [workspace prototype](src/lib.rs)
+remains separate from the live translator.
 
 ## What each backend buys us
 
@@ -65,10 +65,8 @@ fallthrough could remove at most 0.103% and 0.289% of compiled entries
 under the [measured restrictions](../ARCHITECTURE.md#phase-5b-compiler-measurements).
 
 1. Test an opt-in region adapter in the direct host before committing to
-   a new emitter. Verify the build, layout, disc and code identities,
-   limit queued and installed bytes, and preserve ordinary dispatch for
-   unsupported images, stale code or unavailable browser features.
-   The two linked hosts currently install no regions.
+   a new emitter. The [Phase 5C adapter](../ARCHITECTURE.md#phase-5c-direct-region-adapter)
+   limits submitted bytes. Installed memory remains an open measurement.
 2. For B, measure the cost of mode changes and the work reachable
    before the next sensitive instruction. A mode-specific path must
    preserve exception behavior and return to ordinary execution before
@@ -99,11 +97,13 @@ From `compiler/`, use Rust with the `wasm32-unknown-unknown` target and
 Node.js 22 or later. The local audit used Rust 1.93.0 and Node.js 24.
 
 ```sh
-cargo fmt --check
-cargo clippy --locked --offline --all-targets -- -D warnings
+cargo fmt --all --check
+cargo clippy --workspace --locked --offline --all-targets -- -D warnings
 cargo test --locked --offline
 cargo build --locked --offline --release --target wasm32-unknown-unknown --example workspace_probe
 node tests/wasm.mjs
+cargo build --locked --offline --release --target wasm32-unknown-unknown -p region-policy
+node tests/region-policy.mjs
 ```
 
 The [native tests](tests/workspace.rs) cover exact fits, oversized
@@ -111,4 +111,7 @@ requests, failed output, cancellation and reuse. A compile-fail test
 checks the output lifetime. The [Wasm fixture](examples/workspace_probe.rs)
 exports one test function. Its [Node runner](tests/wasm.mjs) checks
 1,369 combinations of sizes, including 32-bit overflow boundaries,
-and verifies zero imports and unchanged memory length.
+and verifies zero imports and unchanged memory length. The separate
+[admission test](tests/region-policy.mjs) checks the production export
+against independent arithmetic over 20,480 cases, including overflow,
+zero-sized jobs and exact limits.
