@@ -171,6 +171,32 @@ compiler. [Timing analysis](test/guest-admission.mjs) connects worker turns
 to guest stops by sequence number. It measures elapsed intervals and
 cannot distinguish scheduler preemption from work on the host thread.
 
+## Phase 4H guest work and repeated pictures
+
+The [direct profiling build](test/guest-pictures.h) reuses the pinned
+port's swap ring. Each VI output gets an ID on the CPU thread. A queued
+swap carries that ID to the video thread, which records its progress
+through the command FIFO and the presenter's decision. At each field
+boundary the guest samples the latest output ID, the published ring head,
+block count, skipped idle cycles and an atomic count of XFB copy events.
+The guest reads the completed prefix after measurement. The test requires
+a fresh browser and one restore so the ring cannot wrap.
+
+The [reader](test/guest-pictures.mjs) matches swaps by output ID. It
+rejects missing IDs, torn records, unknown FIFO distances and counts
+inconsistent with the independent presentation counter. A field with no
+output and a swap still pending at capture end remain separate from
+confirmed duplicates. CPU attribution uses the interval containing
+scanout. A game may have started work for that picture much earlier.
+The [trace](test/guest-trace.mjs) also summarizes adjacent fields.
+
+The test runner owns the [diagnostic controls](test/desktop/README.md#trace-repeated-pictures).
+It verifies the probe's symbol map locally and selects the emulation
+pthread by browser context, entry URL and active execution loop. Only
+the local comparison can wrap the module factory to request idle
+synchronization. Dolphin reports the effective setting after restore.
+The ordinary host, engine ABI and Libretro adapter remain unchanged.
+
 ### Compiler and execution research
 
 Keep compiler policy fixed while comparing hosts. Separate changes to

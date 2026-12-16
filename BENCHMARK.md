@@ -2,6 +2,141 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4H guest work and repeated pictures
+
+**Keep idle synchronization opt-in.** Under two-core contention, scene A
+consistently repeated pictures while the guest did less work. Waiting
+for the video thread before skipping idle time restored all 1,440 fresh
+pictures in both orders, at 80.03% and 81.55% of real time. The guest executed
+more blocks and spent more time waiting for the video thread.
+
+### Method
+
+[Reproduction steps](test/desktop/README.md#trace-repeated-pictures)
+use the same [two checkpoints and machine](#phase-4a-desktop-comparison)
+as Phase 4G, Chromium 145, direct WebGPU with audio, the regular timer
+and the combined dispatch and exit probe. Each run used a fresh browser,
+300 warmup fields and six periods of 240 fields. All 16 captures matched
+input, guest clock spans and arithmetic against the previous replays.
+The measured runs had no WebGPU readbacks, skipped draws, missing pipelines
+or missing bind groups.
+
+The [picture trace](ARCHITECTURE.md#phase-4h-guest-work-and-repeated-pictures)
+joins CPU work to the VI output requested in each field. The video thread
+may process that output later. Both checkpoints produced one output per field.
+No swaps remained pending at capture end. The port's harness also enables
+extra timing and graphics tags. Treat these as diagnostics on one machine. The maximum
+difference between guest and Chromium elapsed clocks at a field boundary
+was 4.56 ms. Native intervals classify slow fields over 33.4 ms.
+
+### When pictures repeated
+
+Each scene ran once per configuration with thread tracing and once with
+additional V8 stack sampling. A used tracing alone first on two cores
+and second on all CPUs. B used the opposite order. CPU columns give average
+guest thread milliseconds per source field. Behind counts repeated
+pictures where the video thread had yet to process all commands through
+the output's FIFO target. Held is the subset where Dolphin explicitly
+kept the last picture to avoid showing an older buffer. Late counts
+repeats whose swap record was still unpublished at the source field
+boundary. The presentation callback can finish before publication.
+These categories overlap. Fresh behind counts the same FIFO condition
+for fresh pictures. This measures progress through the software queue.
+Physical GPU utilization was not measured.
+
+| Scene | CPUs | Probe | Fresh | Repeats | Behind | Held | Late | Fresh behind | Fresh CPU ms | Repeat CPU ms | Slow | Picture check |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| A | 24 | Trace | 1365 | 75 | 30 | 0 | 0 | 443 | 16.80 | 17.59 | 5 | Pass |
+| A | 24 | V8 | 1366 | 74 | 32 | 0 | 1 | 453 | 16.87 | 16.72 | 5 | Pass |
+| A | 2 | Trace | 1158 | 282 | 177 | 55 | 81 | 487 | 15.86 | 9.64 | 63 | Fail |
+| A | 2 | V8 | 1129 | 311 | 180 | 70 | 79 | 458 | 15.91 | 10.70 | 52 | Fail |
+| B | 24 | Trace | 1440 | 0 | 0 | 0 | 0 | 5 | 15.53 | — | 2 | Pass |
+| B | 24 | V8 | 1440 | 0 | 0 | 0 | 0 | 5 | 15.33 | — | 2 | Pass |
+| B | 2 | Trace | 1435 | 5 | 5 | 0 | 2 | 15 | 15.07 | 1.16 | 5 | Pass |
+| B | 2 | V8 | 1438 | 2 | 2 | 0 | 0 | 21 | 15.65 | 1.27 | 7 | Pass |
+
+In A on two cores the guest also did less work in the field **before**
+a repeat. The trace-only run showed 11.04 ms of CPU there, versus
+15.52 ms before fresh output. Only 5 of 281 fields preceding repeats
+were slow, while 37 of 282 fields following repeats were slow. In the
+sampled run those counts were 1 of 310 before and 23 of 310 after.
+Neighbor counts omit the ends of the capture. This makes a simple
+explanation based on a long preceding CPU stall unlikely.
+
+The repeat fields in A on two cores averaged 132 thousand guest blocks
+and 6.22 million idle cycles in the trace-only run. Fresh fields averaged
+222 thousand blocks and 4.90 million idle cycles. Observed XFB copy events
+averaged 0.46 versus 0.89 per field. The video thread can process a copy
+for another output during that time. With all CPUs available, A repeated
+74–75 pictures with no explicit holds and much smaller differences in CPU
+work. The evidence implicates idle skips and video progress under pressure.
+It cannot explain every repeated picture.
+
+### Execution costs
+
+V8 estimates below are percentages of measured guest thread CPU.
+Each field's CPU budget after entry is split across samples. Unknown
+includes intervals without samples. Omitted categories include JIT,
+timing, other helpers and work before interpreter entry. Sampling can
+perturb timing, especially under contention.
+
+| Scene | CPUs | Samples | Fields without samples | Generated code % | Dispatch % | Lookup % | FP helpers % | Memory % | Interpreter % | Unknown % |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 24 | 23118 | 1 | 55.7 | 22.9 | 6.3 | 0.3 | 4.2 | 3.6 | 1.8 |
+| A | 2 | 16979 | 53 | 54.1 | 22.4 | 6.2 | 0.3 | 2.8 | 3.2 | 5.0 |
+| B | 24 | 20978 | 0 | 32.9 | 27.6 | 4.8 | 14.0 | 7.6 | 6.1 | 1.8 |
+| B | 2 | 18479 | 0 | 32.7 | 25.5 | 4.9 | 14.8 | 5.9 | 5.8 | 3.3 |
+
+In two-core A, estimated generated-code time was 5.62 ms per repeated
+field versus 8.66 ms per fresh field. Dispatch took 2.30 versus 3.59 ms.
+Neither category showed a spike on repeats. B had very few repeats and
+spent a larger fraction of CPU on floating-point helpers.
+
+### Waiting before skipping idle cycles
+
+Eight further two-core runs used thread tracing without V8 sampling.
+The first pair for A turned synchronization on then off. B ran off then
+on. The second pair reversed each order. The runner confirmed Dolphin's
+effective setting and zero internal throttle. The normal host clock kept
+running. Flush measures time in Dolphin's GPU flush waits. CPU is total
+emulation-thread time. Copies count video-thread XFB copy events. Audio
+counts short worklet callbacks including warmup. Several callbacks can
+belong to one gap.
+
+| Scene | Sync and pair | Fresh | Speed % | Slow | Repeats | Behind | Held | Copies | Flush ms | Blocks M | CPU ms | Audio | After 5 s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | Off 1 | 1108 | — | 71 | 332 | 198 | 88 | 1115 | 0 | 286 | 21044 | 23 | 0 |
+| A | On 1 | 1440 | 80.03 | 3 | 0 | 0 | 0 | 1440 | 1086 | 363 | 26139 | 82 | 0 |
+| A | Off 2 | 1135 | — | 67 | 305 | 192 | 77 | 1143 | 0 | 286 | 20501 | 0 | 0 |
+| A | On 2 | 1440 | 81.55 | 2 | 0 | 0 | 0 | 1440 | 1071 | 363 | 25691 | 73 | 0 |
+| B | Off 1 | 1431 | 99.54 | 9 | 9 | 9 | 0 | 1431 | 0 | 324 | 21285 | 0 | 0 |
+| B | On 1 | 1440 | 97.72 | 7 | 0 | 0 | 0 | 1440 | 701 | 322 | 21514 | 35 | 0 |
+| B | Off 2 | 1432 | 98.29 | 6 | 8 | 8 | 0 | 1432 | 0 | 324 | 21654 | 0 | 0 |
+| B | On 2 | 1440 | 95.94 | 7 | 0 | 0 | 0 | 1440 | 691 | 322 | 21625 | 31 | 0 |
+
+All four unsynchronized two-core A captures missed the existing minimum
+of 216 fresh pictures in every 240-field period. They stay excluded from
+speed comparisons. With synchronization the guest executed about 77
+million more blocks in both pairs. Its extra thread CPU time exceeded
+five seconds per replay, while measured flush waits totaled roughly
+1.1 seconds. These clocks can overlap. A lower slow-field count can
+coexist with sustained playback below real time.
+
+In B, synchronization recovered nine and eight pictures and reduced
+speed in both orders. Both games showed short audio callbacks near
+restore with synchronization. No run reported a shortage after the
+first five seconds. These counts alone cannot establish audible quality.
+
+One separate two-core smoke test combined sampling with synchronization
+in A. It recorded 22,045 guest samples and 1,440 fresh pictures. This
+verifies worker selection through the module wrapper. The trial is
+excluded from both comparisons.
+
+The next experiment should limit how far the guest can advance past
+outstanding graphics work. Compare that against both controls, retaining
+the same period checks and measuring controller response, audio and
+fresh pictures per wall second before changing defaults.
+
 ## Phase 4G field scheduling
 
 **Keep the regular timer.** Carrying an extra field of lateness reduced
@@ -1483,6 +1618,9 @@ The whole recording also includes `slowResumed` for slow intervals starting at a
 The trace cannot distinguish a thread waiting to be scheduled from one waiting on a lock. Time before a resume includes the effects of normal pacing. It cannot be treated as time a different scheduling policy would recover.
 
 ### Sampling CPU time inside Dolphin
+
+For the direct browser host, follow the [picture trace instructions](test/desktop/README.md#trace-repeated-pictures).
+The commands below cover the two other browser players.
 
 Use the [guest build](#profiling-by-emulated-field) and the same local disc and checkpoint for both commands. Rebuild older guest packages to include the digests of both symbol maps. Keep the trace-only run as a control and repeat in reverse order.
 

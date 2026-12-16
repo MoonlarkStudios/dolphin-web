@@ -4,6 +4,8 @@ An experimental TypeScript library for running local GameCube discs in the brows
 
 The [browser host design](ARCHITECTURE.md) describes how Dolphin's execution and state handling are shared between a direct browser player and Libretro.
 
+**Phase 4H** — The [picture trace](test/desktop/README.md#trace-repeated-pictures) connects guest CPU work to the picture selected for each video output. On two cores, synchronizing graphics before idle skips [restored all 1,440 pictures](BENCHMARK.md#phase-4h-guest-work-and-repeated-pictures) in scene A at 80–82% of real time. The setting stays experimental.
+
 **Phase 4G** — A [shared field clock](platform/field-clock.h) separates timing policy from worker scheduling and guest execution. Native and WASM decisions are checked in CI. [Paired browser trials](BENCHMARK.md#phase-4g-field-scheduling) found that catching up after late turns helped one scene under contention and hurt another. Recovery stays in the profiling build.
 
 **Phase 4F** — The [direct browser probes](test/desktop/README.md#compare-direct-dispatch-and-block-exits) test direct block dispatch and faster block exits separately and together. The [combined build](BENCHMARK.md#phase-4f-direct-dispatch-and-block-exits) reached 97.59–98.12% of real time in scene A and 100% in B. Slow fields increased in A, so both changes remain experimental.
