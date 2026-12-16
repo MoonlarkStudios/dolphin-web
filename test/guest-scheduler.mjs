@@ -85,9 +85,13 @@ export async function startGuestScheduler(session) {
   if (process.platform !== 'linux') throw Error('Guest scheduler tracing requires Linux procfs');
   const {processInfo} = await session.send('SystemInfo.getProcessInfo');
   const tasks = new Map();
+  // taskset also covers Node. Account for the sampler's synchronous
+  // work over the entire capture, including polls outside the VI window.
+  let polls = 0, pollCpuUs = 0;
   const buffer = Buffer.alloc(16384);
   const read = fd => buffer.toString('utf8', 0, readSync(fd, buffer, 0, buffer.length, 0));
   function poll() {
+    const before = process.threadCpuUsage();
     for (const [key, task] of tasks) {
       try {
         task.samples.push(snapshot(read, task));
@@ -98,6 +102,9 @@ export async function startGuestScheduler(session) {
         tasks.delete(key);
       }
     }
+    const cost = process.threadCpuUsage(before);
+    pollCpuUs += cost.user + cost.system;
+    ++polls;
   }
   const files = path => {
     try { return readdirSync(path); } catch { return []; }
@@ -136,7 +143,7 @@ export async function startGuestScheduler(session) {
     report(first, last) {
       if (timer) throw Error('Incomplete guest scheduler capture');
       const task = guestTask(tasks.values(), first, last);
-      return schedulerBounds(task.samples, first, last);
+      return {...schedulerBounds(task.samples, first, last), polls, pollCpuMs:pollCpuUs / 1000};
     }
   };
 }

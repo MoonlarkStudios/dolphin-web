@@ -88,17 +88,22 @@ function launchSuite(out, inputs, variant, schedule) {
   }
   mkdirSync(out, {mode:0o700});
   const digests = {};
-  const results = compare((scene, arm) => {
+  const results = compare((scene, arm, suffix = '', cpus) => {
     function verify() {
       if (frozenBuild(variant) !== manifest.build) throw Error('Playback build changed');
       return sources.get(scene)();
     }
     const env = playbackEnv(process.env, arm, ...verify(), manifest.order === 'diagnostic');
-    const child = spawnSync(process.execPath, ['test/benchmark.mjs','direct'],
+    const command = [process.execPath, 'test/benchmark.mjs','direct'];
+    if (cpus) {
+      env.BENCH_SCHEDULER = '1';
+      command.unshift('taskset', '-c', cpus);
+    }
+    const child = spawnSync(command[0], command.slice(1),
       {env, encoding:'utf8', stdio:['ignore','pipe','inherit'], timeout:600000});
     if (child.error || child.status !== 0) throw Error('Playback failed for ' + scene + ' ' + arm);
     verify();
-    const file = scene + '-' + arm + '.json';
+    const file = scene + '-' + arm + suffix + '.json';
     digests[file] = createHash('sha256').update(child.stdout).digest('hex');
     writeFileSync(join(out, file), child.stdout, {flag:'wx', mode:0o600});
     return JSON.parse(child.stdout);
@@ -111,7 +116,8 @@ function readManifest(out) {
   const manifest = JSON.parse(readFileSync(join(out, 'suite.json')));
   const {variant, build, digests, inputs} = manifest;
   if (variant === 'region-msr' &&
-      (Object.keys(manifest).length !== 6 || typeof inputs !== 'string' || !/^[0-9a-f]{64}$/.test(inputs)))
+      (Object.keys(manifest).length !== (manifest.order === 'scheduler' ? 7 : 6) ||
+        typeof inputs !== 'string' || !/^[0-9a-f]{64}$/.test(inputs)))
     throw Error('Invalid compiler manifest');
   if (typeof build !== 'string' || !/^[0-9a-f]{64}$/.test(build))
     throw Error('Missing playback build identity');
@@ -126,8 +132,10 @@ export function checkSuite(out, manifest = readManifest(out), msr) {
   // Check the recorded sequence before comparing results in the claimed order.
   const recorded = Object.keys(digests);
   let index = 0;
-  const results = compare((scene, arm) => {
-    const file = scene + '-' + arm + '.json';
+  if (manifest.order === 'scheduler' && new Set(Object.values(digests)).size !== recorded.length)
+    throw Error('Reused scheduler report');
+  const results = compare((scene, arm, suffix = '') => {
+    const file = scene + '-' + arm + suffix + '.json';
     if (!Object.hasOwn(digests, file)) throw Error('Missing playback report digest');
     if (manifest.variant === 'region-msr' && file !== recorded[index++])
       throw Error('Compiler report order differs from the declared pass');
@@ -170,8 +178,10 @@ function main([cmd, ...args]) {
   }
   if (cmd === 'run-msr-diagnostic' && args.length === 3 && ['D','ABCDE'].includes(scenes))
     return launchSuite(out, inputs, 'region-msr', {order:'diagnostic', scenes});
+  if (cmd === 'run-scheduler' && args.length === 4)
+    return launchSuite(out, inputs, 'region-msr', {order:'scheduler', scenes:'ABCDE', affinity:args.slice(2)});
   throw Error('Use run|run-audio|run-msr|run-msr-reverse OUT INPUTS, run-msr-diagnostic OUT INPUTS D|ABCDE, ' +
-    'check OUT or check-msr FORWARD REVERSE [DIAGNOSTIC]');
+    'run-scheduler OUT INPUTS TWO_CPUS FOUR_CPUS, check OUT or check-msr FORWARD REVERSE [DIAGNOSTIC]');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
