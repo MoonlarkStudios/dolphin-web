@@ -2,6 +2,7 @@
 // Local build check: node test/guest-oracle.mjs swap fp
 import assert from 'node:assert/strict';
 import {frameCases, checkFrame, entryLoads} from './guest-frame.mjs';
+import {checkMultiBlock} from './guest-multiblock.mjs';
 import {mkdtempSync, readFileSync, rmSync, symlinkSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -297,6 +298,7 @@ async function check(name, fused, variant, reference) {
   let branchesChecked = false;
   for (const fprf of [false, true]) {
     core.setFprf(fprf);
+    if (direct && name === 'both') checkMultiBlock(core, fused, fprf);
     for (const {name:probe, program, state, vector, nextPC, frame, baselineCalls = 3, guardedCalls} of cases(fused)) {
       const label = name + ' ' + probe + ' fprf=' + fprf;
       core.compileWithFp(vector === 0x800);
