@@ -59,7 +59,8 @@ if (syncBudgetUs && (!pictures || control !== undefined || recovery))
   throw Error('Use BENCH_SYNC_US with a direct picture trace, regular timer and no other control');
 const variantName = process.env.BENCH_VARIANT;
 const variant = guestVariant(variantName, {guest, targets, control});
-const regions = regionMode(process.env.BENCH_REGIONS, {variant, control, traceGuest, sampleCpu});
+const regions = regionMode(process.env.BENCH_REGIONS, {variant, control, traceGuest, sampleCpu, pictures, recovery});
+const directRegions = variant?.build === 'direct-regions';
 const joinPolicy = process.env.BENCH_JOIN_POLICY;
 if (joinPolicy !== undefined && (!variant?.joined || !pictures || control !== 'sync-idle' ||
     recovery || sampleCpu))
@@ -102,6 +103,7 @@ async function startStandalone({renderer, holdA}) {
     canvas:document.querySelector('#view iframe').contentDocument.querySelector('#screen'),
     restore:bytes => game.importState(bytes),
     ticks:() => game.metrics().ticks,
+    regions:() => game.metrics().regions,
     stick(x) {
       const buttons = holdA ? ['A'] : [];
       if (x) buttons.push(x > 0 ? 'STICK_RIGHT' : 'STICK_LEFT');
@@ -170,11 +172,12 @@ async function startRetroArch({holdA, stability}) {
 // Only the loopback Playwright context can substitute the instrumented
 // engine. Never serve it through the direct demo.
 function directAssets() {
-  checkStagedTimer();
+  checkStagedTimer(undefined, directRegions);
   const {js, wasm, symbolMap} = browserEngine(true, variantName);
   const symbols = sampleCpu && parseGuestSymbols(symbolMap.toString());
   const headers = {'Cross-Origin-Embedder-Policy':'require-corp', 'Cache-Control':'no-store'};
   const setup = 'globalThis.dolphinGuestTrace=' + traceGuest + ';globalThis.dolphinRecovery=' + recovery +
+    ';globalThis.dolphinRegionDiagnostic=' + (regions === 'diagnostic') +
     ';globalThis.dolphinPictures=' + pictures + ';globalThis.dolphinSyncBudgetUs=' + syncBudgetUs +
     ';globalThis.dolphinJoinPolicy=' + joinPolicyCode(joinPolicy) + ';\n';
   const body = Buffer.concat([Buffer.from(setup), js]);
@@ -183,6 +186,9 @@ function directAssets() {
     [directEntry, script],
     ['/player/engine.wasm', {body:wasm, headers, contentType:'application/wasm'}]
   ]);
+  if (directRegions && regions === 'off')
+    assets.set('/player/region-build.js', {headers, contentType:'text/javascript',
+      body:'export const beginRegions = null;'});
   if (control === 'sync-idle') {
     // Pass the fork's existing module option before CoreInit. Keep both
     // the generated glue and the ordinary runtime unchanged. The probe
@@ -215,7 +221,7 @@ async function trial(target, url, browser) {
   // Give both arms an identical cold preparation, then open a fresh player
   // on the same origin so that the warm trial sees the cached modules.
   let cold;
-  if (regions) {
+  if (regions && !directRegions) {
     const seed = await ctx.newPage();
     seed.on('pageerror', error => errors.push(error.message));
     await seed.addInitScript(observeStandalone, control);
@@ -235,7 +241,7 @@ async function trial(target, url, browser) {
     if (errors.length) throw Error(errors[0]);
   }
   const page = await ctx.newPage();
-  if (regions) await page.addInitScript(setRegionPolicy, regions !== 'off');
+  if (regions && !directRegions) await page.addInitScript(setRegionPolicy, regions !== 'off');
   if (linked && traceGuest) await page.addInitScript(() => { window.dolphinGuestTrace = true; });
   if (guest && guestControls.has(control))
     await page.addInitScript(value => { window.dolphinGuestControl = value; }, guestControls.get(control));
@@ -287,7 +293,14 @@ async function trial(target, url, browser) {
   const {backingStorageSize} = await cdp.send('Runtime.getHeapUsage');
   const write = await page.evaluate(() => window.discWrite);
   if (linked && write?.bytes !== statSync(disc).size) throw Error('Disc write not observed');
-  const warm = regions && regions !== 'off' ? await waitForRegions(page, false) : undefined;
+  let prepared;
+  if (directRegions && regions !== 'off') {
+    await page.waitForFunction(() => window.scene.regions()?.state &&
+      window.scene.regions().state !== 'preparing', undefined, {timeout:180000});
+    prepared = await page.evaluate(() => window.scene.regions());
+    if (prepared.state !== 'ready') throw Error('Direct region preparation ' + prepared.state);
+  }
+  const warm = regions && regions !== 'off' && !directRegions ? await waitForRegions(page, false) : undefined;
   if (!warm) await page.waitForTimeout(3000);
   // The FIFO reads this atomic setting on every idle loop, including after restore.
   if (gpuBudgets.has(control)) await page.evaluate(setGpuBudget, gpuBudgets.get(control));
@@ -305,7 +318,7 @@ async function trial(target, url, browser) {
   return {
     target, browser:browser.version(), bootMs, holdA, ...(control && {control}),
     ...(variantName && {variant:variantName}),
-    ...(regions && {preparation:{mode:regions, cold, warm}}),
+    ...(regions && {preparation:{mode:regions, cold, warm, prepared}}),
     ...(!linked && target !== 'direct' && {optionalCacheAbsent}),
     ...(linked && {discShared:write.shared, discWriteMs:Math.round(write.ms*100)/100,
       startupBackingMiB:Math.round(backingStorageSize/1048576)}),
@@ -380,7 +393,8 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
 }
 
 async function run(target) {
-  const server = await (renderers.has(target) ? serveEmulatorJS() : serve(0, {direct:target === 'direct'}));
+  const server = await (renderers.has(target) ? serveEmulatorJS() :
+    serve(0, {direct:target === 'direct', regions:directRegions}));
   let browser, timer;
   try {
     browser = await chromium.launch(chromiumOptions());

@@ -4,6 +4,37 @@ import {test} from 'node:test';
 import {checkPreparation, checkRegions, regionMode} from './guest-regions.mjs';
 import {standaloneVariants} from '../scripts/guest-variants.mjs';
 import {compareRegions} from './compare-regions.mjs';
+import {guestVariant} from './guest.mjs';
+
+test('the target selects the region binary and only the diagnostic can count scanner modes', () => {
+  const resolve = (name, player) => guestVariant(name, {guest:true, targets:[player], control:'sync-idle'});
+  assert.equal(resolve('regions', 'webgpu').mode, 20);
+  const variant = resolve('regions', 'direct');
+  assert.equal(variant.mode, 21);
+  const opts = {variant, control:'sync-idle', traceGuest:true, pictures:true};
+  for (const mode of ['off', 'on', 'diagnostic']) assert.equal(regionMode(mode, opts), mode);
+  for (const change of [{pictures:false}, {recovery:true}, {traceGuest:false}, {sampleCpu:true},
+    {control:'unlimited'}])
+    assert.throws(() => regionMode('on', {...opts, ...change}), /BENCH_REGIONS/);
+  const scanner = {...opts, variant:resolve('region-modes', 'direct')};
+  assert.equal(scanner.variant.mode, 22);
+  assert.equal(regionMode('diagnostic', scanner), 'diagnostic');
+  for (const mode of ['off', 'on', undefined])
+    assert.throws(() => regionMode(mode, scanner), /BENCH_REGIONS/);
+  assert.throws(() => resolve('region-modes', 'webgpu'), /BENCH_VARIANT/);
+});
+
+test('mode counts describe nested sets and independent FPSCR flags', () => {
+  const modes = {scans:10, fe:8, otherwise:6, mapped:5, verified:1, enabled:4, pending:4, partial:2, fp:3};
+  const row = {...diagnostic(), modes};
+  checkRegions(row, 'diagnostic', true);
+  assert.throws(() => checkRegions(row, 'diagnostic'), /mode counters/);
+  assert.throws(() => checkRegions(diagnostic(), 'diagnostic', true), /mode counters/);
+  for (const change of [{scans:0}, {fe:11}, {otherwise:9}, {mapped:7}, {enabled:6}, {pending:-1},
+    {partial:3}, {fp:4}, {verified:undefined}])
+    assert.throws(() => checkRegions({...row, modes:{...modes, ...change}}, 'diagnostic', true),
+      /mode counters/);
+});
 
 test('region runs require an explicit mode, dedicated core and clean thread trace', () => {
   const opts = {variant:standaloneVariants.get('regions'), control:'unlimited', traceGuest:true};
@@ -102,5 +133,40 @@ test('warm comparisons require opposite orders, matched installs and identical g
     const altered = rows();
     change(altered);
     assert.throws(() => compareRegions(altered));
+  }
+});
+
+test('direct comparisons require full CPU installation and picture traces for both diagnostics', () => {
+  const trial = (mode, index) => {
+    const off = mode === 'off', diag = mode === 'diagnostic', scan = index === 5;
+    const prepared = off ? undefined : {state:'ready', total:9, compiled:7, deferred:2, modules:7,
+      entries:100, codeBytes:1111, bytes:2000, declined:0, stale:0, invalid:0, refused:0, ms:100};
+    const regions = {...(diag ? diagnostic() : snapshots(!off)), hleRefused:0, startHleRefused:0,
+      queued:off ? 0 : 7, startQueued:off ? 0 : 7, live:off ? 0 : 7, startLive:off ? 0 : 7};
+    if (scan) regions.modes = {scans:100, fe:20, otherwise:18, mapped:9, verified:2, enabled:0,
+      pending:0, partial:1, fp:8};
+    return {target:'direct', variant:scan ? 'region-modes' : 'regions', preparation:{mode, prepared},
+      control:'sync-idle', browser:'test', holdA:true, speedPercent:diag ? null : 100,
+      gpu:{direct:true, readbacks:0, missPipe:0, missBg:0, skipDraw:0},
+      guest:{speed:0, mask:1, syncOnIdle:true, dispatch:scan ? 22 : 21, recovery:false, syncBudgetUs:0,
+        fields:1440, warmup:300, hash:1, polls:1, fused:1, newPresents:1440, regions,
+        periods:Array.from({length:6}, () => ({ticks:800000, newPresents:240})),
+        wallMs:100, thread:{all:{cpuMs:50}, admission:{}, pictures:{fresh:{fields:1440},
+          pending:{fields:0}, duplicate:{fields:0}, noOutput:{fields:0}}}}};
+  };
+  const build = () => ['off', 'on', 'on', 'off', 'diagnostic', 'diagnostic'].map(trial);
+  assert.equal(compareRegions(build()).nonIdleRegionPercent, 0);
+  for (const change of [
+    r => r.pop(), r => r[1].preparation.prepared.modules--,
+    r => r[2].guest.thread.pictures.fresh.fields--, r => r[3].guest.thread.pictures.pending.fields++,
+    r => r[4].preparation.prepared.stale++, r => r[5].guest.dispatch--,
+    r => r[0].preparation.prepared = r[1].preparation.prepared,
+    r => r[5].preparation.prepared.bytes++, r => r[3].gpu.readbacks++,
+    r => r[1].preparation.prepared.total++, r => r[4].preparation.prepared.codeBytes--,
+    r => r[1].guest.regions.dropped++, r => r[1].guest.recovery = true
+  ]) {
+    const rows = build();
+    change(rows);
+    assert.throws(() => compareRegions(rows));
   }
 });

@@ -26,10 +26,39 @@ static Snapshot snapshot() {
 static Snapshot start;
 static std::array<u32, 4> guards;
 static bool diagnostic;
+#ifdef DOLPHIN_GUEST_REGION_MODES
+// The outer dispatch misses internal static links. Observe them without
+// priming the lookup cache, changing verification state or reporting PCs.
+static struct {
+  u64 scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp;
+} modes;
+
+static void observe(const PowerPC::PowerPCState& state, bool full, bool uses_fp) {
+  ++modes.scans;
+  if (!state.msr.FE0 && !state.msr.FE1) return;
+  ++modes.fe;
+  if (!state.msr.IR || !state.msr.DR || state.msr.LE || !HID2(state).LSQE ||
+      (state.feature_flags & FEATURE_FLAG_PERFMON) != 0 || (state.xer_so_ov & 2) != 0 ||
+      state.Exceptions != 0)
+    return;
+  ++modes.otherwise;
+  const auto it = s_region_at.find(state.pc);
+  if (it == s_region_at.end() || !s_regions[it->second].live) return;
+  ++modes.mapped;
+  modes.verified += s_regions[it->second].verified;
+  modes.enabled += (state.fpscr.Hex & FPSCR_ANY_E) != 0;
+  modes.pending += (state.fpscr.Hex & FPSCR_FEX) != 0;
+  modes.partial += !full;
+  modes.fp += full && uses_fp;
+}
+#endif
 }  // namespace guest_region
 
 extern "C" void DolphinGuestRegionBegin(int diagnostic) {
   guest_region::diagnostic = diagnostic != 0;
+#ifdef DOLPHIN_GUEST_REGION_MODES
+  guest_region::modes = {};
+#endif
   if (diagnostic) {
     // Requesting a reset alone would leave the first measured slice out.
     DolphinWeb_JitRegionStats(0);
@@ -61,6 +90,14 @@ extern "C" void DolphinGuestRegionFinish() {
   }, int(b.enabled), int(b.chain_enabled), b.installed, b.bytes, b.refused, b.hle_refused,
      b.dropped, b.live, b.mapped, b.queued, b.install_ms);
   if (!guest_region::diagnostic) return;
+#ifdef DOLPHIN_GUEST_REGION_MODES
+  const auto& m = guest_region::modes;
+  EM_ASM({
+    globalThis.dolphinRegions.modes = ({scans:$0, fe:$1, otherwise:$2, mapped:$3,
+      verified:$4, enabled:$5, pending:$6, partial:$7, fp:$8});
+  }, double(m.scans), double(m.fe), double(m.otherwise), double(m.mapped), double(m.verified),
+     double(m.enabled), double(m.pending), double(m.partial), double(m.fp));
+#endif
   const auto& s = s_region_stats;
   const auto& chain = s_region_chain_stats;
   EM_ASM({

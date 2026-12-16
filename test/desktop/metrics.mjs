@@ -49,11 +49,12 @@ export function desktopMetrics(stdout, unlimited) {
   };
 }
 
-const timedProbe = name => browserVariants.has(name) && !browserVariants.get(name).diagnostic;
+const timedProbe = name => browserVariants.has(name) && !browserVariants.get(name).diagnostic &&
+  browserVariants.get(name).build !== 'direct-regions';
 
 export function players(unlimited, variants = [], direct = false) {
   if (direct && unlimited) throw Error('The direct browser host owns field pacing');
-  const known = name => standaloneVariants.has(name) || (direct && timedProbe(name));
+  const known = name => (standaloneVariants.has(name) && name !== 'regions') || (direct && timedProbe(name));
   if (new Set(variants).size !== variants.length || !variants.every(known))
     throw Error('Expected distinct standalone variants or browser variants with --direct');
   // RetroArch budgets VI fields even when Dolphin reports a zero speed cap.

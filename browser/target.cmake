@@ -30,6 +30,9 @@ add_browser_probe(dolphin_browser_probe browser-probe)
 add_browser_probe(dolphin_browser_exit browser-probe-exit DOLPHIN_GUEST_VARIANT DOLPHIN_GUEST_FAST_EXIT=1)
 add_dispatch_probe(block)
 add_dispatch_probe(both DOLPHIN_GUEST_FAST_EXIT=1)
+add_dispatch_probe(regions DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=1)
+add_dispatch_probe(region-modes DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=1
+  DOLPHIN_GUEST_REGION_MODES=1)
 # Change one thing at a time against the combined dispatch and exit control.
 add_dispatch_probe(masked DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_FP_GUARD)
 add_dispatch_probe(lookup DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_FAST_LOOKUP=1)

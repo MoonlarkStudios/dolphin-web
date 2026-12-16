@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Only the instrumented standalone build can request these experiments.
-export function regionMode(mode, {variant, control, traceGuest, sampleCpu}) {
+export function regionMode(mode, {variant, control, traceGuest, sampleCpu, pictures, recovery}) {
+  if (variant?.build === 'direct-regions') {
+    if (control !== 'sync-idle' || !traceGuest || !pictures || sampleCpu || recovery ||
+        !(variant.modes ? mode === 'diagnostic' : ['off', 'on', 'diagnostic'].includes(mode)))
+      throw Error('Use BENCH_REGIONS with the direct sync-idle picture trace and diagnostic for region-modes');
+    return mode;
+  }
   if (mode === undefined && variant?.build !== 'regions') return;
   if (variant?.build !== 'regions' || !['off', 'on', 'diagnostic'].includes(mode) ||
       !['unlimited', 'sync-idle'].includes(control) || !traceGuest || sampleCpu)
@@ -52,11 +57,19 @@ export function checkPreparation(report, cold) {
     throw Error('Missing cold compilation or warm region cache evidence');
 }
 
-export function checkRegions(r, mode) {
+export function checkRegions(r, mode, modes = false) {
   if (!mode && r === undefined) return;
   const on = mode !== 'off', diagnostic = mode === 'diagnostic';
   if (!r || !mode || r.diagnostic !== diagnostic)
     throw Error('Region probe mode mismatch');
+  if (modes !== (r.modes !== undefined)) throw Error('Unexpected region mode counters');
+  if (modes) {
+    const {scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp} = r.modes ?? {};
+    if (!diagnostic || ![scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp].every(count) ||
+        !scans || fe > scans || otherwise > fe || mapped > otherwise ||
+        Math.max(verified, enabled, pending, partial + fp) > mapped)
+      throw Error('Invalid region mode counters');
+  }
   for (const prefix of ['', 'start']) {
     const get = key => r[prefix ? prefix + key[0].toUpperCase() + key.slice(1) : key];
     if (get('enabled') !== on || !get('chainEnabled') ||

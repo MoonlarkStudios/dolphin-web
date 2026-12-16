@@ -17,7 +17,9 @@ export const browserVariants = new Map([
   ['chain', {mode:16, linked:true}],
   ['census', {mode:17, linked:true, diagnostic:true}],
   ['join', {mode:18, linked:true, joined:true}],
-  ['entry', {mode:19, linked:true, joined:true}]
+  ['entry', {mode:19, linked:true, joined:true}],
+  ['regions', {mode:21, linked:true, build:'direct-regions'}],
+  ['region-modes', {mode:22, linked:true, build:'direct-regions', modes:true}]
 ]);
 
 // The builder and differential oracle always include the direct baseline.
@@ -52,11 +54,17 @@ export function verifyProbeSet(names, read = readFileSync) {
 // A probe substitutes the engine only. Stale host scripts could otherwise
 // replay the previous timer policy with a newly linked binary.
 export const timerScripts = ['worker.js', 'control.js', 'runtime.js'];
-export function checkStagedTimer(read = readFileSync) {
-  for (const name of timerScripts) {
-    if (!read('browser/' + name).equals(read('libretro-build/host/' + name)))
+export function checkStagedTimer(read = readFileSync, regions = false) {
+  const host = regions ? 'libretro-build/host-regions/' : 'libretro-build/host/';
+  for (const name of regions ? [...timerScripts, 'regions.js', 'region-session.js', 'region-queue.js'] : timerScripts) {
+    if (!read('browser/' + name).equals(read(host + name)))
       throw Error('Stale direct host. Run npm run build:direct before benchmarking.');
   }
+  if (regions && read(host + 'region-build.js').toString().trim() !== "export {beginRegions} from './regions.js';")
+    throw Error('Stale region entry. Run npm run build:direct-regions.');
+  if (regions && !read(host + 'region-policy.wasm').equals(
+    read('compiler/target/wasm32-unknown-unknown/release/region_policy.wasm')))
+    throw Error('Stale region policy. Run npm run build:direct-regions.');
 }
 
 // Dynamically generated PPC blocks import the same fixed-size shared memory.

@@ -10,7 +10,8 @@ static_assert(DOLPHIN_GUEST_DEAD_LOADS && DOLPHIN_GUEST_COMPACT_FRAME);
     defined(DOLPHIN_GUEST_CR_SELECT) + \
     defined(DOLPHIN_GUEST_DEAD_LOADS) + \
     defined(DOLPHIN_GUEST_COMPACT_FRAME) + \
-    defined(DOLPHIN_GUEST_JOIN) + defined(DOLPHIN_GUEST_CHAIN) > 1 + defined(DOLPHIN_GUEST_CENSUS)
+    defined(DOLPHIN_GUEST_JOIN) + defined(DOLPHIN_GUEST_CHAIN) + \
+    defined(DOLPHIN_GUEST_REGIONS) > 1 + defined(DOLPHIN_GUEST_CENSUS)
 #error Expected an isolated direct CPU experiment
 #endif
 #if defined(DOLPHIN_GUEST_FP_GUARD) || \
@@ -18,13 +19,18 @@ static_assert(DOLPHIN_GUEST_DEAD_LOADS && DOLPHIN_GUEST_COMPACT_FRAME);
     defined(DOLPHIN_GUEST_CR_SELECT) || \
     defined(DOLPHIN_GUEST_DEAD_LOADS) || \
     defined(DOLPHIN_GUEST_COMPACT_FRAME) || \
-    defined(DOLPHIN_GUEST_JOIN) || defined(DOLPHIN_GUEST_CHAIN)
+    defined(DOLPHIN_GUEST_JOIN) || defined(DOLPHIN_GUEST_CHAIN) || defined(DOLPHIN_GUEST_REGIONS)
 static_assert(DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH && DOLPHIN_GUEST_FAST_EXIT);
 #endif
 
 extern "C" int DolphinGuestVariant()
 {
-#if defined(DOLPHIN_GUEST_JOIN_ENTRY)
+#if defined(DOLPHIN_GUEST_REGION_MODES)
+  static_assert(DOLPHIN_GUEST_REGIONS);
+  return 22;
+#elif defined(DOLPHIN_GUEST_REGIONS)
+  return 21;
+#elif defined(DOLPHIN_GUEST_JOIN_ENTRY)
   static_assert(DOLPHIN_GUEST_JOIN && DOLPHIN_GUEST_JOIN_ENTRY);
   return 19;
 #elif defined(DOLPHIN_GUEST_JOIN)

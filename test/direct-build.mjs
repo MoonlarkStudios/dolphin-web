@@ -5,15 +5,20 @@ import {posix} from 'node:path';
 import ts from 'typescript';
 import {browserEngine, checkStagedTimer} from '../scripts/browser-engine.mjs';
 
-const read = name => readFileSync('libretro-build/host/' + name);
+const regions = process.env.DOLPHIN_TEST_REGIONS === '1';
+const read = name => readFileSync((regions ? 'libretro-build/host-regions/' : 'libretro-build/host/') + name);
 
 test('only the ordinary browser engine is visible in the direct demo', () => {
-  checkStagedTimer();
+  checkStagedTimer(undefined, regions);
   const {js, wasm} = browserEngine(false);
   assert.ok(js.equals(read('engine.js')));
   assert.ok(wasm.equals(read('engine.wasm')));
   const files = JSON.parse(read('files.json'));
-  assert.deepEqual(files.filter(name => name.endsWith('.wasm')), ['engine.wasm']);
+  assert.deepEqual(files.filter(name => name.endsWith('.wasm')),
+    regions ? ['region-policy.wasm', 'engine.wasm'] : ['engine.wasm']);
+  assert.equal(files.includes('regions.js'), regions);
+  assert.equal(read('region-build.js').toString().trim(),
+    regions ? "export {beginRegions} from './regions.js';" : 'export const beginRegions = null;');
   assert.ok(!files.some(name => /core-host|upstream-discio-worker|libretro|retroarch|probe\/|\.symbols$/.test(name)));
 });
 

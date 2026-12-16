@@ -26,7 +26,7 @@ export const dispatchVariants = new Map([
 // Keep standalone pacing independent of the binary being compared.
 export function guestVariant(name, {guest, targets, control}) {
   if (name === undefined) return dispatchVariants.get(control);
-  if (browserVariants.has(name)) {
+  if (browserVariants.has(name) && (!standaloneVariants.has(name) || targets.includes('direct'))) {
     if (!guest || targets.length !== 1 || targets[0] !== 'direct' || ![undefined, 'sync-idle'].includes(control))
       throw Error('Use this BENCH_VARIANT only with a direct guest replay and optional sync-idle control');
     return browserVariants.get(name);
@@ -172,10 +172,12 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   {marks, linked = false, cpu, variant, pacing, expectedRecovery, pictures = false, syncBudgetUs = 0,
     joinPolicy, regions} = {}) {
   const direct = expectedRecovery !== undefined;
-  if (Boolean(regions) !== (variant?.build === 'regions') ||
-      (regions && (linked || direct || !marks || cpu || !['unlimited', 'sync-idle'].includes(pacing))))
+  const regionBuild = direct ? 'direct-regions' : 'regions';
+  if (Boolean(regions) !== (variant?.build === regionBuild) ||
+      (regions && (linked !== direct || !marks || cpu || !['unlimited', 'sync-idle'].includes(pacing) ||
+        (direct && (!pictures || recovery || pacing !== 'sync-idle')))))
     throw Error('Unexpected region variant or replay configuration');
-  checkRegions(regionStats, regions);
+  checkRegions(regionStats, regions, variant?.modes);
   if (Boolean(variant?.diagnostic) !== (census !== undefined) ||
       (variant?.diagnostic && (!direct || !pictures || pacing !== 'sync-idle' || recovery || cpu)))
     throw Error('Unexpected block census or playback configuration');
