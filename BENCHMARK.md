@@ -4,22 +4,24 @@ Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to pr
 
 ## Phase 5E playback
 
-**All five scenes completed with zero presentation rejections and zero
-worklet underruns during the first five seconds after restore.**
-A and B gained 80 and 50 new canvas pictures respectively. C and E already
-had nearly all their fresh pictures. Audio startup was mixed. The first
-nonzero sample came later in E, and the mixer filled more often in all
-five scenes. Keep both changes experimental in the direct browser host.
+**In both passes, the combined settings recovered every eligible WebGPU
+presentation and eliminated worklet underruns during the first five
+seconds after restore.** A gained 54–80 new canvas pictures and B gained
+47–50 per replay. C and E already had nearly all their fresh pictures.
+Queue drops varied. Audio startup was mixed. The first nonzero sample
+came later in E, and the mixer filled more often in every scene.
+Keep both changes experimental in the direct browser host.
 
-### Five scenes and twelve replays
+### Five scenes and two passes
 
 We used the [guarded compiler](#phase-5d-guarded-floating-point-regions)
 and the bounded queue in every arm. The [protocol](test/desktop/README.md#compare-direct-playback)
 uses fresh Chromium 145 processes with hardware WebGPU on the same two
 physical cores. We verified the original and converted discs, saves,
-staged engines and probe code. A private batch ran the individual
-benchmark commands serially. The [suite comparison](test/compare-playback.mjs)
-checked all twelve reports. Each measured interval follows 300 warmup
+staged engines and probe code. A private batch ran the first twelve
+benchmark commands serially. The [runner](test/playback-suite.mjs) then
+repeated the schedule. The [comparison](test/compare-playback.mjs)
+checked the reports from both passes. Each measured interval follows 300 warmup
 fields and contains six periods of 240 fields, or 24.024 guest seconds.
 The Base arm observes both paths. The Both arm enables presentation
 recovery and audio service. GPU and Audio enable only the named change.
@@ -29,16 +31,18 @@ fresh pictures per period plus explicit repeats. E is an outdoor lookout
 over water. D is an exterior first-person scene with effects. Two
 preliminary D checkpoints each repeated three pictures, in different
 periods. We designated the later checkpoint a stress test before the
-paired run. D repeated one picture in Base and three in Both.
-All four are explicit guest repeats. We withhold the speed comparison.
+paired run. D repeated one picture in Base and three in Both on the
+first pass, then two in each arm. All were explicit guest repeats.
+We withhold the speed comparison.
 No run had pending or missing output.
 
 We ran A, B, E, C and D in that order, alternating which arm went first
-and starting with Base. We then ran Audio and GPU on A. Each scene has
-one primary pair. This is directional evidence from short replays. It does not
+and starting with Base. We then ran Audio and GPU on A. The second pass
+uses the same order, so a consistent order effect within one scene is
+still possible. This is directional evidence from short replays. It does not
 establish sustained behavior, native parity or individual title support.
 
-### Presentation
+### Presentation in the first pass
 
 Fresh counts new guest pictures. Eligible counts missing encoders with
 proof of a prior submission. Recovered counts those admitted to the
@@ -74,7 +78,7 @@ tag despite 34 recoveries, and C gained none. At half rate, recovering a
 present can deliver a repeated tag. In D the canvas window included one
 more new tag than the field window, consistent with the reporting boundary.
 
-### Audio after restore
+### Audio after restore in the first pass
 
 The worklet observes 240,000 stereo frames per replay, starting at the
 flush acknowledgement. Wait is the longest time spent awaiting field
@@ -121,6 +125,40 @@ can repeat or fade buffered audio when guest samples run short. Nonzero
 output does not establish that the samples are new or that the transition
 sounds clean. The next audio check should compare mixer output with the
 guest source during cold stalls. Keep the two switches independent.
+
+### Second pass through the suite
+
+After the ordinary and region host checks, we ran the same twelve trials
+with the suite command. The offline check reproduced its output byte for
+byte. The probe and host digests matched the first pass. For each scene,
+browser, input trace and installed plan counts also matched. Time columns
+are in milliseconds. The headings use the same definitions as above.
+
+| Scene | Arm | Fresh | Real time % | Recovered | Rejects | Drops | Canvas | Gaps | Wait p99 | First | Missing | Signal | Quiet | Skips | Fills | Late |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | Base | 1440 | 100.01 | 0 | 60 | 5 | 1375 | 2 | 22.75 | 1057.1 | 904.0 | 3875.6 | 20.7 | 0 | 110 | 0 |
+| A | Both | 1440 | 100.01 | 60 | 0 | 11 | 1429 | 0 | 23.38 | 487.9 | 0.0 | 3843.3 | 34.4 | 0 | 159 | 0 |
+| A | Audio | 1440 | 100.02 | 0 | 67 | 8 | 1365 | 3 | 21.46 | 182.5 | 0.0 | 3745.4 | 143.5 | 2 | 165 | 0 |
+| A | GPU | 1440 | 100.03 | 72 | 0 | 9 | 1431 | 0 | 23.75 | 1059.5 | 893.3 | 3874.3 | 19.6 | 2 | 114 | 0 |
+| B | Base | 1440 | 100.00 | 0 | 51 | 9 | 1380 | 1 | 23.72 | 822.4 | 677.3 | 4093.4 | 21.7 | 2 | 92 | 0 |
+| B | Both | 1440 | 100.01 | 38 | 0 | 14 | 1427 | 0 | 24.25 | 690.3 | 0.0 | 4095.3 | 32.9 | 1 | 132 | 0 |
+| C | Base | 720 | 100.00 | 0 | 37 | 4 | 720 | 17 | 20.87 | 10.7 | 613.3 | 4374.2 | 594.7 | 2 | 47 | 0 |
+| C | Both | 720 | 100.00 | 50 | 0 | 11 | 720 | 12 | 23.61 | 10.7 | 0.0 | 4984.5 | 0.0 | 1 | 83 | 0 |
+| D | Base | 1438 | — | 0 | 22 | 0 | 1415 | 5 | 19.83 | 10.7 | 1453.3 | 3536.0 | 1330.7 | 0 | 158 | 0 |
+| D | Both | 1438 | — | 23 | 0 | 0 | 1438 | 3 | 19.14 | 10.7 | 0.0 | 4635.5 | 74.5 | 0 | 234 | 0 |
+| E | Base | 720 | 99.71 | 0 | 19 | 3 | 720 | 9 | 20.91 | 179.8 | 397.3 | 4368.1 | 200.0 | 1 | 85 | 0 |
+| E | Both | 720 | 99.68 | 26 | 0 | 5 | 720 | 6 | 22.67 | 477.4 | 0.0 | 4287.0 | 20.8 | 1 | 145 | 0 |
+
+The combined arm recovered 197 eligible presents on this pass, 56 across
+cleanup records. Base rejected 189. New canvas tags rose from 5,610 to
+5,734. Gaps over 50 ms fell from 34 to 21. Queue drops rose from 21 to 41
+after falling from 38 to 23 on the first pass. The gain in new pictures
+was repeatable on A and B. A reduction in queue drops was not.
+
+The five worklet windows went from 4.05 seconds missing in total to zero.
+Mixer fills rose from 492 to 753. E again had later onset and a shorter
+longest silence. On D that silence fell from 1,330.7 to 74.5 ms. The mixer
+tradeoff persists even when the worklet always has samples to consume.
 
 ## Phase 5D guarded floating-point regions
 
