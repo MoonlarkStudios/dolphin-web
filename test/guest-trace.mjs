@@ -100,18 +100,18 @@ export function guestThreads(marks, intervals, threshold,
   const turns = repeatContext ? [] : undefined;
   const admission = direct && summarizeAdmission(admits, boundaries, resumes, intervals, threshold, turns);
   const thread = {maxSkewMs, periods, all:summary(rows), slow:summary(slow),
-    ...(pictures && pictureGroups(rows, turns)),
+    ...(pictures && pictureGroups(rows, turns, periodFields)),
     ...(direct && {admission}),
     slowResumed:summary(slow.filter(r => r.resumed)),
     slowContinuous:summary(slow.filter(r => !r.resumed))};
-  if (repeatContext) validateRepeatContext(thread);
+  if (repeatContext) validateRepeatContext(thread, {requirePairs:true});
   if (scheduler) thread.scheduler = scheduler(first, boundaries.get(intervals.length));
   return thread;
 }
 
 // The CPU's VI ID determines the source interval. Groups of neighbors
 // cross period boundaries but never wrap across the capture.
-function pictureGroups(rows, turns) {
+function pictureGroups(rows, turns, periodFields) {
   if (turns) rows = rows.map((row, i) => ({...row, turn:turns[i]}));
   const groups = {fresh:[], duplicate:[], noOutput:[], pending:[],
     beforeFresh:[], afterFresh:[], beforeDuplicate:[], afterDuplicate:[]};
@@ -135,7 +135,7 @@ function pictureGroups(rows, turns) {
       behind:video(p => p.behind > 0), behindChunks:video(p => p.behind), fifoBytes:video(p => p.bytes),
       gpuWaitMs:sum(f => f.gpuWait), sleepMs:sum(f => f.sleep)}];
   }));
-  return {pictures, ...(turns && {repeatContext:summarizeRepeats(rows, groups)})};
+  return {pictures, ...(turns && {repeatContext:summarizeRepeats(rows, groups, periodFields)})};
 }
 
 function summary(rows) {

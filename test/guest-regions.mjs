@@ -5,7 +5,8 @@ import {checkReturns} from './guest-returns.mjs';
 export function regionMode(mode, {variant, control, traceGuest, sampleCpu, pictures, recovery}) {
   if (variant?.build === 'direct-regions') {
     if (control !== 'sync-idle' || !traceGuest || !pictures || sampleCpu || recovery ||
-        !(variant.modes || variant.returns ? mode === 'diagnostic' : ['off', 'on', 'diagnostic'].includes(mode)))
+        !(variant.modes || variant.returns || variant.unmatched ?
+          mode === 'diagnostic' : ['off', 'on', 'diagnostic'].includes(mode)))
       throw Error('Use BENCH_REGIONS with the direct sync-idle picture trace and diagnostic for mode or return counters');
     return mode;
   }
@@ -66,9 +67,14 @@ function checkTransitions(summary, expected) {
     'fp','integer','other','unknown'];
   if (!classes || Object.keys(summary).length !== 6 || Object.keys(classes).length !== keys.length ||
       !keys.every(k => count(classes[k])) || keys.reduce((sum,k) => sum + classes[k], 0) !== total ||
-      ![sites,total,top1,top8,top64].every(count) || total !== expected || sites > total ||
-      Boolean(sites) !== Boolean(total))
+      total !== expected)
     throw Error('Invalid region transitions');
+  checkConcentration(sites, total, top1, top8, top64, 'region transitions');
+}
+
+function checkConcentration(sites, total, top1, top8, top64, label) {
+  if (![sites,total,top1,top8,top64].every(count) || sites > total || Boolean(sites) !== Boolean(total))
+    throw Error('Invalid ' + label);
   // Even the most evenly distributed band must leave room for the next
   // highest remaining count. All observed sites have at least one hit.
   let last = 0, sum = 0, limit = total;
@@ -76,7 +82,7 @@ function checkTransitions(summary, expected) {
     const end = Math.min(rank, sites), n = end - last;
     const delta = hits - sum;
     if (n ? delta < n || Math.ceil(delta / n) > limit : delta !== 0)
-      throw Error('Invalid region transitions');
+      throw Error('Invalid ' + label);
     if (n) limit = Math.floor(delta / n);
     last = end;
     sum = hits;
@@ -97,7 +103,26 @@ function checkRfi(r) {
     throw Error('Inconsistent rfi counters');
 }
 
-export function checkRegions(r, mode, {modes = false, transitions, boundaries, returns, rfi, archived} = {}) {
+function checkUnmatched(r) {
+  const u = r.unmatched;
+  const keys = ['continued','notEntry','stops','escaped','rfi','unknown','live','verified','guardReady',
+    'ready','sites','top1','top8','top64','direct','indirect','other','unavailable','frameMisses','depthCap'];
+  if (!u || Array.isArray(u) || Object.keys(u).length !== keys.length ||
+      !keys.every(k => Object.hasOwn(u, k) && count(u[k])))
+    throw Error('Invalid unmatched counters');
+  // A single guest return can miss many nested frames before a match. Only
+  // returns escaping the outermost frame enter the destination histogram.
+  if (u.continued + u.notEntry + u.stops + u.escaped + u.rfi + u.unknown !== r.calls ||
+      u.notEntry !== r.notEntry || u.stops !== r.stops || u.rfi !== r.rfi?.completed || u.unknown ||
+      u.direct + u.indirect + u.other + u.unavailable !== u.escaped ||
+      u.verified > u.live || Math.max(u.live,u.guardReady) > u.escaped ||
+      u.ready > Math.min(u.verified,u.guardReady) || u.verified - u.ready > u.escaped - u.guardReady ||
+      u.frameMisses < u.escaped || Math.max(u.frameMisses,u.depthCap) > 0xffffffff)
+    throw Error('Inconsistent unmatched counters');
+  checkConcentration(u.sites, u.escaped, u.top1, u.top8, u.top64, 'unmatched concentration');
+}
+
+export function checkRegions(r, mode, {modes = false, transitions, boundaries, returns, rfi, unmatched, archived} = {}) {
   if (!mode && r === undefined) return;
   const on = mode !== 'off', diagnostic = mode === 'diagnostic';
   if (!r || !mode || r.diagnostic !== diagnostic)
@@ -112,6 +137,7 @@ export function checkRegions(r, mode, {modes = false, transitions, boundaries, r
   else if ('boundaries' in r) throw Error('Unexpected region boundaries');
   if ((returns && !diagnostic) || (!returns && 'returns' in r)) throw Error('Unexpected region returns');
   if (!(rfi && diagnostic) && 'rfi' in r) throw Error('Unexpected rfi counters');
+  if (unmatched ? !diagnostic || !rfi : 'unmatched' in r) throw Error('Unexpected unmatched counters');
   if (modes) {
     const {scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp} = r.modes ?? {};
     if (!diagnostic || ![scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp].every(count) ||
@@ -149,4 +175,5 @@ export function checkRegions(r, mode, {modes = false, transitions, boundaries, r
     throw Error('Invalid region execution counters');
   if (returns) checkReturns(r, archived);
   if (rfi) checkRfi(r);
+  if (unmatched) checkUnmatched(r);
 }

@@ -57,6 +57,12 @@ test('the target selects the region binary and only the diagnostic can count sca
   for (const mode of ['on', 'diagnostic'])
     assert.equal(regionMode(mode, {...opts, variant:rfi}), mode);
   assert.throws(() => resolve('region-rfi', 'webgpu'), /BENCH_VARIANT/);
+  const unmatched = resolve('region-unmatched', 'direct');
+  assert.deepEqual(unmatched, {...rfi, mode:29, unmatched:true});
+  assert.equal(regionMode('diagnostic', {...opts, variant:unmatched}), 'diagnostic');
+  for (const mode of ['off', 'on', undefined])
+    assert.throws(() => regionMode(mode, {...opts, variant:unmatched}), /BENCH_REGIONS/);
+  assert.throws(() => resolve('region-unmatched', 'webgpu'), /BENCH_VARIANT/);
 });
 
 test('only diagnostic FE trials report both complete transition histograms', () => {
@@ -143,6 +149,24 @@ function diagnostic() {
     chainBreaks:0, chained:0, chainBudget:0, chainMissing:0, chainRefused:0,
     le:0, fe0:2, fe1:2, lsqeOff:0};
 }
+
+test('unmatched diagnostics reconcile status totals, reachability and destination counts', () => {
+  const base = {...diagnostic(), calls:12, notEntry:1, stops:2,
+    rfi:{completed:3, slow:1, trapped:1, interpreted:5}};
+  const sample = {continued:1, notEntry:1, stops:2, rfi:3, unknown:0, escaped:5,
+    live:4, verified:3, guardReady:4, ready:2, sites:3, top1:2, top8:5, top64:5,
+    direct:1, indirect:2, other:1, unavailable:1, frameMisses:15, depthCap:0};
+  const flags = {rfi:true, unmatched:true};
+  const check = unmatched => checkRegions({...base, unmatched}, 'diagnostic', flags);
+  check(sample);
+  for (const change of [{continued:2}, {notEntry:0, stops:3}, {rfi:2, continued:2},
+    {unknown:1, continued:0}, {live:6}, {verified:5}, {ready:1}, {ready:4}, {direct:2},
+    {top1:4}, {top64:4}, {frameMisses:4}, {frameMisses:0x100000000}, {depthCap:-1}, {pc:1}])
+    assert.throws(() => check({...sample,...change}), /unmatched/);
+  assert.throws(() => check(), /unmatched/);
+  assert.throws(() => checkRegions({...base, unmatched:sample}, 'diagnostic', {rfi:true}), /unmatched/);
+  assert.throws(() => checkRegions(snapshots(true), 'on', flags), /unmatched/);
+});
 
 test('rfi diagnostics reconcile completions and helper stops independently of cached callbacks', () => {
   const base = {...diagnostic(), calls:10, notEntry:1, stops:2};

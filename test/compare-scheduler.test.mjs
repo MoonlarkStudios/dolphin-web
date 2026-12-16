@@ -9,7 +9,7 @@ import {checkScheduler, schedulerTrials} from './compare-scheduler.mjs';
 import {compilerComparison} from './compare-msr.mjs';
 import {guestThreads} from './guest-trace.mjs';
 import {replayTrial} from './playback-fixture.mjs';
-import {checkReturnCampaigns, checkRfi, checkXer, checkSuite, playbackEnv} from './playback-suite.mjs';
+import {checkReturnCampaigns, checkRfi, checkUnmatched, checkXer, checkSuite, playbackEnv} from './playback-suite.mjs';
 
 const schedule = {order:'scheduler', scenes:'ABCDE', affinity:['2-3','2-5']};
 
@@ -29,7 +29,7 @@ test('stress pairs reverse around both cadences with unique report names', () =>
 });
 
 function capture(scene, arm, suffix, cpus) {
-  const row = replayTrial(scene, 'region-' + arm, {fe:23, msr:25, xer:26, returns:27, rfi:28}[arm]);
+  const row = replayTrial(scene, 'region-' + arm, {fe:23, msr:25, xer:26, returns:27, rfi:28, unmatched:29}[arm]);
   row.guest.hash = scene.charCodeAt(0);
   if (arm === 'xer') row.preparation.prepared.bytes++;
   if (suffix?.endsWith('-2')) row.preparation.prepared.ms++;
@@ -48,6 +48,7 @@ function capture(scene, arm, suffix, cpus) {
     repeatContext:true, scheduler:() => ({cpusAllowedList:cpus, startBracketMs:50, endBracketMs:51,
       runQueueMinMs:200, runQueueMaxMs:220, otherOffCpuMinMs:8420, otherOffCpuMaxMs:8440, polls:502, pollCpuMs:42,
       voluntaryMin:4, voluntaryMax:8, involuntaryMin:3, involuntaryMax:6})});
+  if (arm === 'unmatched') return diagnostic(row, arm);
   if (arm === 'returns') {
     diagnostic(row, arm);
     row.guest.regions.returns = {
@@ -89,7 +90,12 @@ function diagnostic(row, arm) {
     calls:10, notEntry:1, stops:2, modeRefusals:0, falseHits:0, chainBreaks:0, chained:3,
     chainBudget:0, chainMissing:total, chainRefused:0, le:0, fe0:0, fe1:0, lsqeOff:0,
     transitions:{entry, exit}, boundaries:{mtspr_xer:bucket}});
-  if (arm === 'rfi') row.guest.regions.rfi = {completed:5, slow:3, trapped:1, interpreted:2};
+  if (arm === 'rfi' || arm === 'unmatched')
+    row.guest.regions.rfi = {completed:5, slow:3, trapped:1, interpreted:2};
+  if (arm === 'unmatched') row.guest.regions.unmatched = {
+    continued:1, notEntry:1, stops:2, escaped:1, rfi:5, unknown:0, live:1, verified:1, guardReady:1, ready:1,
+    sites:1, top1:1, top8:1, top64:1, direct:1, indirect:0, other:0, unavailable:0, frameMisses:1, depthCap:0
+  };
   return row;
 }
 
@@ -278,4 +284,91 @@ test('return campaigns keep one level of rfi detail across all scenes and masks'
   const compare = compilerComparison(returns.variant);
   assert.equal(compare(detailed, counters).length, 12);
   assert.throws(() => compare(capture, counters), /Mixed return/);
+});
+
+const unmatched = {...schedule, variant:'region-unmatched'};
+const probes = {...unmatched, order:'diagnostic'};
+
+test('unmatched diagnostics keep the RFI timing matrix and reverse affinity for attribution', () => {
+  const trials = schedulerTrials(schedule.affinity, 'unmatched');
+  const diagnostic = schedulerTrials(schedule.affinity, 'unmatched', true);
+  assert.equal(trials.length, 24);
+  assert.equal(diagnostic.length, 12);
+  assert.deepEqual(trials, schedulerTrials(schedule.affinity, 'rfi'));
+  assert.deepEqual(diagnostic, schedulerTrials(schedule.affinity, 'returns', true)
+    .map(row => ({...row, arm:'unmatched'})));
+  assert.throws(() => playbackEnv({}, 'unmatched', 'disc', 'state'), /diagnostic/);
+  assert.equal(playbackEnv({}, 'unmatched', 'disc', 'state', true).BENCH_VARIANT, unmatched.variant);
+  const compare = compilerComparison(unmatched.variant);
+  for (const change of [{scenes:'D'}, {order:'forward'}, {affinity:undefined}])
+    assert.throws(() => compare(capture, {...probes, ...change}), /schedule/);
+});
+
+test('unmatched campaigns bind both masks to RFI and omit diagnostic timings', t => {
+  const timing = save(t, unmatched), probe = save(t, probes);
+  const check = () => checkUnmatched(timing.dir, probe.dir);
+  const rows = check();
+  const trials = schedulerTrials(schedule.affinity, 'rfi');
+  const diagnostic = schedulerTrials(schedule.affinity, 'unmatched', true);
+  assert.equal(rows.length, 36);
+  assert.ok(rows.slice(0,24).every((r,i) => r.arm === trials[i].arm && r.repeatContext.pairs &&
+    r.speedPercent === null && r.cpuMs > 0 && !('unmatched' in r) && !('rfi' in r)));
+  assert.ok(rows.slice(24).every((r,i) => r.cpusAllowedList === diagnostic[i].cpus &&
+    r.arm === 'unmatched' && r.unmatched.escaped === 1 && r.rfi.completed === r.unmatched.rfi &&
+    !['cpuMs','wallMs','speedPercent','scheduler','prepareMs','repeatContext','pictures'].some(k => k in r)));
+  assert.throws(() => checkUnmatched(timing.dir));
+  assert.throws(() => checkUnmatched(probe.dir, timing.dir));
+  for (const change of [{build:'3'.repeat(64)}, {inputs:'4'.repeat(64)}, {affinity:['0-1','0-3']},
+    {variant:'region-returns'}, {scenes:'D'}, {digests:Object.fromEntries(Object.entries(probe.digests).reverse())}]) {
+    probe.update(change);
+    assert.throws(check);
+  }
+});
+
+test('unmatched campaigns reject missing or stale picture pairs in every arm', () => {
+  for (const target of ['xer','rfi','unmatched']) {
+    const pass = target === 'unmatched' ? probes : unmatched;
+    for (const mutate of [r => delete r.pairs, r => r.pairs.periodDuplicates[0]++]) {
+      const compare = compilerComparison(unmatched.variant);
+      assert.throws(() => compare((...args) => {
+        const row = capture(...args);
+        if (args[1] === target) mutate(row.guest.thread.repeatContext);
+        return row;
+      }, pass), /repeat context/);
+    }
+  }
+  const archived = {...schedule, variant:'region-rfi'};
+  assert.equal(compilerComparison(archived.variant)((...args) => {
+    const row = capture(...args);
+    delete row.guest.thread.repeatContext.pairs;
+    return row;
+  }, archived).length, 24);
+});
+
+test('unmatched plan shape and byte counts follow RFI even where the XER plan differs', () => {
+  function changedPlan(...args) {
+    const row = capture(...args);
+    if (args[1] !== 'rfi') {
+      ++row.preparation.prepared.total;
+      ++row.preparation.prepared.deferred;
+    }
+    return row;
+  }
+  const compare = compilerComparison(unmatched.variant);
+  compare(changedPlan, unmatched);
+  assert.throws(() => compare(changedPlan, probes), /plan/);
+  assert.throws(() => compare((...args) => {
+    const row = capture(...args);
+    ++row.preparation.prepared.bytes;
+    return row;
+  }, probes), /plan/);
+  assert.equal(compare(capture, probes).length, 12);
+  for (const change of [r => delete r.regions.unmatched, r => delete r.regions.rfi,
+    r => r.regions.unmatched.rfi++, r => {r.dispatch = 28;}]) {
+    assert.throws(() => compare((...args) => {
+      const row = capture(...args);
+      change(row.guest);
+      return row;
+    }, probes));
+  }
 });

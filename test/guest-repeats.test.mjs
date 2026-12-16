@@ -70,6 +70,47 @@ test('partial display evidence is only rejected when repeats were requested', ()
     {linked:false, repeatContext:true}), /requires direct guest pictures/);
 });
 
+test('paired outcomes preserve both copy clocks and earlier stalls across period edges', () => {
+  const thread = capture('DFDHFFDD', 'T.R..R..', {periodFields:2});
+  const {periodDuplicates, gaps, duplicate, fresh} = thread.repeatContext.pairs;
+  assert.deepEqual(periodDuplicates, [1, 2, 0, 2]);
+  assert.deepEqual(gaps, [[1, 2], [2, 1], [3, 1]]);
+  assert.deepEqual(duplicate.noPriorCopy, {
+    fields:1, priorResumed:0, priorSlow:0, priorBehind:1,
+    sameWithCopy:1, sameWithoutCopy:0, changedWithCopy:0, changedWithoutCopy:0,
+    twoBack:{fields:1, resumed:1, slow:0, behind:1, cpuMs:6, wallMs:10, beforeResumeMs:3}
+  });
+  assert.deepEqual(duplicate.priorCopy, {
+    fields:3, priorResumed:2, priorSlow:0, priorBehind:3,
+    sameWithCopy:0, sameWithoutCopy:2, changedWithCopy:1, changedWithoutCopy:0,
+    twoBack:{fields:3, resumed:1, slow:0, behind:3, cpuMs:18, wallMs:30, beforeResumeMs:3}
+  });
+  assert.equal(fresh.noPriorCopy.fields, 2);
+  assert.equal(fresh.noPriorCopy.twoBack.fields, 1);
+  assert.equal(fresh.noPriorCopy.changedWithoutCopy, 1);
+  validateRepeatContext(JSON.parse(JSON.stringify(thread)), {requirePairs:true});
+});
+
+test('archived reports remain readable but new runs require complete, consistent pairs', () => {
+  const thread = capture('DFDHFFDD', 'T.R..R..', {periodFields:2});
+  for (const change of [
+    x => x.periodDuplicates[0]--, x => x.gaps[1][1]++, x => x.gaps[2][0]++,
+    x => x.gaps.reverse(), x => x.gaps.push([4, 0]), x => x.duplicate.priorCopy.priorResumed--,
+    x => x.duplicate.noPriorCopy.fields++, x => x.fresh.noPriorCopy.changedWithoutCopy--,
+    x => {x.duplicate.priorCopy.sameWithoutCopy--; x.duplicate.priorCopy.changedWithCopy++;},
+    x => x.fresh.noPriorCopy.twoBack.fields++, x => {x.duplicate.noPriorCopy.twoBack.cpuMs = null;},
+    x => {x.duplicate.noPriorCopy.twoBack.cpuMs = 1e9;}, x => x.duplicate.noPriorCopy.twoBack.slow++,
+    x => {x.duplicate.priorCopy.twoBack.beforeResumeMs = 31;}, x => {delete x.fresh.noPriorCopy;}
+  ]) {
+    const copy = structuredClone(thread);
+    change(copy.repeatContext.pairs);
+    assert.throws(() => validateRepeatContext(copy), /repeat context/);
+  }
+  delete thread.repeatContext.pairs;
+  validateRepeatContext(thread);
+  assert.throws(() => validateRepeatContext(thread, {requirePairs:true}), /repeat context/);
+});
+
 test('repeat validation rejects drift in picture, admission, thread or context evidence', () => {
   for (const change of [
     t => t.all.cpuMs++, t => t.admission.all.overshootMs++, t => t.repeatContext.fresh.scanout.sameWithoutCopy++,

@@ -72,7 +72,7 @@ const directRegions = variant?.build === 'direct-regions';
 const display = process.env.BENCH_DISPLAY === '1';
 const scheduling = process.env.BENCH_SCHEDULER === '1';
 if (process.env.BENCH_SCHEDULER !== undefined && (!scheduling || display ||
-    !(variant?.returns ? regions === 'diagnostic' :
+    !(variant?.returns || variant?.unmatched ? regions === 'diagnostic' :
       regions === 'on' && ['region-fe','region-msr','region-xer','region-rfi'].includes(variantName))))
   throw Error('Use BENCH_SCHEDULER=1 with direct FE, MSR, XER or RFI timing or return diagnostics without display sampling');
 const queue = queueMode(process.env.BENCH_QUEUE, display);

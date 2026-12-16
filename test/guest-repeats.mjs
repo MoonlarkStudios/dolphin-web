@@ -8,21 +8,58 @@ import {summarizeTurns} from './guest-admission.mjs';
 const names = ['fresh', 'duplicate', 'beforeFresh', 'beforeDuplicate'];
 const duplicate = row => row.interval.picture.kind === 'duplicate';
 
-export function summarizeRepeats(rows, groups) {
+export function summarizeRepeats(rows, groups, periodFields) {
   const spacing = {firstDuplicate:duplicate(rows[0]), lastDuplicate:duplicate(rows.at(-1)),
     adjacent:0, everyOther:0, longer:0};
+  const periodDuplicates = Array(rows.length / periodFields).fill(0);
+  const gaps = new Map();
+  const fresh = {noPriorCopy:emptyPair(), priorCopy:emptyPair()};
+  const repeated = {noPriorCopy:emptyPair(), priorCopy:emptyPair()};
   let prior;
   for (const [i, row] of rows.entries()) {
+    if (i) recordPair(duplicate(row) ? repeated : fresh, rows[i - 1], row.interval.picture, rows[i - 2]);
     if (!duplicate(row)) continue;
+    ++periodDuplicates[Math.floor(i / periodFields)];
     if (prior !== undefined) {
       const gap = i - prior;
+      gaps.set(gap, (gaps.get(gap) ?? 0) + 1);
       if (gap === 1) ++spacing.adjacent;
       else if (gap === 2) ++spacing.everyOther;
       else ++spacing.longer;
     }
     prior = i;
   }
-  return {spacing, ...Object.fromEntries(names.map(name => [name, cohort(groups[name])]))};
+  const pairs = {periodDuplicates, gaps:[...gaps].sort(([a], [b]) => a - b), fresh, duplicate:repeated};
+  return {spacing, pairs, ...Object.fromEntries(names.map(name => [name, cohort(groups[name])]))};
+}
+
+function emptyPair() {
+  return {fields:0, priorResumed:0, priorSlow:0, priorBehind:0,
+    sameWithCopy:0, sameWithoutCopy:0, changedWithCopy:0, changedWithoutCopy:0,
+    twoBack:{fields:0, resumed:0, slow:0, behind:0, cpuMs:0, wallMs:0, beforeResumeMs:0}};
+}
+
+// Group the current swap by the preceding CPU interval, including pairs
+// across period boundaries. A missing predecessor stays outside the count.
+// The earlier field can expose a stall before a short, continuous pair.
+function recordPair(outcome, prior, swap, earlier) {
+  const p = prior.interval.picture;
+  const pair = p.copies === 0 ? outcome.noPriorCopy : outcome.priorCopy;
+  ++pair.fields;
+  if (prior.resumed) ++pair.priorResumed;
+  if (prior.slow) ++pair.priorSlow;
+  if (p.behind) ++pair.priorBehind;
+  if (swap.sameTarget) ++pair[swap.betweenSwaps ? 'sameWithCopy' : 'sameWithoutCopy'];
+  else ++pair[swap.betweenSwaps ? 'changedWithCopy' : 'changedWithoutCopy'];
+  if (!earlier) return;
+  const t = pair.twoBack;
+  ++t.fields;
+  if (earlier.resumed) ++t.resumed;
+  if (earlier.slow) ++t.slow;
+  if (earlier.interval.picture.behind) ++t.behind;
+  t.cpuMs += earlier.cpu;
+  t.wallMs += earlier.wall;
+  t.beforeResumeMs += earlier.before;
 }
 
 function cohort(rows) {
@@ -61,7 +98,8 @@ function check(valid) {
 
 // A complete outcome at every field is required to infer spacing.
 // Default picture traces continue to report pending and no-output VIs.
-export function validateRepeatContext({all, admission, pictures:p, repeatContext:r}) {
+export function validateRepeatContext({all, admission, pictures:p, repeatContext:r, periods},
+  {requirePairs = false} = {}) {
   check(r?.spacing && all?.fields > 0 && admission?.all &&
     p?.pending?.fields === 0 && p.noOutput?.fields === 0);
   const {firstDuplicate, lastDuplicate, adjacent, everyOther, longer} = r.spacing;
@@ -109,4 +147,72 @@ export function validateRepeatContext({all, admission, pictures:p, repeatContext
     check(close(p.fresh[k] + p.duplicate[k], all[k]));
   for (const k of [...counts, ...delays])
     check(close(r.fresh.admission[k] + r.duplicate.admission[k], admission.all[k]));
+  // Scheduler captures predating paired observations lack this section.
+  if (requirePairs || r.pairs !== undefined) validatePairs(r, p, periods, all);
+}
+
+function validatePairs(r, p, periods, all) {
+  const {fields} = all;
+  const {periodDuplicates:d, gaps} = r.pairs ?? {};
+  const {firstDuplicate:first, lastDuplicate:last, adjacent, everyOther, longer} = r.spacing;
+  check(Array.isArray(d) && Array.isArray(gaps) && Array.isArray(periods) &&
+    d.length === periods.length && d.length > 0);
+  let duplicates = 0, total = 0;
+  for (const [i, n] of d.entries()) {
+    const size = periods[i]?.all?.fields;
+    check(count(size) && size > 0 && count(n) && n <= size);
+    if (!i) check(first ? n > 0 : n < size);
+    if (i === d.length - 1) check(last ? n > 0 : n < size);
+    duplicates += n;
+    total += size;
+  }
+  check(total === fields && duplicates === r.duplicate.fields);
+  let previous = 0, span = 0, sparse = 0;
+  for (const entry of gaps) {
+    check(Array.isArray(entry) && entry.length === 2);
+    const [gap, n] = entry;
+    check(count(gap) && gap > previous && count(n) && n > 0);
+    previous = gap;
+    span += gap * n;
+    if (gap > 2) sparse += n;
+  }
+  const histogram = new Map(gaps);
+  check((histogram.get(1) ?? 0) === adjacent && (histogram.get(2) ?? 0) === everyOther &&
+    sparse === longer && (!duplicates || span <= fields - 1 - Number(!first) - Number(!last)) &&
+    (!(first && last) || span === fields - 1));
+
+  const earlier = {fields:0, slow:0, resumed:0, behind:0, wallMs:0, cpuMs:0, beforeResumeMs:0};
+  for (const [name, before] of [['fresh', 'beforeFresh'], ['duplicate', 'beforeDuplicate']]) {
+    const {noPriorCopy:a, priorCopy:b} = r.pairs[name] ?? {};
+    const {scanout:s, fields:n} = r[name];
+    const swaps = {sameWithoutCopy:s.sameWithoutCopy, sameWithCopy:s.sameTarget - s.sameWithoutCopy,
+      changedWithoutCopy:s.noCopy - s.sameWithoutCopy,
+      changedWithCopy:n - s.sameTarget - s.noCopy + s.sameWithoutCopy};
+    for (const cell of [a, b]) {
+      const t = cell?.twoBack;
+      check(count(cell?.fields) && count(t?.fields) && t.fields <= cell.fields);
+      check(Object.keys(swaps).every(k => count(cell[k])) &&
+        Object.keys(swaps).reduce((sum, k) => sum + cell[k], 0) === cell.fields);
+      check([cell.priorResumed, cell.priorSlow, cell.priorBehind].every(x => count(x) && x <= cell.fields) &&
+        [t.resumed, t.slow, t.behind].every(x => count(x) && x <= t.fields) &&
+        [t.cpuMs, t.wallMs, t.beforeResumeMs].every(x => Number.isFinite(x) && x >= 0) &&
+        t.beforeResumeMs <= t.wallMs && (t.resumed || !t.beforeResumeMs) &&
+        (t.fields ? t.wallMs > 0 : !t.wallMs && !t.cpuMs));
+      for (const key of Object.keys(earlier)) earlier[key] += t[key];
+    }
+    // Only the first swap can be absent from the paired observations.
+    check(a.fields === r[before].zeroCopies && a.fields + b.fields === r[before].fields &&
+      a.priorResumed + b.priorResumed === p[before].resumed &&
+      a.priorSlow + b.priorSlow === p[before].slowFields &&
+      a.priorBehind + b.priorBehind === p[before].behind &&
+      Object.keys(swaps).every(k => a[k] + b[k] <= swaps[k]));
+  }
+  // Every field except the final two occurs in precisely one earlier cohort.
+  check(earlier.fields === Math.max(0, fields - 2));
+  for (const [key, source] of [['slow','slowFields'], ['resumed','resumed'], ['behind','behind']]) {
+    const remainder = p.fresh[source] + p.duplicate[source] - earlier[key];
+    check(remainder >= 0 && remainder <= fields - earlier.fields);
+  }
+  for (const key of ['wallMs','cpuMs','beforeResumeMs'])
+    check(earlier[key] <= all[key] || close(earlier[key], all[key]));
 }

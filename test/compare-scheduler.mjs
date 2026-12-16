@@ -38,9 +38,10 @@ export function schedulerTrials(affinity, candidate = 'msr', diagnostic = false)
   const masks = diagnostic ? [wide, narrow] : [narrow, wide];
   const scenes = pairs(...masks).filter(([scene]) => scene !== 'D');
   let stress, rest;
-  if (candidate === 'returns') {
+  if (candidate === 'unmatched' && !diagnostic) candidate = 'rfi';
+  if (candidate === 'returns' || candidate === 'unmatched') {
     // Separate binaries and processes. Reverse the mask order for attribution.
-    const arm = diagnostic ? 'returns' : 'xer';
+    const arm = diagnostic ? candidate : 'xer';
     stress = masks.map(cpus => [arm, cpus]);
     rest = scenes.flatMap(([scene, cadence, first, second]) =>
       [first, second].map(cpus => trial(scene, cadence, arm, cpus, 1)));
@@ -67,9 +68,9 @@ export function schedulerTrials(affinity, candidate = 'msr', diagnostic = false)
 
 const close = (a, b) => Math.abs(a - b) < 1e-6;
 
-export function checkScheduler(thread, cpus) {
+export function checkScheduler(thread, cpus, options) {
   const {all, scheduler:s, repeatContext, pictures} = thread;
-  validateRepeatContext(thread);
+  validateRepeatContext(thread, options);
   if (!s || s.cpusAllowedList !== cpus ||
       !Number.isSafeInteger(s.polls) || s.polls < 4 || !Number.isFinite(s.pollCpuMs) || s.pollCpuMs < 0 ||
       ![s.startBracketMs,s.endBracketMs].every(n => Number.isFinite(n) && n > 0 && n <= 250) ||

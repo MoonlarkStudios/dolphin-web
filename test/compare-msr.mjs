@@ -4,8 +4,9 @@ import {comparePlans, regionShare} from './compare-regions.mjs';
 import {checkScheduler, pairedControls, schedulerTrials} from './compare-scheduler.mjs';
 
 export const compilerProbes = new Map([['fe','region-fe'], ['msr','region-msr'], ['xer','region-xer'],
-  ['returns','region-returns'], ['rfi','region-rfi']]);
+  ['returns','region-returns'], ['rfi','region-rfi'], ['unmatched','region-unmatched']]);
 export const compilerPairs = new Map([['region-msr',['fe','msr']], ['region-returns',['xer','returns']],
+  ['region-unmatched',['rfi','unmatched']],
   ...Array.from(pairedControls, ([probe, control]) => [compilerProbes.get(probe), [control,probe]])]);
 
 function checkCpu(thread) {
@@ -26,7 +27,8 @@ export function compilerComparison(candidate = 'region-msr') {
   if (!pair) throw Error('Unknown compiler pair');
   const [base, probe] = pair;
   const paired = pairedControls.has(probe);
-  const attribution = probe === 'returns';
+  const unmatched = probe === 'unmatched';
+  const attribution = probe === 'returns' || unmatched;
   const orders = paired || attribution ? ['scheduler','diagnostic'] : ['forward','reverse','scheduler','diagnostic'];
   const diagnostics = attribution ? ['ABCDE'] : paired ? ['D'] : ['D','ABCDE'];
   const references = new Map(), plans = new Map();
@@ -56,20 +58,25 @@ export function compilerComparison(candidate = 'region-msr') {
       checkCpu(g.thread);
       // Tagging exits changes encoded sizes but must preserve the plan shape.
       const reference = references.get(scene).preparation.prepared;
-      if (attribution && ['total','compiled','deferred','modules','entries'].some(k => p[k] !== reference[k]))
+      if (probe === 'returns' && ['total','compiled','deferred','modules','entries'].some(k => p[k] !== reference[k]))
         throw Error('Different return probe plan shape');
-      const key = scene + '-' + arm;
+      // The unmatched probe observes RFI dispatch in C++ only. Every
+      // compiled byte count must still agree with its timed RFI control.
+      const key = scene + '-' + (arm === 'unmatched' ? 'rfi' : arm);
       if (plans.has(key)) comparePlans(plans.get(key), p);
       plans.set(key, p);
       const {chainMissing, chainBreaks, transitions, boundaries, calls, stops, notEntry, chained} = g.regions;
-      const evidence = scheduled && checkScheduler(g.thread, cpus);
+      const evidence = scheduled && checkScheduler(g.thread, cpus, {requirePairs:unmatched});
       if (attribution && diagnostic) {
         const {chainBudget, chainRefused, returns} = g.regions;
-        detailed ??= 'changes' in returns;
-        if (detailed !== ('changes' in returns)) throw Error('Mixed return diagnostics');
+        if (!unmatched) {
+          detailed ??= 'changes' in returns;
+          if (detailed !== ('changes' in returns)) throw Error('Mixed return diagnostics');
+        }
         return {scene, order, arm, variant, pass, cpusAllowedList:evidence.scheduler.cpusAllowedList,
           calls, stops, notEntry, chained, chainMissing, chainBreaks, chainBudget, chainRefused,
-          transitions, boundaries, returns, nonIdleRegionPercent:regionShare(g.regions)};
+          transitions, boundaries, ...(unmatched ? {rfi:g.regions.rfi, unmatched:g.regions.unmatched} : {returns}),
+          nonIdleRegionPercent:regionShare(g.regions)};
       }
       return {scene, order, arm, variant, fresh:g.newPresents, duplicate:g.thread.pictures.duplicate.fields,
         modules:p.modules, entries:p.entries, codeBytes:p.codeBytes,

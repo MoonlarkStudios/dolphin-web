@@ -14,7 +14,7 @@ import {compilerPairs, compilerProbes, compilerComparison} from './compare-msr.m
 export function playbackEnv(parent, arm, disc, state, diagnostic = false) {
   const config = settings.get(arm);
   const compiler = compilerProbes.get(arm);
-  if ((!compiler && (!config || diagnostic)) || (arm === 'returns' && !diagnostic))
+  if ((!compiler && (!config || diagnostic)) || (['returns','unmatched'].includes(arm) && !diagnostic))
     throw Error('Unknown playback arm or missing diagnostic mode');
   const [split, audio, variant] = config ?? [];
   const env = Object.fromEntries(Object.entries(parent).filter(([key]) => !key.startsWith('BENCH_')));
@@ -33,6 +33,7 @@ function snapshot(path) {
 function frozenBuild(variant) {
   const host = 'libretro-build/host-regions/';
   const probes = compilerPairs.get(variant)?.map(arm => compilerProbes.get(arm)) ?? [variant];
+  if (variant === 'region-unmatched') probes.push('region-xer');
   const digest = createHash('sha256').update(verifyProbeSet(probes));
   for (const file of ['files.json', ...JSON.parse(readFileSync(host + 'files.json'))])
     digest.update(readFileSync(host + file));
@@ -118,7 +119,7 @@ function readManifest(out) {
   const manifest = JSON.parse(readFileSync(join(out, 'suite.json')));
   const {variant, build, digests, inputs} = manifest;
   if (compilerPairs.has(variant) &&
-      (Object.keys(manifest).length !== (manifest.order === 'scheduler' || variant === 'region-returns' ? 7 : 6) ||
+      (Object.keys(manifest).length !== (manifest.order === 'scheduler' || attribution.has(variant) ? 7 : 6) ||
         typeof inputs !== 'string' || !/^[0-9a-f]{64}$/.test(inputs)))
     throw Error('Invalid compiler manifest');
   if (typeof build !== 'string' || !/^[0-9a-f]{64}$/.test(build))
@@ -170,6 +171,13 @@ export function checkReturnCampaigns(...dirs) {
   return checkCompiler(dirs, 'region-returns', ['scheduler','diagnostic']);
 }
 
+const attribution = new Set(['region-returns','region-unmatched']);
+
+export function checkUnmatched(...dirs) {
+  if (dirs.length !== 2) throw Error('Expected unmatched scheduler and diagnostic campaigns');
+  return checkCompiler(dirs, 'region-unmatched', ['scheduler','diagnostic']);
+}
+
 function checkCompiler(dirs, variant, orders) {
   const manifests = dirs.map(readManifest);
   const comparison = compilerComparison(variant);
@@ -177,7 +185,7 @@ function checkCompiler(dirs, variant, orders) {
   return manifests.flatMap((manifest, i) => {
     if (manifest.variant !== variant || manifest.order !== orders[i] ||
         manifest.build !== manifests[0].build || manifest.inputs !== manifests[0].inputs ||
-        (variant === 'region-returns' && JSON.stringify(manifest.affinity) !== JSON.stringify(manifests[0].affinity)))
+        (attribution.has(variant) && JSON.stringify(manifest.affinity) !== JSON.stringify(manifests[0].affinity)))
       throw Error('Mismatched compiler campaigns');
     const rows = checkSuite(dirs[i], manifest, comparison);
     for (const digest of Object.values(manifest.digests)) {
@@ -194,6 +202,7 @@ function main([cmd, ...args]) {
   if (cmd === 'check-xer') return checkXer(...args);
   if (cmd === 'check-rfi') return checkRfi(...args);
   if (cmd === 'check-returns') return checkReturnCampaigns(...args);
+  if (cmd === 'check-unmatched') return checkUnmatched(...args);
   if (cmd === 'check' && args.length === 1) return checkSuite(out);
   if (args.length === 2) {
     if (cmd === 'run') return launchSuite(out, inputs, 'region-fe');
@@ -206,16 +215,19 @@ function main([cmd, ...args]) {
   if (['run-xer-diagnostic','run-rfi-diagnostic'].includes(cmd) && args.length === 3 && scenes === 'D')
     return launchSuite(out, inputs, cmd === 'run-rfi-diagnostic' ? 'region-rfi' : 'region-xer',
       {order:'diagnostic', scenes});
-  if (['run-returns','run-returns-diagnostic'].includes(cmd) && args.length === 4)
-    return launchSuite(out, inputs, 'region-returns',
-      {order:cmd === 'run-returns' ? 'scheduler' : 'diagnostic', scenes:'ABCDE', affinity:args.slice(2)});
+  for (const variant of attribution) {
+    const run = variant.replace('region-', 'run-');
+    if ([run, run + '-diagnostic'].includes(cmd) && args.length === 4)
+      return launchSuite(out, inputs, variant,
+        {order:cmd === run ? 'scheduler' : 'diagnostic', scenes:'ABCDE', affinity:args.slice(2)});
+  }
   const scheduled = new Map([['run-scheduler','region-msr'], ['run-xer','region-xer'], ['run-rfi','region-rfi']]);
   if (scheduled.has(cmd) && args.length === 4)
     return launchSuite(out, inputs, scheduled.get(cmd), {order:'scheduler', scenes:'ABCDE', affinity:args.slice(2)});
   throw Error('Use run|run-audio|run-msr|run-msr-reverse OUT INPUTS, run-msr-diagnostic OUT INPUTS D|ABCDE, ' +
     'run-xer-diagnostic|run-rfi-diagnostic OUT INPUTS D, ' +
-    'run-scheduler|run-xer|run-rfi|run-returns|run-returns-diagnostic OUT INPUTS TWO_CPUS FOUR_CPUS, ' +
-    'check OUT, check-msr FORWARD REVERSE [DIAGNOSTIC] or check-xer|check-rfi|check-returns SCHEDULE DIAGNOSTIC');
+    'run-scheduler|run-xer|run-rfi|run-returns[-diagnostic]|run-unmatched[-diagnostic] OUT INPUTS TWO_CPUS FOUR_CPUS, ' +
+    'check OUT, check-msr FORWARD REVERSE [DIAGNOSTIC] or check-xer|check-rfi|check-returns|check-unmatched SCHEDULE DIAGNOSTIC');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
