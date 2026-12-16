@@ -208,6 +208,35 @@ could avoid. The last two restrict the first body to no emitted calls,
 or at most integer memory helpers and fused multiply-add. Even calls
 behind cold guards count. These totals measure opportunities only.
 
+### Measure bounded paths and test the compiler
+
+Use the same disc, state and direct host as above. To build just the
+control and diagnostic, run the following from the repository root.
+
+```sh
+npm run build:browser-dispatch -- census both
+npm run test:dispatch
+node test/guest-oracle.mjs --direct census both
+BENCH_HOLD_A=1 BENCH_TRACE=1 BENCH_PROFILE=guest BENCH_PICTURES=1 \
+  BENCH_CONTROL=sync-idle BENCH_VARIANT=census \
+  taskset -c 2,3 node test/benchmark.mjs direct
+```
+
+The oracle runs the [two- to four-block prototype](../../ARCHITECTURE.md#joining-generated-blocks-in-the-oracle)
+on `both` with floating-point result flags off and on. The last command
+collects [ordinary transitions](../../ARCHITECTURE.md#observing-live-transitions)
+in a fresh browser. Repeat it with each checkpoint in both orders.
+Rebuild the full comparison set together before switching experiments.
+
+Within `guest.census.paths`, divide `stateful`, `cold` and `admitted`
+by `linked` to describe resolved links. For estimated dispatch coverage,
+divide `two`, `four` and `eight` by **all** `guest.census.entries`.
+`wide4` and `wide8` use up to 1,024 sources. `any4` and `any8` omit
+the prediction check. `loads` counts target prologue loads on the
+eight-block paths with up to 256 sources. Compare `adjacent` and
+`retained` against that count or against all `guest.census.loaded`
+loads, stating the denominator. None of these counters measures speed.
+
 ### Compare timer policies
 
 Use the local disc, raw state and hardware setup above. Build the direct

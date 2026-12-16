@@ -2,6 +2,132 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4L bounded execution paths
+
+**Test four-block paths first.** With 1,024 learned successors, four
+blocks could avoid a dispatch on 35.65% of compiled entries in A and
+27.85% in B. Eight blocks raised those estimates by 3.00 and 0.87
+percentage points. A [compiler prototype](ARCHITECTURE.md#joining-generated-blocks-in-the-oracle)
+reused registers and a checked RAM offset in synthetic programs.
+The game replays measured opportunities in ordinary execution. The
+prototype has no gameplay speed result.
+
+The [diagnostic](test/desktop/README.md#measure-bounded-paths-and-test-the-compiler)
+used the same checkpoints, input, two physical cores, Chromium 145,
+direct WebGPU, full idle synchronization and audio as
+[Phase 4K](#phase-4k-generated-blocks-and-linked-pairs). Four fresh
+processes ran A1, B1, B2 and A2. Each used 300 warmup fields and six
+periods of 240 measured fields. Every period delivered all 240 fresh
+pictures. The measured guest time, input, arithmetic mode and GPU
+checks passed. Instrumentation runs on the guest CPU thread. Timing
+data from this build is excluded from comparisons.
+
+### Which calls actually ran?
+
+A link requires two full compiled block entries and a live static link.
+The source completed normally. The target can still halt. Percentages
+in this table use links as the denominator. Emitted counts source
+blocks containing a stateful helper call, including cold paths. Called
+counts those that took one. Cold counts admitted links where the
+source contained a stateful call but executed none.
+
+Integer memory and other stateful calls can overlap. Pure fused
+multiply-add (FMA) calls are tracked separately. Mode and pending count
+additional rejections after the helper check, in that order. Mode
+includes MSR changes, performance monitoring and enabled regions.
+Pending includes an exception at either boundary.
+
+| Run | Entries M | Links M | Emitted % | Called % | Cold % | Integer memory emitted % | Integer memory called % | Other called % | FMA % | Mode | Pending |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 362.94 | 176.24 | 78.88 | 1.06 | 77.33 | 67.63 | 0.97 | 0.09 | 0.00 | 0 | 1253279 |
+| A2 | 362.95 | 176.25 | 78.88 | 1.06 | 77.34 | 67.63 | 0.96 | 0.09 | 0.00 | 0 | 1253279 |
+| B1 | 321.83 | 121.92 | 88.15 | 15.50 | 68.15 | 74.69 | 4.02 | 11.50 | 0.00 | 0 | 5830447 |
+| B2 | 321.83 | 121.92 | 88.15 | 15.50 | 68.15 | 74.69 | 4.02 | 11.50 | 0.00 | 0 | 5832649 |
+
+Counting emitted calls would rule out many ordinary RAM accesses.
+In A less than 1% of linked source blocks took an integer memory
+helper. In B the more frequent interruption came from other stateful
+helpers at 11.50%. These counts do not measure time inside the helpers.
+
+### Path length and prediction coverage
+
+The following percentages use **all compiled entries** as the
+denominator. Admitted excludes the rejection reasons above. Hit also
+requires the predicted target. The 2, 4 and 8 columns cap the number
+of blocks per invocation, including its first block. Each path consumes
+its internal edges once. Starts counts paths with at least two blocks
+under the eight-block limit. Reach 4 and Reach 8 count the subsets
+that reached those lengths. This table uses up to 256 source handles.
+
+| Run | Admitted % | Hit % | 2 % | 4 % | 8 % | Starts M | Reach 4 M | Reach 8 M |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 47.70 | 28.40 | 18.65 | 25.33 | 27.77 | 45.08 | 13.92 | 3.42 |
+| A2 | 47.70 | 28.40 | 18.65 | 25.33 | 27.77 | 45.08 | 13.92 | 3.42 |
+| B1 | 30.20 | 25.73 | 19.79 | 24.82 | 25.56 | 54.48 | 6.88 | 0.97 |
+| B2 | 30.20 | 25.72 | 19.79 | 24.82 | 25.56 | 54.48 | 6.88 | 0.97 |
+
+Each source predicts one target learned during warmup. The wider
+predictor retains the first 1,024 sources by frequency of their best
+edge, including the original 256. Both predictors saw the same execution
+in each run. Any drops the prediction requirement while keeping all
+other checks. It estimates the available opportunity if every eligible
+target were known. Wide hit uses the wider predictor without a length cap.
+
+| Run | 4 with 256 % | 4 with 1,024 % | Any 4 % | 8 with 256 % | 8 with 1,024 % | Any 8 % | Wide hit % |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 25.33 | 35.65 | 43.20 | 27.77 | 38.65 | 46.71 | 39.31 |
+| A2 | 25.33 | 35.65 | 43.20 | 27.77 | 38.65 | 46.71 | 39.31 |
+| B1 | 24.82 | 27.85 | 29.07 | 25.56 | 28.72 | 30.01 | 28.90 |
+| B2 | 24.82 | 27.85 | 29.07 | 25.56 | 28.72 | 30.01 | 28.90 |
+
+At four blocks, widening the predictor added 10.32 percentage points
+in A and 3.03 in B. That leaves 7.55 and 1.22 points before the respective
+four-block estimates with perfect prediction. This experiment does
+not include compilation, code cache pressure, live guard costs or
+additional invalidations caused by the compiler itself.
+
+### Potential register reuse
+
+This calculation uses the 256-source, eight-block paths. Counts refer
+to emitted general-purpose register loads weighted by entries. Targets
+counts only loads on the internal edges. Dirty intersects those loads
+with the preceding block's dirty registers. Adjacent uses every register
+allocated by that block. Retained uses all registers allocated since the
+last dispatch. Each estimate includes the preceding one. A conditional
+write can set the compiler's dirty bit without changing a value at
+runtime. The final column divides retained loads by internal edges.
+
+| Run | All loads M | Targets M | Dirty M | Adjacent M | Retained M | Retained / all % | Per edge |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 1643.15 | 490.92 | 200.84 | 323.02 | 383.70 | 23.35 | 3.81 |
+| A2 | 1643.23 | 490.92 | 200.84 | 323.02 | 383.70 | 23.35 | 3.81 |
+| B1 | 1428.44 | 390.29 | 169.57 | 237.25 | 257.27 | 18.01 | 3.13 |
+| B2 | 1428.44 | 390.28 | 169.57 | 237.25 | 257.27 | 18.01 | 3.13 |
+
+Register reuse spans more than one boundary. Keeping values beyond
+the immediate predecessor added roughly 61 million potential load
+eliminations in A and 20 million in B. The browser compiler may already
+remove some of those loads. No part of this count measures machine
+instructions or the frequency of reusable RAM checks.
+
+### Prototype verification
+
+The [synthetic tests](test/guest-multiblock.mjs) assembled two, three
+and four blocks into a single WebAssembly function. The four-block
+integer program omitted seven register initializers. The floating-point
+program omitted five. Both reused one checked offset and performed a
+fresh memory read. An intervening store through another register had
+to be visible. Changing the base register or displacement rejected
+the optimization.
+
+The oracle matched 41 paths in each of four arithmetic configurations,
+including taken branches, stop requests, exact cycle boundaries, helper
+fallbacks and a fault in the second block. The checks cover guest state,
+memory, committed PC, block entries and cycle debits. This fixture
+uses a fixed layout, known instructions and synthetic controls. A live
+compiler still needs structured emitter metadata, cache invalidation
+and per-boundary CPU checks before the first timed comparison.
+
 ## Phase 4K generated blocks and linked pairs
 
 **Keep the three changes experimental.** Compact locals and fewer

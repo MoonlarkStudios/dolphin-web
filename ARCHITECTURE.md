@@ -312,6 +312,78 @@ once. For disjoint coverage, consume both entries and skip the overlapping
 edge. Score each rule for the first body's allowed helper calls separately.
 This permits a later pair when a stricter rule rejects an earlier one.
 
+## Phase 4L bounded execution paths
+
+The [profiling build](test/guest-census.h) and the [compiler
+prototype](test/multiblock/module.mjs) answer different questions.
+The first observes ordinary game execution. The second joins real
+generated instructions for a small set of synthetic programs.
+
+### Observing live transitions
+
+[Guest-thread counters](test/guest-paths.h) record entry to the six
+integer memory helpers, the nine other stateful helpers and the pure
+fused multiply-add helper. The scanner snapshots the counters before
+calling the source block. It reads the destination only after Dolphin
+resolves the static link. This preserves the original budget, CPU state,
+region, feature and cache epoch checks. Any call in a category the source
+did not emit invalidates the measurement.
+
+Each scanner invocation owns its path counters. Missing links, fallback
+dispatch and partial blocks end adjacency. Reject a link if its source
+ran a stateful helper, changed MSR, has performance monitoring or regions
+enabled at the boundary, or had a pending exception on entry or exit.
+Classify overlapping rejection reasons in that order. The destination
+can still fault. An admitted transition estimates an opportunity to
+enter the next block directly.
+
+The [predictor](test/guest-pairs.h) freezes two nested sets of 256 and
+1,024 sources using the same warmup observations. Each set follows
+one successor per source. A misprediction breaks only the affected
+path. With a limit of N blocks, every Nth consecutive edge requires
+another dispatch. Count the other edges as internal. Also score a
+separate path with no prediction requirement to estimate coverage if
+every eligible successor were known.
+
+For the 256-source, eight-block path, intersect target entry loads with
+the preceding block's allocated registers, dirty registers and all registers
+seen since the last dispatch. These are overlapping estimates of loads
+that could be removed. Dirty tracks emitted writebacks and can include
+conditional writes. The counters never change the generated instructions.
+Only aggregate results leave the worker.
+
+### Joining generated blocks in the oracle
+
+The [differential fixture](test/guest-multiblock.mjs) captures four
+ordinary four-instruction bodies with a common local layout and imports.
+The builder joins two, three or four bodies in one function. It drops
+a register initializer only when an earlier block used the same
+initializer and local slot. The full register cache updates those
+slots on writes. Even write-only registers have an incoming initializer
+in this configuration.
+Each body retains its dirty flush and exceptional returns. Normal exits
+commit the PC and debit four cycles for these specific instructions.
+Continue only on the expected successor with a positive signed budget
+and no stop or stateful helper. A fault keeps its own partial cycle debit.
+
+For the four-block fixture, the first body stores a word and the last
+body reads it at the same displacement from the same base register.
+The builder checks the original store block, both emitted guard prefixes
+and the absence of that register from the two intervening bodies.
+It saves the offset in a fresh local on the direct RAM branch. The
+slow store calls a helper and cannot reach the last body in the same
+invocation. The last body uses the saved offset for a fresh load.
+An aliasing store between the two accesses tests that the value is
+read again. A change to the address proof rejects the join.
+
+The fixture checks which blocks ran, their final PC before the oracle
+resumes, cycle balance, helper calls, guest state and memory. Its synthetic
+globals and JavaScript helper observers belong to the tests. A game
+compiler should consume structured emitter output and actual block
+charges. It must revalidate each live link, its handle, CPU state,
+features and cache epoch before crossing a boundary. A predicted handle
+alone can never authorize execution.
+
 ### Compiler and execution research
 
 Keep compiler policy fixed while comparing hosts. Separate changes to
@@ -327,8 +399,8 @@ the engine revision from changes to scheduling or generated code.
    target instructions. This mode prevents entry into the pinned region path.
    Measure covered guest cycles and entry refusals separately from installed
    region counts. Preserve the exception checks and cache identity.
-3. **Price the internal boundary.** Before compiling two bodies into one
-   module, measure how often a live, predicted successor is available.
+3. **Price the internal boundary.** Use the [four-block coverage](BENCHMARK.md#phase-4l-bounded-execution-paths)
+   to select a small set of paths for a live compiler trial.
    Recheck its handle, the actual next PC, the cache epoch, CPU mode,
    remaining budget and stop requests at the boundary. A stateful helper
    may invalidate either block. A completed first body must be charged
