@@ -4,6 +4,8 @@ An experimental TypeScript library for running local GameCube discs in the brows
 
 The [browser host design](ARCHITECTURE.md) describes how Dolphin's execution and state handling are shared between a direct browser player and Libretro.
 
+**Phase 5J** — [Dispatch counters](BENCHMARK.md#phase-5j-dispatch-returns) attributed 0.015% of stress-scene returns to the XER guard and 28.16% to missing successors beginning with `rfi`. The [diagnostics](test/desktop/README.md#trace-region-dispatch-returns) leave ordinary players unchanged. The [first ROMD demo](ARCHITECTURE.md#first-romd-integration-checkpoint) will use the EmulatorJS package.
+
 **Phase 5I** — [Guarded XER writes](ARCHITECTURE.md#phase-5i-guarded-xer-writes) reduced stress-scene CPU time by 2.1–4.1%. Two-core repeats persisted and one four-core scene used more CPU in both orders. The compiler stays opt-in. [Five-scene results](BENCHMARK.md#phase-5i-guarded-mtxer) and [reproduction steps](test/desktop/README.md#compare-guarded-xer-writes).
 
 **Phase 5H** — The [scheduler experiment](BENCHMARK.md#phase-5h-scheduler-waits-and-repeated-pictures) traced about 94% of the guarded compiler's off-CPU time on the two-core stress checkpoint to runnable wait. On four cores it averaged 16.68 ms per field with no repeats in either order. [Reproduce the five-scene comparison](test/desktop/README.md#trace-runnable-waits-and-picture-repeats).

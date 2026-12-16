@@ -2,6 +2,76 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5J dispatch returns
+
+**On D the XER guard explains 0.015% of calls back to the CPU loop.
+Escaped guest returns explain 40.68%, machine-state guards 28.25% and
+missing successors beginning with `rfi` another 28.16%.** These are
+frequencies. They do not measure how much CPU time an optimization
+would save. This phase changes diagnostics only.
+
+### Where compiled execution ended
+
+The [diagnostic campaign](test/desktop/README.md#trace-region-dispatch-returns)
+used the [same five checkpoints](#five-scenes-and-two-passes) on the
+direct WebGPU host, with 300 warm-up fields followed by 1,440 measured
+fields per launch. The [probe](ARCHITECTURE.md#phase-5j-dispatch-attribution) recorded
+one reason for each of 319,782,723 outer calls. The table sums the two
+CPU allocations per scene. D has two passes per allocation, doubling
+its weight in the overall count. No call produced a static termination
+or an unknown result. Successful chains remain within the outer call.
+
+| Scene | Runs | Calls | Guest return | Failed chain | MSR guard | Budget | XER guard | Helper stop | Entry refused |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 2 | 9,091,350 | 6,799,414 | 1,126,810 | 305,190 | 805,350 | 14,330 | 32,066 | 8,190 |
+| B | 2 | 7,875,353 | 2,708,299 | 4,251,090 | 278,061 | 603,464 | 21,864 | 0 | 12,575 |
+| C | 2 | 3,246,366 | 1,825,760 | 545,798 | 84,341 | 780,654 | 2,888 | 1,453 | 5,472 |
+| D | 4 | 275,611,748 | 112,105,671 | 82,010,463 | 77,849,455 | 3,500,624 | 40,585 | 62,699 | 42,251 |
+| E | 2 | 23,957,906 | 9,379,425 | 13,426,225 | 137,207 | 980,515 | 6,014 | 22,779 | 5,741 |
+
+A guest return counts only when no pending compiled caller matched
+the return address. That was the largest group on A, C and D.
+Before changing this path, check whether the final targets are live,
+verified and eligible for chaining. A failed attempt could send control
+straight back to the CPU. On B and E, failed chains already dominate.
+
+All 85,681 XER guard exits had pending interrupt flags with EE clear
+and SO clear. The exact masks were external interrupt alone (76,642),
+decrementer alone (3,172) and both (5,867). On D only 40,585 calls
+stopped here. That rules out the hypothesis that the XER guard directly
+replaced the millions of former [unmapped writes](#what-happened-to-the-exits).
+The counts cannot reconstruct a one-to-one path across compilers.
+Keep the conservative guard.
+
+### Return from interrupt
+
+Of 101,360,386 failed chains, 57 were refused, none ran out of budget
+during lookup and the remainder had no region at the destination.
+The observer reads the instruction at lookup time. Repeated means that
+SRR0 matched the preceding observation in the same run. Mapped means
+that SRR0 had a live entry at that moment.
+
+| Scene | Unmapped | Canonical `rfi` | Repeated target | Mapped target | Interpreter executions | Matched MSR and NPC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 1,126,808 | 93,710 | 31,464 | 73,052 | 780,316 | 780,316 |
+| B | 4,251,068 | 55,744 | 17,125 | 17,769 | 159,814 | 159,814 |
+| C | 545,796 | 41,514 | 17,916 | 32,205 | 184,408 | 184,408 |
+| D | 82,010,432 | 77,607,729 | 77,425,593 | 77,579,050 | 77,987,701 | 77,987,701 |
+| E | 13,426,225 | 50,197 | 20,541 | 40,788 | 564,316 | 564,316 |
+
+On D, 94.63% of missing successors began with `rfi`. Across those
+observations 99.77% of comparable targets repeated and 99.96% had
+a live mapping. Every projected restore changed MSR beyond EE.
+None changed instruction or data translation. No observed target was
+unaligned. Pending exceptions were present at 41,122 of these landings.
+
+The cached interpreter independently executed 79,676,555 canonical
+returns across the five scenes. All restored the expected MSR and
+next PC. There were no observed user-mode traps. On A the interpreter
+executed more than eight times as many returns as the miss observer
+saw. Entry by other paths matters. The counts cannot be paired or
+subtracted to establish exactly which lookups executed.
+
 ## Phase 5I guarded mtxer
 
 **The guarded XER write reduced emulation-thread CPU time on D by
