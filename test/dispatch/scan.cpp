@@ -9,6 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include "CachedInterpreterLink.h"
+#ifdef DOLPHIN_GUEST_CENSUS
+#include "../guest-census.h"
+#endif
 
 #if defined(NDEBUG) || !defined(__wasm32__) || !DOLPHIN_WEB_STATIC_EXIT_LINKS
 #error Dispatch fixtures require wasm32, static links and assertions
@@ -223,7 +226,14 @@ void check(Body first, Body second) {
   if (gate != Gate::Miss)
     machine.m_block_cache.slots[2] = &target;
   a.build(first, links);
+#ifdef DOLPHIN_GUEST_CENSUS
+  const auto before = guest_census::table.links().linked;
+#endif
   execute(gate != Gate::Step);
+#ifdef DOLPHIN_GUEST_CENSUS
+  const bool pair = first == Body::Compiled && second == Body::Compiled && gate == Gate::Linked;
+  assert(guest_census::table.links().linked == before + pair);
+#endif
 
   const bool halted = gate == Gate::Halt;
   const bool chained = gate < Gate::Budget;
@@ -285,7 +295,14 @@ void checkContinuation(Gate stop, Body third = Body::Compiled) {
   const s32 budget = stop == Gate::Budget ? 10 : 15;
   state.downcount = budget;
   machine.m_block_cache = {a.code, invalidated ? c.code : nullptr};
+#ifdef DOLPHIN_GUEST_CENSUS
+  const auto before = guest_census::table.links().linked;
+#endif
   execute(true);
+#ifdef DOLPHIN_GUEST_CENSUS
+  assert(guest_census::table.links().linked ==
+         before + 1 + (stop == Gate::Linked && third == Body::Compiled));
+#endif
   const bool ran_c = stop == Gate::Linked || invalidated;
   const bool miss = stop == Gate::Miss || stop == Gate::Halt;
   const u32 completed = stop == Gate::Halt ? 1 : ran_c ? 3 : 2;
@@ -366,6 +383,21 @@ void checkTail(u32 fault) {
 }
 
 int main() {
+#ifdef DOLPHIN_GUEST_CENSUS
+  guest_census::table.install(reinterpret_cast<u32>(compiled), {1, 7, 0, 0});
+  guest_census::table.install(reinterpret_cast<u32>(compiledMiddle), {1, 7, 0, 0});
+  guest_census::table.restore();
+  gate = Gate::Linked;
+  Block a, b;
+  b.build(Body::Compiled);
+  auto link = StaticExitLinks::Fallthrough(104);
+  StaticExitLinks::WriteEntry(&link.cells[0], b.code);
+  a.build(Body::Compiled, link);
+  machine.m_block_cache = {a.code, nullptr};
+  execute(true);
+  guest_census::table.begin();
+  assert(guest_census::table.links().trained == 1 && !guest_census::table.links().linked);
+#endif
   for (unsigned g = 0; g <= unsigned(Gate::Halt); ++g) {
     gate = Gate(g);
     for (Body first : {Body::Compiled, Body::Prefix, Body::Interpreted, Body::Profiled}) {
@@ -377,6 +409,10 @@ int main() {
     }
   }
   checkReplacement();
+#ifdef DOLPHIN_GUEST_CENSUS
+  const auto hits = guest_census::table.links();
+  assert(hits.linked == 1 && hits.predicted == 1 && hits.disjoint == 1);
+#endif
   for (Gate stop : {Gate::Linked, Gate::Epoch, Gate::Feature, Gate::Budget, Gate::Pause,
                     Gate::Region, Gate::Miss, Gate::Halt})
     checkContinuation(stop);
@@ -387,4 +423,7 @@ int main() {
     checkTail<false>(fault);
     checkTail<true>(fault);
   }
+#ifdef DOLPHIN_GUEST_CENSUS
+  assert(!guest_census::table.summarize().errors);
+#endif
 }

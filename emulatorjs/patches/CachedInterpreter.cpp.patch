@@ -3,7 +3,7 @@
 # Guest experiments only. The ordinary block builder is the sole caller that records emit failures.
 --- a/CachedInterpreter.cpp
 +++ b/CachedInterpreter.cpp
-@@ -5,4 +5,23 @@
+@@ -5,4 +5,24 @@
  #include "Core/PowerPC/CachedInterpreter/WasmDeferredCompileQueue.h"
 
 +#ifdef DOLPHIN_GUEST_PROFILE
@@ -11,6 +11,7 @@
 +#ifdef DOLPHIN_GUEST_CENSUS
 +#include "guest-census.h"
 +static thread_local guest_census::Shape pending_shape;
++static thread_local unsigned pending_calls;
 +#endif
 +#ifdef DOLPHIN_GUEST_COMPACT_FRAME
 +#include "guest-frame.h"
@@ -27,7 +28,7 @@
 +
  #include <algorithm>
 
-@@ -68,4 +87,28 @@
+@@ -68,4 +88,28 @@
  #define DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH 0
  #endif
 +#if defined(DOLPHIN_GUEST_VARIANT) && defined(DOLPHIN_BROWSER_CLOCK)
@@ -56,7 +57,7 @@
 +#endif
 
  #ifdef __EMSCRIPTEN__
-@@ -1840,5 +1883,16 @@
+@@ -1840,5 +1884,16 @@
                                                                                                 0;
    }
 -  Interpreter::GetInterpreterOp(inst)(interpreter, inst);
@@ -74,7 +75,18 @@
 +    Interpreter::GetInterpreterOp(inst)(interpreter, inst);
    CountSlowMemInstruction(inst, current_pc);
    return DolphinWeb_CachedInterpreterCheckProgramOrDsi(ppc_state, current_pc, downcount) ? 1 : 0;
-@@ -2455,4 +2509,7 @@
+@@ -2379,4 +2434,10 @@
+   if (!s_wasm_fragment_relocs)
+   {
++#ifdef DOLPHIN_GUEST_CENSUS
++    // Classify emitted calls, including those only reachable on slow paths.
++    static_assert(std::string_view{WASM_IMPORT_NAMES[5]} == "write_u16" &&
++                  std::string_view{WASM_IMPORT_NAMES[6]} == "lfs");
++    pending_calls |= index < 6 || pure ? 1u : 2u;
++#endif
+     EmitU32Leb(body, index);
+     return;
+@@ -2455,4 +2516,7 @@
  struct WasmGprRegCache
  {
 +#ifdef DOLPHIN_GUEST_COMPACT_FRAME
@@ -82,7 +94,7 @@
 +#endif
    bool active = false;
    u32 gpr_base = 0;       // == layout.gpr_offset
-@@ -2465,4 +2522,13 @@
+@@ -2465,4 +2529,13 @@
  constexpr u32 WASM_FP_SCRATCH_LOCAL_BASE = 40;
 
 +inline u32 WasmGprLocal(u32 n)
@@ -96,42 +108,42 @@
 +
  inline bool RegCacheGprIndex(u32 offset, u32* out_index)
  {
-@@ -2488,5 +2554,5 @@
+@@ -2488,5 +2561,5 @@
        continue;
      EmitLocalGet(body, 0);
 -    EmitLocalGet(body, WASM_GPR_LOCAL_BASE + i);
 +    EmitLocalGet(body, WasmGprLocal(i));
      body.push_back(0x36);  // i32.store
      body.push_back(0x02);  // align=2
-@@ -2509,5 +2575,5 @@
+@@ -2509,5 +2582,5 @@
      body.push_back(0x02);
      EmitU32Leb(body, s_gpr_rc.gpr_base + i * static_cast<u32>(sizeof(u32)));
 -    EmitLocalSet(body, WASM_GPR_LOCAL_BASE + i);
 +    EmitLocalSet(body, WasmGprLocal(i));
    }
  }
-@@ -2528,5 +2594,5 @@
+@@ -2528,5 +2601,5 @@
      body.push_back(0x02);
      EmitU32Leb(body, s_gpr_rc.gpr_base + static_cast<u32>(bit) * static_cast<u32>(sizeof(u32)));
 -    EmitLocalSet(body, WASM_GPR_LOCAL_BASE + static_cast<u32>(bit));
 +    EmitLocalSet(body, WasmGprLocal(static_cast<u32>(bit)));
    }
  }
-@@ -2587,5 +2653,5 @@
+@@ -2587,5 +2660,5 @@
    {
      // §28cx C1: GPR is resident in a WASM local — read it directly.
 -    EmitLocalGet(body, WASM_GPR_LOCAL_BASE + gpr_index);
 +    EmitLocalGet(body, WasmGprLocal(gpr_index));
      return;
    }
-@@ -2651,5 +2717,5 @@
+@@ -2651,5 +2724,5 @@
      // into the GPR local and drop the state_ptr the prefix pushed — so the 129
      // EmitStateStoreU32Prefix call sites need no change.
 -    EmitLocalSet(body, WASM_GPR_LOCAL_BASE + gpr_index);
 +    EmitLocalSet(body, WasmGprLocal(gpr_index));
      body.push_back(0x1a);  // drop (the now-unused state_ptr)
      s_gpr_rc.dirty[gpr_index] = true;
-@@ -2889,9 +2955,43 @@
+@@ -2889,9 +2962,43 @@
  }
 
 -// In region code, stores the compare lazily and records it; false elsewhere.
@@ -176,7 +188,7 @@
 +  }
    c.gprs = BitSet32{};
    c.gprs[c.ra] = true;
-@@ -2953,4 +3053,11 @@
+@@ -2953,4 +3060,11 @@
      return;
    }
 +#ifdef DOLPHIN_GUEST_CR_SELECT
@@ -188,13 +200,13 @@
 +#else
    EmitLocalGet(body, local_index);
    EmitI32Const(body, 0);
-@@ -2970,4 +3077,5 @@
+@@ -2970,4 +3084,5 @@
    body.push_back(0x0b);
    body.push_back(0x0b);
 +#endif
  }
 
-@@ -3647,5 +3755,8 @@
+@@ -3647,5 +3762,8 @@
  void EmitBswap32FromLocal(std::vector<u8>& body, u32 local_index)
  {
 +  // Reuse the region encoding in ordinary blocks. Their cache keys hash the bytes.
@@ -203,7 +215,7 @@
 +#endif
    {
      EmitLocalGet(body, local_index);
-@@ -4143,4 +4254,8 @@
+@@ -4143,4 +4261,8 @@
  u32 WasmFpScratchLocal(u32 n)
  {
 +#ifdef DOLPHIN_GUEST_COMPACT_FRAME
@@ -212,7 +224,7 @@
 +#endif
    return WASM_FP_SCRATCH_LOCAL_BASE + n;
  }
-@@ -4150,4 +4265,8 @@
+@@ -4150,4 +4272,8 @@
  u32 WasmV128ScratchLocal(u32 n)
  {
 +#ifdef DOLPHIN_GUEST_COMPACT_FRAME
@@ -221,7 +233,7 @@
 +#endif
    return WasmFpScratchLocal(16) + 3 + n;
  }
-@@ -5217,4 +5336,37 @@
+@@ -5217,4 +5343,37 @@
    }
    EmitFpFastPathMsrCondition(body, layout);
 +#if defined(DOLPHIN_GUEST_FP_GUARD) || defined(DOLPHIN_GUEST_FP_FALLBACK)
@@ -259,7 +271,7 @@
 +#endif
    HintNextIf(body, true);  // FP exceptions off
    body.push_back(0x04);
-@@ -8538,4 +8690,25 @@
+@@ -8538,4 +8697,25 @@
  bool RegionInterpretsInline(const PPCAnalyst::CodeOp& op);
 
 +#ifdef DOLPHIN_GUEST_DEAD_LOADS
@@ -285,7 +297,15 @@
 +
  std::vector<u8> BuildWasmCachedInterpreterBlock(std::span<const PPCAnalyst::CodeOp> ops,
                                                  const WasmStateLayout& layout, u32 next_pc,
-@@ -8613,4 +8786,13 @@
+@@ -8544,4 +8724,7 @@
+                                                 bool record_emit_failure = false)
+ {
++#ifdef DOLPHIN_GUEST_CENSUS
++  pending_calls = 0;
++#endif
+   std::vector<u8> bytes = {0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00};
+
+@@ -8613,4 +8796,13 @@
                            0x03, 0x7f, 0x04, 0x7b};
 
 +#ifdef DOLPHIN_GUEST_COMPACT_FRAME
@@ -299,7 +319,7 @@
 +
    // §28cx C1: set up the GPR register cache for this block, then eagerly load
    // every GPR the block reads or writes into its local. Eager (not lazy) load
-@@ -8624,4 +8806,9 @@
+@@ -8624,4 +8816,9 @@
      s_gpr_rc.dirty[i] = false;
    }
 +#ifdef DOLPHIN_GUEST_DEAD_LOADS
@@ -309,7 +329,7 @@
 +#endif
    if (s_gpr_rc.active)
    {
-@@ -8656,14 +8843,23 @@
+@@ -8656,14 +8853,23 @@
          used_gprs[bit] = true;
      }
 +#ifdef DOLPHIN_GUEST_DEAD_LOADS
@@ -334,7 +354,7 @@
 +      EmitLocalSet(body, slot);
      }
    }
-@@ -8724,4 +8920,8 @@
+@@ -8724,4 +8930,8 @@
      s_wasm_fragment_relocs->cycles = downcount;
    }
 +#ifdef DOLPHIN_GUEST_COMPACT_FRAME
@@ -343,7 +363,7 @@
 +#endif
 
    std::vector<u8> code;
-@@ -8730,4 +8930,18 @@
+@@ -8730,4 +8940,18 @@
    code.insert(code.end(), body.begin(), body.end());
    EmitSection(bytes, 10, code);
 +#ifdef DOLPHIN_GUEST_PROFILE
@@ -356,13 +376,13 @@
 +      return static_cast<unsigned>(std::count(used, used + 32, true));
 +    };
 +    pending_shape = {static_cast<unsigned>(ops.size()), s_gpr_rc.frame.count(),
-+                     count(s_gpr_rc.present), count(loaded_gprs)};
++                     count(s_gpr_rc.present), count(loaded_gprs), pending_calls};
 +  }
 +#endif
 +#endif
 
    s_gpr_rc.active = false;  // §28cx C1: cache state is per-block; clear on exit
-@@ -10904,4 +11118,7 @@
+@@ -10904,4 +11128,7 @@
  #ifdef __EMSCRIPTEN__
    DOLPHIN_WEB_HOT_COUNT(++s_wasm_redispatch_entry_count);
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -370,9 +390,18 @@
 +#endif
  #endif
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
-@@ -10909,4 +11126,22 @@
+@@ -10909,4 +11136,31 @@
    StaticExitLinks::Scope static_link_scope(
        &m_block_cache, &ppc_state, static_links_enabled);
++#ifdef DOLPHIN_GUEST_CENSUS
++  guest_census::Chain census_chain;
++  const auto complete_handle = [](const u8* entry) -> unsigned {
++    if (!entry || *reinterpret_cast<const AnyCallback*>(entry) != AnyCallbackCast(RunWasmBlock))
++      return 0;
++    const auto& block = *reinterpret_cast<const WasmBlockOperands*>(entry + sizeof(AnyCallback));
++    return block.end_block ? block.handle : 0;
++  };
++#endif
 +#if defined(DOLPHIN_GUEST_FAST_LOOKUP) && DOLPHIN_GUEST_FAST_LOOKUP && \
 +    !DOLPHIN_WEB_FALLBACK_MAP_DIAGNOSTICS
 +  // Only the fallback array is stable across callbacks. Re-read the slot and
@@ -393,15 +422,19 @@
 +#endif
  #endif
  #line 7825
-@@ -10914,4 +11149,7 @@
+@@ -10914,4 +11168,11 @@
    {
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
 +    guest_dispatch::compiledExit = false;
 +#endif
++#ifdef DOLPHIN_GUEST_CENSUS
++    // Copy before the callback. Helpers can invalidate the source descriptor.
++    const unsigned census_source = complete_handle(normal_entry);
++#endif
      static_link_scope.BeginBlock(m_block_cache.StaticLinkEpoch(),
                                  static_cast<u32>(ppc_state.feature_flags));
-@@ -10938,4 +11176,12 @@
+@@ -10938,4 +11199,12 @@
      }
  #endif
 +#if defined(DOLPHIN_GUEST_FAST_EXIT) && DOLPHIN_GUEST_FAST_EXIT
@@ -414,7 +447,7 @@
 +#endif
  #if DOLPHIN_WEB_HOT_DISPATCH_ORDER
      // DOLPHIN_WEB_HOT_DISPATCH_ORDER_BEGIN
-@@ -11072,14 +11318,60 @@
+@@ -11072,14 +11341,63 @@
    }
  #ifdef __EMSCRIPTEN__
 +#if defined(DOLPHIN_GUEST_CHAIN) && DOLPHIN_GUEST_CHAIN
@@ -461,6 +494,9 @@
        const auto static_link_result = static_link_scope.Resolve(
            &m_block_cache, &ppc_state, m_block_cache.StaticLinkEpoch(),
            static_cast<u32>(ppc_state.feature_flags), ppc_state.pc);
++#ifdef DOLPHIN_GUEST_CENSUS
++      guest_census::table.link(census_chain, census_source, complete_handle(static_link_result.entry));
++#endif
 +#if defined(DOLPHIN_GUEST_FAST_LOOKUP) && DOLPHIN_GUEST_FAST_LOOKUP && \
 +    !DOLPHIN_WEB_FALLBACK_MAP_DIAGNOSTICS
 +      const u8* const next = static_link_result.entry ? static_link_result.entry : dispatch_fallback();
@@ -475,13 +511,13 @@
 +#endif
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS && DOLPHIN_WEB_STATIC_EXIT_LINK_STATS
        s_static_link_stats.Record(static_link_result.decision);
-@@ -11087,4 +11379,5 @@
+@@ -11087,4 +11405,5 @@
          s_static_link_stats.FallbackDispatch(next == nullptr);
  #endif
 +#endif
  #else
  #line 8054
-@@ -11123,4 +11416,7 @@
+@@ -11123,4 +11442,7 @@
  void CachedInterpreter::Run()
  {
 +#ifdef DOLPHIN_GUEST_PROFILE
@@ -489,7 +525,7 @@
 +#endif
    auto& core_timing = m_system.GetCoreTiming();
 
-@@ -11479,4 +11775,8 @@
+@@ -11479,4 +11801,8 @@
    {
  #ifdef __EMSCRIPTEN__
 +#if defined(DOLPHIN_GUEST_PROFILE) && defined(DOLPHIN_BROWSER_CLOCK)
@@ -498,7 +534,7 @@
 +#endif
      const s32 before = ppc_state.downcount;
      if (s_sampling_lookups)  // timing on
-@@ -12843,4 +13143,7 @@
+@@ -12843,4 +13169,7 @@
 
    ++s_wasm_block_run_count;
 +#ifdef DOLPHIN_GUEST_CENSUS
@@ -506,7 +542,7 @@
 +#endif
    const int halted =
        reinterpret_cast<WasmBlockFunction>(static_cast<std::uintptr_t>(operands.handle))(
-@@ -12850,4 +13153,7 @@
+@@ -12850,4 +13179,7 @@
    if (operands.end_block)
    {
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -514,7 +550,7 @@
 +#endif
      ppc_state.pc = ppc_state.npc;
      ppc_state.downcount -= operands.downcount;
-@@ -13328,4 +13634,8 @@
+@@ -13328,4 +13660,8 @@
 
    ++s_wasm_block_compile_count;
 +#ifdef DOLPHIN_GUEST_CENSUS

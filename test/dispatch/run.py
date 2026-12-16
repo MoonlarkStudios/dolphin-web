@@ -50,13 +50,14 @@ def prepare(tmp):
     (tmp / 'dispatch.inc').write_text(operands + methods + scan)
 
 
-def replay(tmp, block, fast, lookup=0, diagnostics=0, chain=0):
+def replay(tmp, block, fast, lookup=0, diagnostics=0, chain=0, census=0):
     js = tmp / 'scan.js'
     subprocess.run([TOOLS / 'emsdk/upstream/emscripten/em++', '-std=c++23', '-O3', '-fno-strict-aliasing',
                     '-Wall', '-Wextra', '-Werror', '-I', HEADERS, '-I', tmp,
                     f'-DDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH={block}',
                     f'-DDOLPHIN_GUEST_FAST_EXIT={fast}', f'-DDOLPHIN_GUEST_FAST_LOOKUP={lookup}',
                     f'-DDOLPHIN_GUEST_CHAIN={chain}',
+                    *(['-DDOLPHIN_GUEST_CENSUS'] if census else []),
                     f'-DDOLPHIN_WEB_FALLBACK_MAP_DIAGNOSTICS={diagnostics}', '-sENVIRONMENT=node',
                     HERE / 'scan.cpp', '-o', js], check=True)
     return subprocess.check_output(['node', js], timeout=30).splitlines()
@@ -68,11 +69,12 @@ with TemporaryDirectory() as directory:
     reference = replay(tmp, 0, 0)
     if len(reference) != 191:
         raise ValueError(f'Incomplete dispatch matrix ({len(reference)} cases)')
-    for block, fast, lookup, diagnostics, chain in [
-            (1, 0, 0, 0, 0), (0, 1, 0, 0, 0), (1, 1, 0, 0, 0),
-            (1, 1, 1, 0, 0), (1, 1, 1, 1, 0), (1, 1, 0, 0, 1)]:
-        mode = f'block={block} fast={fast} lookup={lookup} diagnostics={diagnostics} chain={chain}'
-        actual = replay(tmp, block, fast, lookup, diagnostics, chain)
+    for block, fast, lookup, diagnostics, chain, census in [
+            (1, 0, 0, 0, 0, 0), (0, 1, 0, 0, 0, 0), (1, 1, 0, 0, 0, 0),
+            (1, 1, 1, 0, 0, 0), (1, 1, 1, 1, 0, 0), (1, 1, 0, 0, 1, 0),
+            (1, 1, 0, 0, 0, 1)]:
+        mode = f'block={block} fast={fast} lookup={lookup} diagnostics={diagnostics} chain={chain} census={census}'
+        actual = replay(tmp, block, fast, lookup, diagnostics, chain, census)
         for i, (expected, observed) in enumerate(zip(reference, actual, strict=True)):
             if expected != observed:
                 raise ValueError(f'{mode} case {i}: {observed} != {expected}')

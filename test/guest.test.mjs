@@ -255,9 +255,19 @@ test('picture attribution requires an explicit direct trace and a rebuilt probe'
 });
 
 test('block census checks coverage, local counts and diagnostic isolation', () => {
+  const pairs = {linked:2, self:0, returns:1, noCalls:1, simple:2, selfNoCalls:0,
+    trained:2, untracked:0, predicted:2, disjoint:1, disjointNoCalls:1, disjointSimple:1};
   const census = {entries:3, ops:25, locals:29, present:7, loaded:5, skipped:2, shortBlocks:2,
-    hottest:2, active:2, errors:0};
+    hottest:2, active:2, errors:0, pairs};
   checkCensus(census, 3);
+  const misses = {...pairs, predicted:0, disjoint:0, disjointNoCalls:0, disjointSimple:0};
+  checkCensus({...census, pairs:misses}, 3);
+  assert.throws(() => checkCensus({...census, pairs:{...misses, trained:0}}, 3), /pair census/);
+  for (const change of [{trained:257}, {trained:0}, {untracked:-1}, {predicted:3}, {linked:3},
+    {disjoint:2}, {disjoint:0}, {self:2}, {returns:2}, {noCalls:3}, {simple:0}, {selfNoCalls:1},
+    {disjointNoCalls:2}, {disjointSimple:0}, {returns:undefined}])
+    assert.throws(() => checkCensus({...census, pairs:{...pairs, ...change}}, 3), /pair census/);
+  assert.throws(() => checkCensus({...census, pairs:undefined}, 3), /pair census/);
   assert.throws(() => checkCensus(census, 2), /census/);
   for (const change of [{errors:1}, {ops:10}, {entries:0}, {active:3}, {hottest:1}, {shortBlocks:4},
     {locals:27}, {locals:89}, {skipped:3}, {skipped:0}, {loaded:8}, {present:undefined}])

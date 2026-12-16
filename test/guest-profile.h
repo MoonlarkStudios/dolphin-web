@@ -91,6 +91,9 @@ static void boot() {
 
 static void restore() {
   replay = {};
+#ifdef DOLPHIN_GUEST_CENSUS
+  guest_census::table.restore();
+#endif
 #ifdef DOLPHIN_BROWSER_CLOCK
   guest_pictures::restore();
   guest_sync::restore();
@@ -144,11 +147,11 @@ static void end_field() {
     guest_trace::did_stop = false;
     return;
   }
+#ifdef DOLPHIN_GUEST_CENSUS
+  if (replay.field == warmup) guest_census::table.begin();
+#endif
   const double now = emscripten_get_now();
   const unsigned index = replay.field - warmup;
-#ifdef DOLPHIN_GUEST_CENSUS
-  if (!index) guest_census::table.begin();
-#endif
   if (trace) guest_trace::field(index, periods * period);
   const auto& h = DolphinWeb::Headroom::g_stats;
   replay.timeline[3 * index] = now;
@@ -195,11 +198,19 @@ static void end_field() {
   const int recovery = int(guest_trace::recovery);
 #ifdef DOLPHIN_GUEST_CENSUS
   const auto c = guest_census::table.summarize();
+  const auto pairs = guest_census::table.links();
   EM_ASM({
     globalThis.dolphinCensus = ({entries:$0, ops:$1, locals:$2, present:$3, loaded:$4,
-      skipped:$5, shortBlocks:$6, hottest:$7, active:$8, errors:$9});
+      skipped:$5, shortBlocks:$6, hottest:$7, active:$8, errors:$9,
+      pairs:{linked:$10, self:$11, returns:$12, noCalls:$13, simple:$14, selfNoCalls:$15,
+        trained:$16, untracked:$17, predicted:$18, disjoint:$19,
+        disjointNoCalls:$20, disjointSimple:$21}});
   }, double(c.entries), double(c.ops), double(c.locals), double(c.present), double(c.loaded),
-     double(c.skipped), double(c.short_blocks), double(c.hottest), c.active, c.errors);
+     double(c.skipped), double(c.short_blocks), double(c.hottest), c.active, c.errors,
+     double(pairs.linked), double(pairs.self), double(pairs.returns), double(pairs.noCalls),
+     double(pairs.simple), double(pairs.selfNoCalls), pairs.trained, double(pairs.untracked),
+     double(pairs.predicted), double(pairs.disjoint),
+     double(pairs.disjointNoCalls), double(pairs.disjointSimple));
 #endif
   guest_pictures::finish();
   guest_sync::finish();
