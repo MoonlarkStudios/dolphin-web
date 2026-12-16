@@ -173,7 +173,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
     joinPolicy, regions} = {}) {
   const direct = expectedRecovery !== undefined;
   if (Boolean(regions) !== (variant?.build === 'regions') ||
-      (regions && (linked || direct || !marks || cpu || pacing !== 'unlimited')))
+      (regions && (linked || direct || !marks || cpu || !['unlimited', 'sync-idle'].includes(pacing))))
     throw Error('Unexpected region variant or replay configuration');
   checkRegions(regionStats, regions);
   if (Boolean(variant?.diagnostic) !== (census !== undefined) ||

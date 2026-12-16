@@ -365,6 +365,68 @@ transitions, picture delivery and audio before interpreting speed.
 Compare `entry` with `join` for the effect on joined execution and
 with `both` for the remaining gap to ordinary dispatch.
 
+### Compare warm regions and count conditional branches
+
+Use the same checkpoint and underlying disc for both probes. The pinned
+standalone optimizer reads the raw disc header to key its cache. A
+compressed image can boot without activating that optimizer. Supply a
+local raw image to both standalone arms. If converting, preserve the
+entire disc and compare the logical digest before using the copy. Keep
+images, checkpoints and raw results outside version control.
+
+Start from the regular standalone and direct builds described above.
+Set `GAMECUBE_DISC`, `GAMECUBE_STATE` and a private, empty `OUT` directory
+for this scene. Keep the inputs, browser and build digests fixed between
+invocations. Use the same two physical cores throughout.
+
+```sh
+npm run build:guest-regions
+npm run build:browser-dispatch -- both census
+node test/guest-oracle.mjs regions
+node test/guest-oracle.mjs --direct both census
+npm run check:upgrade
+
+region_trial() {
+  BENCH_PROFILE=guest BENCH_TRACE=1 BENCH_CONTROL=unlimited BENCH_HOLD_A=1 \
+    BENCH_VARIANT=regions BENCH_REGIONS="$1" \
+    taskset -c 2,3 node test/benchmark.mjs webgpu > "$OUT/$1-$2.json"
+}
+region_trial diagnostic 1
+region_trial off 1
+region_trial on 1
+region_trial on 2
+region_trial off 2
+node test/compare-regions.mjs "$OUT/off-1.json" "$OUT/on-1.json" \
+  "$OUT/on-2.json" "$OUT/off-2.json" "$OUT/diagnostic-1.json"
+```
+
+For a second scene, use a separate output directory. Run its on-first
+pair before its off-first pair. Always give the [comparison](../compare-regions.mjs)
+the two pairs in the argument order above. Negative changes mean less
+time. Each invocation prepares its own cache in a fresh context, closes
+the cold player, then opens the measured player. The enabled arm waits
+for the warm optimizer pass before the common three-second settling
+interval. The 300-field replay warmup starts after restoring the save.
+For a paced check set `BENCH_CONTROL=sync-idle` in the function above.
+Keep paced observations separate from the unlimited comparison.
+Only the diagnostic enables the execution counters. It reports no speed.
+
+The comparison checks the plan counts, warm loads, installation snapshots,
+browser, replay identity, arithmetic, guest clocks and fresh pictures.
+It cannot verify that two separate files represent the same disc or state.
+Check those identities independently. The standalone player exposes
+Dolphin's fresh presentation count per period. Only the direct host has
+the additional picture trace.
+
+For the branch counts run the [direct census](#measure-generated-blocks-and-linked-pairs)
+twice per scene, in opposite scene order. The original compressed disc
+works here. Verify that the same input and clock checks pass across both
+hosts with `compareGuest` and that all 1,440 pictures are fresh. Under
+`guest.census.fallthrough`, divide `disjoint` by `guest.census.entries`
+to estimate the dispatch opportunity. The register counts use every
+eligible continuation, including overlaps. See the
+[definitions and limits](../../ARCHITECTURE.md#phase-5b-compiler-measurements).
+
 ### Compare timer policies
 
 Use the local disc, raw state and hardware setup above. Build the direct

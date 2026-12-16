@@ -3,8 +3,8 @@
 export function regionMode(mode, {variant, control, traceGuest, sampleCpu}) {
   if (mode === undefined && variant?.build !== 'regions') return;
   if (variant?.build !== 'regions' || !['off', 'on', 'diagnostic'].includes(mode) ||
-      control !== 'unlimited' || !traceGuest || sampleCpu)
-    throw Error('Use BENCH_REGIONS=off|on|diagnostic with the traced unlimited standalone regions variant');
+      !['unlimited', 'sync-idle'].includes(control) || !traceGuest || sampleCpu)
+    throw Error('Use BENCH_REGIONS=off|on|diagnostic with the traced, idle-synchronized standalone regions variant');
   return mode;
 }
 

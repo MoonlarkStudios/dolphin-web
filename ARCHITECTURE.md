@@ -498,6 +498,59 @@ The [memory contract](compiler/audit/memory.md) separates transport,
 worker storage and installed code. The first Rust implementation
 exercises the workspace in isolation. Neither playback adapter loads it.
 
+## Phase 5B compiler measurements
+
+Both probes operate on staged test builds. The [standalone
+experiment](test/desktop/README.md#compare-warm-regions-and-count-conditional-branches)
+uses the inherited region optimizer. The direct host keeps its ordinary
+block compiler and adds counters to the existing census. The Rust
+workspace stays isolated. No measured trial sends guest code, addresses
+or cache keys to the report.
+
+The [region probe](test/guest-region.h) reads installation totals and
+live mappings on the CPU thread at both edges of the replay. Preparation
+can finish in the browser before the CPU accepts the queued modules.
+Reject ongoing installation and report invalidation separately.
+Installed bytes sum accepted Wasm payloads. They exclude compiled
+machine code, retained browser references, temporary copies and the
+on-disk cache.
+
+Only the diagnostic requests region statistics. The CPU applies the
+reset at the starting boundary, reads the separate cumulative mode
+counters and subtracts their initial values at the end. Region cycles
+are changes in guest downcount inside outer region calls, including
+chained work. Subtract recorded idle skips from total downcount to
+estimate active coverage. Use guest ticks for elapsed emulated time.
+Neither counter measures host CPU cost.
+
+The [branch classifier](test/guest-fallthrough.h) records the shape of
+each installed block. The [scanner](emulatorjs/patches/CachedInterpreter.cpp.patch)
+observes its completed PC and existing resolver result. It never
+performs a second lookup or changes the next target.
+
+* `complete` counts entries with a full-block descriptor, including
+  bodies that could stop early. `branches` counts those with a direct
+  conditional branch at the tail. Exclusions are first-match in order
+  of control, memory, floating point and other. Control includes count
+  register use, link updates, unconditional forms, idle branches and
+  indistinguishable targets. Other includes helpers, merged blocks,
+  exceptions and instructions outside the integer and CR subset.
+* The eligible outcomes are taken or fallthrough. For fallthrough
+  the [census](test/guest-census.h) separates exhausted budgets, stops,
+  unsafe boundaries, unresolved links, incomplete targets and unsupported
+  target bodies. A usable target must already have a live static link
+  and a complete integer or CR body. A plain non-linking branch may
+  end that body. `continued` counts every such edge. `disjoint` consumes
+  adjacent pairs greedily so a block cannot serve twice.
+* For every usable edge, `writes` counts distinct dirty source GPRs,
+  `forwarded` counts those with a corresponding target entry load and
+  `overwritten` counts those the target writes without an entry load.
+  The latter depends on the emitter's conservative proof of overwrite
+  before read. A forwarded load need not be semantically necessary.
+  A stop at the boundary still requires the first value to be visible.
+  These counts estimate opportunities across overlapping pairs. No
+  instructions or dispatches are removed by the census.
+
 ### Compiler and execution research
 
 Keep compiler policy fixed while comparing hosts. Separate changes to
