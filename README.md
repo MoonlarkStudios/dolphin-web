@@ -4,6 +4,8 @@ An experimental TypeScript library for running local GameCube discs in the brows
 
 The [browser host design](ARCHITECTURE.md) describes how Dolphin's execution and state handling are shared between a direct browser player and Libretro.
 
+**Phase 4M** — The [experimental direct build](test/desktop/README.md#run-the-four-block-gameplay-probe) now runs four-block paths in live gameplay. Both scenes delivered every picture, but guest CPU time [increased by 5.39% in A and 5.83% in B](BENCHMARK.md#phase-4m-four-block-gameplay). The ordinary player keeps individual block dispatch.
+
 **Phase 4L** — A [four-block compiler prototype](ARCHITECTURE.md#joining-generated-blocks-in-the-oracle) reuses registers and a checked RAM offset in synthetic tests. [Gameplay measurements](BENCHMARK.md#phase-4l-bounded-execution-paths) put 35.65% of compiled entries in A and 27.85% in B within reach of a four-block path with 1,024 predicted successors. The ordinary player still executes individual blocks.
 
 **Phase 4K** — The [execution census](ARCHITECTURE.md#counting-execution-and-pairing-opportunities) found that 65–68% of compiled entries covered eight or fewer guest operations. [Sixteen matched trials](BENCHMARK.md#phase-4k-generated-blocks-and-linked-pairs) showed small, inconsistent gains from smaller local frames, fewer register loads and a dedicated dispatch loop. All three remain opt-in.

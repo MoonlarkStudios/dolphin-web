@@ -384,6 +384,55 @@ charges. It must revalidate each live link, its handle, CPU state,
 features and cache epoch before crossing a boundary. A predicted handle
 alone can never authorize execution.
 
+## Phase 4M four-block gameplay
+
+The [direct replay probe](test/desktop/README.md#run-the-four-block-gameplay-probe)
+compiles a few hot paths on the guest CPU worker. Only `join` sets
+`DOLPHIN_GUEST_JOIN=1`. The ordinary browser player, Libretro and
+RetroArch keep their existing interfaces and individual block dispatch.
+
+1. **Capture.** The staged interpreter copies sections, fixed local
+   declarations, per-register loads and the instruction body at emission
+   boundaries. Only complete direct blocks with the full register cache
+   qualify. A [session](test/join/session.h) retains up to 64 MiB of
+   bodies and their vector storage, plus a separate handle index. It can
+   reuse blocks compiled before restore. Each replay uses a fresh worker.
+2. **Learn.** From restore through field 240, the [selector](test/join/select.h)
+   counts eligible live links. It keeps two targets per source and ranks
+   the best successor of each source by frequency. From the 1,024 hottest
+   sources it selects up to 128 paths of exactly four blocks. The least
+   frequent of the three predicted edges sets a path's rank, followed by
+   entry frequency and handle. Loops are allowed. An edge count alone
+   cannot establish that the whole path ran.
+3. **Compile.** The [emitter](test/join/emit.h) validates the pinned
+   imports, frame and register initializers. It keeps each dirty flush,
+   memory guard and fault exit. It omits only identical register loads
+   shared with the immediately preceding body. The intermediate block in
+   a longer gap could have changed memory without caching that register.
+   Other scratch locals start at zero again at each taken edge. The
+   [installer](test/join/install.inc) adds a synchronous `path_next`
+   import and keeps these modules out of the persistent JIT cache. Failed
+   installation leaves ordinary dispatch intact. Captures and training
+   data are released before the remaining 60 warmup fields.
+4. **Run.** Only an initial complete compiled callback can start a path.
+   The [scanner](test/join/dispatch.inc) copies its timing charges before
+   execution. Each interior boundary commits PC, cycles and performance
+   counts and publishes the completed link. A stateful helper, a mode
+   change, a pending exception, a stop or an exhausted budget ends the
+   path. Profiling, single stepping, region execution and performance
+   monitors exclude entry. The ordinary resolver checks ownership,
+   cache epoch, features and actual PC before using a descriptor. Only
+   a complete matching target can start another block. All charges and
+   descriptors come from live callbacks, even when handles repeat.
+
+The [invocation](test/join/run.h) distinguishes a normal final exit
+(charge the fourth block), a fault (the fault owns its partial charge)
+and a rejected continuation (already charged). Every exit returns to
+the ordinary scanner. A prediction never supplies a callback pointer.
+The [scanner tests](test/dispatch/scan.cpp) compare the same loop with
+and without joining, including exits at each interior edge and faults
+at all four positions.
+
 ### Compiler and execution research
 
 Keep compiler policy fixed while comparing hosts. Separate changes to
@@ -399,12 +448,12 @@ the engine revision from changes to scheduling or generated code.
    target instructions. This mode prevents entry into the pinned region path.
    Measure covered guest cycles and entry refusals separately from installed
    region counts. Preserve the exception checks and cache identity.
-3. **Price the internal boundary.** Use the [four-block coverage](BENCHMARK.md#phase-4l-bounded-execution-paths)
-   to select a small set of paths for a live compiler trial.
-   Recheck its handle, the actual next PC, the cache epoch, CPU mode,
-   remaining budget and stop requests at the boundary. A stateful helper
-   may invalidate either block. A completed first body must be charged
-   exactly once even on a prediction miss or a halt in the second body.
+3. **Separate lookup cost from execution.** The [live probe](#phase-4m-four-block-gameplay)
+   checks every callback for a path and tracks ordinary helper calls.
+   A control with the same instrumentation and execution disabled after
+   lookup would separate that work from the cost of crossing an internal
+   boundary. Preserve each revalidation and fault charge when testing
+   cheaper ways to continue.
 
 ## How to qualify a replacement
 

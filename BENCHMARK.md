@@ -2,6 +2,133 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 4M four-block gameplay
+
+**Keep the four-block compiler experimental.** The [live probe](ARCHITECTURE.md#phase-4m-four-block-gameplay)
+ran slower in all four comparisons. In scene A, average speed fell from
+81.11% to 77.18% of real time. In B it fell from 96.53% to 93.02%.
+Mean emulation-thread CPU time rose 5.39% in A and 5.83% in B.
+Compilation happened during warmup, so moving it off the guest thread
+alone would leave the measured regression in place.
+
+### Matched trials
+
+The [replay commands](test/desktop/README.md#run-the-four-block-gameplay-probe)
+used the same checkpoints, controller input, two physical cores, Chromium
+145, direct WebGPU, audio and full idle synchronization as
+[Phase 4K](#phase-4k-generated-blocks-and-linked-pairs). Each fresh process
+ran 300 warmup fields and 1,440 measured fields (24.024 guest seconds).
+The order was A forward, B reverse, B forward and A reverse. Forward (F)
+ran the combined dispatch and exit control (`both`) first. Reverse (R)
+ran the four-block probe (`join`) first. These are two trials per build
+per scene on one machine.
+
+All 48 measured periods delivered exactly 240 fresh pictures. Input,
+arithmetic and guest clock checks passed. There were no missing, pending
+or duplicate pictures, GPU readbacks, skipped draws, missing pipelines or
+missing bind groups. The compiled entry count varied by up to 139,592
+in A (0.04%) and 875 in B. The replays check workload and picture delivery.
+They do not compare every pixel or every guest state during play.
+
+Speed is percent of real time. Changes compare each trial to its control
+using unrounded measurements. Speed changes are percentage points.
+Slow counts fields over 33.37 ms. P99 is field duration. Flush sums GPU
+waits. Gaps count canvas submission intervals over 50 ms, including
+capture edges. Audio counts underruns across the capture and after the
+first five seconds.
+
+| Scene | Order | Probe | Speed % | Δ speed | CPU ms | Δ CPU % | Slow | P99 ms | Flush ms | Gaps | Audio | After 5 s |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | both | 82.03 | 0.00 | 25471 | 0.00 | 6 | 29.08 | 1065 | 47 | 86 | 0 |
+| A | F | join | 76.61 | -5.42 | 27376 | 7.48 | 4 | 30.97 | 1039 | 45 | 82 | 0 |
+| A | R | both | 80.18 | 0.00 | 26128 | 0.00 | 1 | 29.64 | 1065 | 41 | 82 | 0 |
+| A | R | join | 77.76 | -2.43 | 27005 | 3.36 | 2 | 29.76 | 1069 | 47 | 82 | 0 |
+| B | F | both | 97.00 | 0.00 | 21718 | 0.00 | 8 | 30.11 | 666 | 22 | 31 | 0 |
+| B | F | join | 92.91 | -4.09 | 22809 | 5.03 | 5 | 29.60 | 617 | 21 | 31 | 0 |
+| B | R | both | 96.05 | 0.00 | 21600 | 0.00 | 8 | 31.18 | 675 | 13 | 0 | 0 |
+| B | R | join | 93.14 | -2.92 | 23035 | 6.64 | 11 | 31.24 | 614 | 22 | 0 | 0 |
+
+### How often did the compiler avoid a dispatch?
+
+The candidate entered another block inside the same function on 16.62%
+of all compiled entries in A and 8.70% in B. The [Phase 4L estimates](#phase-4l-bounded-execution-paths)
+were 35.65% and 27.85% with up to 1,024 predicted successors. This
+experiment installed only 128 complete four-block paths. Ranking uses
+individual edge counts and cannot guarantee three consecutive hits.
+The live variant also trains on a shorter window with a different
+register layout. These results do not isolate the cost of the path cap.
+
+Full counts attempts that completed all four blocks. Inside counts
+successful transitions, including those in paths that stopped later.
+Barriers stopped before resolving a link. Misses lacked a matching live
+target. Halts are exits that already handled their own partial charge.
+Most early stops occurred at link resolution.
+
+| Scene | Order | Entries M | Attempts | Full | Full % | Inside | Inside / entries % | Barriers | Misses | Halts |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | 362.95 | 24998410 | 18711566 | 74.85 | 60337996 | 16.62 | 73418 | 6213324 | 102 |
+| A | R | 362.95 | 24998410 | 18711566 | 74.85 | 60337996 | 16.62 | 73418 | 6213324 | 102 |
+| B | F | 321.83 | 12659163 | 8617106 | 68.07 | 28012255 | 8.70 | 16361 | 4025696 | 0 |
+| B | R | 321.83 | 12658671 | 8616645 | 68.07 | 28010909 | 8.70 | 16375 | 4025651 | 0 |
+
+### Warmup cost
+
+The 64 MiB body budget admitted every captured block. No training
+observations lacked a body or overflowed the per-source target limit.
+Captured bytes include body storage and vector capacities, excluding
+the handle index and allocator overhead. Module bytes and omitted
+register loads are static totals across the installed code. Prep at
+field 240 includes selection, assembly, synchronous WebAssembly
+installation and releasing training storage. It excludes the earlier
+capture and training work and subsequent browser optimization.
+
+| Scene | Order | Captured bytes | Denied | Missing | Untracked | Installed | Rejected | Module bytes | Omitted loads | Prep ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | F | 22488796 | 0 | 0 | 0 | 128 | 0 | 719090 | 1034 | 10.48 |
+| A | R | 22494326 | 0 | 0 | 0 | 128 | 0 | 719090 | 1034 | 15.73 |
+| B | F | 14901581 | 0 | 0 | 0 | 128 | 0 | 327126 | 1318 | 17.93 |
+| B | R | 14904989 | 0 | 0 | 0 | 128 | 0 | 327126 | 1318 | 14.78 |
+
+### Cost of checking each boundary
+
+Four separate CPU profiles sampled A candidate first, A control, B control
+and B candidate. Each delivered all 1,440 pictures. The profiler weights
+V8 samples by each field's emulation-thread CPU time. The percentages
+show selected shares of total thread CPU time. Boundary counts the
+`advance` import and its typed scanner callback. The last column divides
+their estimated time by all interior checks, including rejected checks.
+
+| Scene | Probe | Samples | CPU ms | Dispatch % | Boundary % | Generated % | Lookup % | Interpreted % | Unknown % | Boundary ms | ns / check |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | both | 21898 | 25629 | 21.21 | 0.00 | 54.68 | 6.18 | 3.22 | 0.32 | 0 | — |
+| A | join | 23517 | 27439 | 25.64 | 2.76 | 52.74 | 0.16 | 2.90 | 5.74 | 758 | 11.38 |
+| B | both | 18096 | 21764 | 24.17 | 0.00 | 31.80 | 4.65 | 6.01 | 6.19 | 0 | — |
+| B | join | 18958 | 22836 | 25.35 | 1.73 | 30.79 | 4.87 | 5.56 | 5.28 | 396 | 12.36 |
+
+The two boundary functions cost an estimated 11–12 ns per check.
+The dispatch share also rose in both scenes. The instrumentation checks
+for candidate entries in the ordinary loop and tracks stateful helper
+calls even outside joined paths. Inlining can move work between groups,
+and the unknown share differs substantially between the two A profiles.
+These samples cannot assign the entire slowdown to the boundary calls.
+The next comparison should keep the same instrumentation and lookup
+but disable entry into the joined function to measure that overhead
+separately.
+
+### Correctness checks
+
+The C++ builder joined actual emitted blocks in a differential fixture.
+Its 176 paths matched the pinned interpreter across four floating-point
+settings, including a helper fault, changes to an address register or
+displacement, and an aliasing store. The earlier synthetic builder also
+matched 164 paths. Each of the baseline, control and candidate engines
+passed 644 ordinary cases. The [staged scanner](test/dispatch/scan.cpp)
+separately matched 226 replays per configuration across eight variants,
+including invalidated links, cycle limits and halts at each position.
+The compiler fixture supplies its own boundary checks. The scanner
+fixture supplies a deterministic function. The timed browser replays
+exercise them together.
+
 ## Phase 4L bounded execution paths
 
 **Test four-block paths first.** With 1,024 learned successors, four

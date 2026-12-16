@@ -237,6 +237,54 @@ eight-block paths with up to 256 sources. Compare `adjacent` and
 `retained` against that count or against all `guest.census.loaded`
 loads, stating the denominator. None of these counters measures speed.
 
+### Run the four-block gameplay probe
+
+Use the same local disc and restored state as the matched CPU comparison.
+Select the experimental direct build explicitly. Build the ordinary
+dispatch control and candidate together and run both orders per save.
+
+```sh
+npm run build:browser-dispatch -- both join
+node --test test/native.mjs test/guest.test.mjs
+npm run test:dispatch
+node test/guest-oracle.mjs --direct both join
+taskset -c 2,3 node test/desktop/run.mjs matched forward both join
+taskset -c 2,3 node test/desktop/run.mjs matched reverse both join
+```
+
+Mode 18 adds `guest.join` to the [direct CPU comparison](../../ARCHITECTURE.md#phase-4m-four-block-gameplay).
+Check `captured` bytes, `denied` captures, `missing` observations with
+unavailable bodies and `untracked` target observations before interpreting
+coverage. `installed`, `rejected`, `bytes` and `skipped` describe modules
+and omitted initializers at compile time. `compileMs` includes selection,
+installation and freeing the captured bodies during warmup. Capture and
+training costs precede that timer.
+
+During measurement, `attempts = full + stops + halts`. Divide `inside`
+by all compiled block entries (`guest.blocks`) to measure how often the
+next block started inside the same function. Divide `full` by `attempts`
+for the four-block completion rate. `barriers` counts stops before link
+resolution. The remaining stops missed a live target. Compare the whole
+experiment, including its extra helper and dispatch checks, against
+`both`. Keep the original fresh-picture and input checks enabled.
+
+For separate sampling, repeat this command for `both` and `join` with
+each input. Keep sampled trials out of the speed comparison.
+
+```sh
+BENCH_HOLD_A=1 BENCH_TRACE=1 BENCH_CPU=1 BENCH_PROFILE=guest BENCH_PICTURES=1 \
+  BENCH_CONTROL=sync-idle BENCH_VARIANT=join \
+  taskset -c 2,3 node test/benchmark.mjs direct
+```
+
+`guest.thread.all.cpuProfile.estimatedMs.joinBoundary` counts samples
+in the core's `advance` import and its typed scanner callback. Check
+their names against the linked symbol map when changing toolchains.
+An internal transition calls the import once whether it proceeds or
+stops, so its invocation count is `inside + stops`. Code inlined into
+the outer scanner remains in `dispatch`. Samples in generated functions
+remain in `generated`, including any work inlined into them.
+
 ### Compare timer policies
 
 Use the local disc, raw state and hardware setup above. Build the direct
