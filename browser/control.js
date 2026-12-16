@@ -1,12 +1,14 @@
-// At most one field per turn. Keep fractional deadlines, but never borrow
-// more than one period from a late field. Reset the clock across controls.
-export function fieldClock(period) {
-  let next;
+// The WASM policy computes a target at turn entry. Subtract the work done
+// before arming the timer. A missed target cannot schedule a wake in the past.
+export function fieldTimer(deadline) {
+  let scheduled = -1, requested = 0;
   return {
-    reset() { next = undefined; },
-    advance(now) {
-      next = Math.max(now, (next ?? now) + period);
-      return next - now;
+    reset() { scheduled = -1; requested = 0; },
+    begin(now) { return deadline(now, scheduled, requested); },
+    arm(target, now) {
+      scheduled = Math.max(now, target);
+      requested = scheduled - now;
+      return requested;
     }
   };
 }

@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {posix} from 'node:path';
 import ts from 'typescript';
-import {browserEngine} from '../scripts/browser-engine.mjs';
+import {browserEngine, checkStagedTimer} from '../scripts/browser-engine.mjs';
 
 const read = name => readFileSync('libretro-build/host/' + name);
 
 test('only the ordinary browser engine is visible in the direct demo', () => {
+  checkStagedTimer();
   const {js, wasm} = browserEngine(false);
   assert.ok(js.equals(read('engine.js')));
   assert.ok(wasm.equals(read('engine.wasm')));

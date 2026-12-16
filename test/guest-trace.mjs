@@ -1,4 +1,5 @@
 import {guestCpuSampler, summarizeCpu} from './guest-cpu.mjs';
+import {summarizeAdmission} from './guest-admission.mjs';
 
 // User Timing instant events carry Chromium's monotonic wall and thread
 // clocks in microseconds. Keep only these test marks in the fresh browser.
@@ -26,21 +27,27 @@ export async function beginGuestTrace(browser) {
 
 // A resume mark comes from RetroArch, on a different thread. Its wall
 // timestamp divides the field. Its CPU clock has no relation to Dolphin's.
-export function guestThreads(marks, intervals, threshold, {linked, periodFields = intervals.length, cpu}) {
+export function guestThreads(marks, intervals, threshold, {linked, direct = false, periodFields = intervals.length, cpu}) {
   if (!Number.isSafeInteger(periodFields) || periodFields <= 0 || intervals.length % periodFields)
     throw Error('Incomplete guest trace period');
-  const boundaries = new Map(), resumes = new Map(), entries = new Map();
+  const boundaries = new Map(), resumes = new Map(), entries = new Map(), admits = [];
   for (const mark of marks) {
-    const parts = /^dolphin\.(field|break|resume|enter)\.(\d+)$/.exec(mark.name);
+    if (direct && mark.name.startsWith('dolphin.admit.')) {
+      admits.push(mark);
+      continue;
+    }
+    const parts = /^dolphin\.(field|break|resume|enter)\.(\d+)(?:\.(\d+))?$/.exec(mark.name);
     if (!parts || ![mark.pid, mark.tid, mark.ts].every(Number.isSafeInteger))
       throw Error('Invalid guest trace mark');
-    const [, kind, number] = parts;
+    const [, kind, number, turn] = parts;
+    if ((turn !== undefined) !== (direct && kind === 'resume'))
+      throw Error('Unexpected or missing worker turn on guest trace mark');
     const index = Number(number);
     const target = kind === 'resume' ? resumes : kind === 'enter' ? entries : boundaries;
     if (target.has(index) || index > intervals.length || (target !== boundaries && index === intervals.length))
       throw Error('Duplicate or out-of-range guest trace mark');
     if (!linked && kind !== 'field') throw Error('Unexpected standalone adapter mark');
-    target.set(index, {...mark, kind});
+    target.set(index, {...mark, kind, turn:Number(turn)});
   }
   if (boundaries.size !== intervals.length + 1) throw Error('Missing guest trace boundary');
   const first = boundaries.get(0);
@@ -86,6 +93,7 @@ export function guestThreads(marks, intervals, threshold, {linked, periodFields 
   }
   const slow = rows.filter(r => r.slow);
   return {maxSkewMs, periods, all:summary(rows), slow:summary(slow),
+    ...(direct && {admission:summarizeAdmission(admits, boundaries, resumes, intervals, threshold)}),
     slowResumed:summary(slow.filter(r => r.resumed)),
     slowContinuous:summary(slow.filter(r => !r.resumed))};
 }

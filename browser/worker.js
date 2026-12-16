@@ -1,5 +1,5 @@
 import {boot} from './runtime.js';
-import {commandQueue, fieldClock} from './control.js';
+import {commandQueue, fieldTimer} from './control.js';
 
 let engine, clock, timer, closed = false, reportAt = 0;
 const renderer = Promise.withResolvers();
@@ -15,15 +15,14 @@ self.onunhandledrejection = event => fatal(event.reason);
 function field() {
   if (closed || queue.busy || engine.paused) return;
   try {
-    const start = performance.now();
-    const deadline = start + clock.advance(start);
+    const deadline = clock.begin(performance.now());
     engine.field();
     const now = performance.now();
     if (now >= reportAt) {
       postMessage({metrics:engine.metrics()});
       reportAt = now + 100;
     }
-    timer = setTimeout(field, Math.max(0, deadline - performance.now()));
+    timer = setTimeout(field, clock.arm(deadline, performance.now()));
   } catch (error) { fatal(error); }
 }
 
@@ -31,7 +30,7 @@ const queue = commandQueue(async ({command, args}) => {
   if (closed) throw Error('Browser engine closed');
   if (command === 'boot') {
     engine = await boot(args, renderer.promise, fatal, () => queue.busy || closed);
-    clock = fieldClock(engine.period);
+    clock = fieldTimer(engine.deadline);
     postMessage({metrics:engine.metrics()});
     return;
   }

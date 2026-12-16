@@ -13,6 +13,21 @@ inline bool did_stop = false;  // guest CPU only
 inline std::atomic<int> pending{-1};
 inline int next_entry = -1;  // guest CPU only
 
+#ifdef DOLPHIN_BROWSER_CLOCK
+// Configured before boot. Turn numbers live on the direct host worker only.
+inline bool recovery = false;
+inline bool trace_turns = false;
+inline unsigned turn = 0;
+inline void admit(double scheduled, double requested) {
+  if (!trace_turns) return;
+  EM_ASM({
+    const timing = $1 < 0 ? 'reset' :
+      Math.round((performance.now() - $1) * 1000) + '.' + Math.round($2 * 1000);
+    performance.mark('dolphin.admit.' + $0 + '.' + timing);
+  }, ++turn, scheduled, requested);
+}
+#endif
+
 inline void stopped() {
   did_stop = true;
 }
@@ -30,8 +45,12 @@ inline void field(unsigned index, unsigned last) {
 
 inline void resuming() {
   const int index = pending.exchange(-1);
-  if (index >= 0)
-    EM_ASM({ performance.mark('dolphin.resume.' + $0); }, index);
+  if (index < 0) return;
+#ifdef DOLPHIN_BROWSER_CLOCK
+  EM_ASM({ performance.mark('dolphin.resume.' + $0 + '.' + $1); }, index, turn);
+#else
+  EM_ASM({ performance.mark('dolphin.resume.' + $0); }, index);
+#endif
 }
 
 // First entry into the cached interpreter after a measured VI stop. The

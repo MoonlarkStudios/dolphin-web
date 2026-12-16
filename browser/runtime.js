@@ -73,7 +73,7 @@ export async function boot({file, input, storage}, renderer, fatal, busy) {
   }
 
   return {
-    period:core._browser_pal() ? 20 : 1001 / 60,
+    deadline:core._browser_deadline,
     metrics,
     get paused() { return paused; },
     field() {

@@ -18,6 +18,24 @@ function marks() {
   ];
 }
 
+test('direct traces require worker turns and reconcile time before a resume', () => {
+  const trace = marks();
+  const analyze = () => guestThreads(trace, intervals, 33, {linked:true, direct:true});
+  assert.throws(analyze, /worker turn/);
+  trace[4].name += '.8';
+  assert.throws(analyze, /admission/);
+  trace.push({name:'dolphin.admit.8.4000.13000', pid:1, tid:3, ts:21000},
+    {name:'dolphin.admit.9.0.0', pid:1, tid:3, ts:64000},
+    {name:'dolphin.admit.10.0.0', pid:1, tid:3, ts:92000});
+  const {all, admission} = analyze();
+  const {priorTurnMs, plannedMs, overshootMs, inTurnMs} = admission.slow;
+  assert.deepEqual([priorTurnMs, plannedMs, overshootMs, inTurnMs], [3, 13, 4, 5]);
+  assert.equal(priorTurnMs + plannedMs + overshootMs + inTurnMs, all.beforeResumeMs);
+  assert.throws(() => guestThreads(trace, intervals, 33, {linked:true}), /worker turn/);
+  trace[6].name = 'dolphin.admit.8.reset';
+  assert.equal(analyze().admission.slow.resetMs, all.beforeResumeMs);
+});
+
 test('guest thread timing separates continuous execution from intervals spanning a resume', () => {
   const timing = guestThreads(marks(), intervals, 33, {linked:true});
   assert.equal(timing.maxSkewMs, 0);

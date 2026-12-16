@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {readFileSync, writeFileSync} from 'node:fs';
 
-const bindings = ['ticks', 'init', 'boot', 'id', 'pal', 'wait', 'pad', 'step', 'drain', 'stop',
+const bindings = ['ticks', 'init', 'boot', 'id', 'deadline', 'wait', 'pad', 'step', 'drain', 'stop',
   'samples', 'count', 'mix', 'save', 'load'];
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -15,6 +15,16 @@ export function browserDirectory(probe, name) {
   if (name !== undefined && (!probe || !browserVariants.has(name)))
     throw Error('Unknown browser probe variant');
   return 'libretro-build/browser' + (probe ? '-probe' : '') + (name ? '-' + name : '') + '/';
+}
+
+// A probe substitutes the engine only. Stale host scripts could otherwise
+// replay the previous timer policy with a newly linked binary.
+export const timerScripts = ['worker.js', 'control.js', 'runtime.js'];
+export function checkStagedTimer(read = readFileSync) {
+  for (const name of timerScripts) {
+    if (!read('browser/' + name).equals(read('libretro-build/host/' + name)))
+      throw Error('Stale direct host. Run npm run build:direct before benchmarking.');
+  }
 }
 
 // Dynamically generated PPC blocks import the same fixed-size shared memory.
@@ -40,6 +50,8 @@ function linkedEngine(probe, name) {
   for (const mark of ['dolphin.resume.', 'dolphin.enter.', 'dolphin.field.']) {
     if (js.includes(mark) !== probe) throw Error('Wrong browser instrumentation for ' + mark);
   }
+  if (js.includes('dolphin.admit.') !== probe || js.includes('dolphinRecovery') !== probe)
+    throw Error('Wrong browser scheduling probe');
   const manifest = {js:hash(js), wasm:hash(wasm)};
   return {js, wasm, manifest, path:directory + 'engine.json'};
 }

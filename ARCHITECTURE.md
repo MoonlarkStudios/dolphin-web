@@ -141,6 +141,36 @@ runner](test/desktop/README.md#compare-direct-dispatch-and-block-exits)
 checks each mode reported by the interpreter. No browser API, runtime
 toggle, additional JS callback or RetroArch change is required.
 
+## Phase 4G field scheduling
+
+The [platform clock](platform/field-clock.h) is pure C shared by the two
+browser frontends. It accepts timestamps, holds fractional time and makes
+no calls to Dolphin, timers, threads, graphics or audio. Each host owns
+its clock state and the wake source determines which calculation to use.
+
+| Caller | Input | Decision | Caller responsibility |
+| --- | --- | --- | --- |
+| [EmulatorJS loop](emulatorjs/platform/loop.c) | Animation callback time and guest field rate | Request zero, one or two fields | Apply the existing queue limit and signal the RetroArch worker |
+| [Direct binding](browser/bindings.cpp) | Worker turn start and guest field period | Target the next absolute deadline | Run at most one field, subtract work already done and arm the browser timer |
+
+Scheduling a wake does not reserve a field. The engine still enforces one
+running field and at most one continuation. The controller snapshot is read
+after slot admission. An asynchronous command cancels the timer and a new
+timeline starts when the command queue drains and playback is active.
+Neither clock changes the audio device's buffering policy.
+
+The ordinary direct player discards past deadlines. The [timer experiment](test/desktop/README.md#compare-timer-policies)
+retains at most one extra period of lateness and starts fresh after a clock
+reversal or a gap over 100 ms. A short stall can cause two consecutive
+zero-delay requests on separate turns. The engine's queue bound still
+applies. The recovery switch and per-turn marks exist only in probe builds.
+
+The [clock replay](test/pacing-wasm.mjs) compares native and freestanding
+WASM decisions in CI without game data. A local upgrade uses the port's
+compiler. [Timing analysis](test/guest-admission.mjs) connects worker turns
+to guest stops by sequence number. It measures elapsed intervals and
+cannot distinguish scheduler preemption from work on the host thread.
+
 ### Compiler and execution research
 
 Keep compiler policy fixed while comparing hosts. Separate changes to

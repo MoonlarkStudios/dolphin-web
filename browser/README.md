@@ -39,8 +39,12 @@ for measuring both players on the same save.
 - The [frame](frame.js) owns the audio context, four shared controller
   snapshots, display and lifetime of the two workers. A terminal worker
   failure rejects pending requests and releases the session mount.
-- The [engine worker](worker.js) schedules one field per turn and admits at
-  most one continuation. It stops scheduling during control commands.
+- The [engine worker](worker.js) runs at most one field per turn and admits at
+  most one continuation. Its [platform clock](../platform/field-clock.h)
+  computes an absolute deadline. The worker subtracts time spent on that
+  turn before arming the next timer. Control commands pause scheduling and
+  reset the clock. [Timer comparisons](../test/desktop/README.md#compare-timer-policies)
+  use the same probe binary for both policies.
   The [runtime](runtime.js) samples input after field admission. It uses the
   pinned rounding probe and calls [scalar WASM bindings](bindings.cpp) for
   lifecycle, controller, field, audio and state operations.

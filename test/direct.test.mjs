@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {commandQueue, connect, fieldClock} from '../browser/control.js';
+import {commandQueue, connect, fieldTimer} from '../browser/control.js';
 import {checkBudget, stopAndPersist} from '../browser/checkpoint.js';
 import {session} from '../dist/session.js';
-import {checkBrowserMemory} from '../scripts/browser-engine.mjs';
+import {checkBrowserMemory, checkStagedTimer} from '../scripts/browser-engine.mjs';
 
 test('dynamic blocks and the engine require one fixed, shared wasm32 memory', () => {
   const memory = {module:'minified', minimum:100, maximum:100, shared:true, memory64:false};
@@ -15,14 +15,25 @@ test('dynamic blocks and the engine require one fixed, shared wasm32 memory', ()
   }
 });
 
-test('fractional deadlines survive jitter but never build a backlog after a stall or resume', () => {
-  const clock = fieldClock(1001 / 60);
-  assert.equal(clock.advance(0), 1001 / 60);
-  assert.equal(clock.advance(17), 1001 / 30 - 17);
-  assert.equal(clock.advance(500), 0);
-  assert.ok(clock.advance(504) > 12);
-  clock.reset();
-  assert.ok(clock.advance(510) > 16);
+test('timed comparisons reject any stale scheduling module', () => {
+  for (const name of ['worker.js', 'control.js', 'runtime.js']) {
+    const read = path => Buffer.from(path === 'browser/' + name ? 'changed' : 'staged');
+    assert.throws(() => checkStagedTimer(read), /Stale direct host/);
+  }
+});
+
+test('worker subtracts turn work and reports the actual scheduled wake across overruns and controls', () => {
+  const starts = [];
+  const timer = fieldTimer((now, scheduled, requested) => {
+    starts.push([now, scheduled, requested]);
+    return now + 16.75;
+  });
+  assert.equal(timer.arm(timer.begin(0), 4), 12.75);
+  assert.equal(timer.arm(timer.begin(17), 50), 0);
+  assert.equal(timer.arm(timer.begin(54), 54), 16.75);
+  timer.reset();
+  assert.equal(timer.arm(timer.begin(510), 516), 10.75);
+  assert.deepEqual(starts, [[0, -1, 0], [17, 16.75, 12.75], [54, 50, 0], [510, -1, 0]]);
 });
 
 test('an asynchronous state transfer excludes queued audio jobs even if rejected', async () => {

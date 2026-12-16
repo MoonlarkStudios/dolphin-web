@@ -61,6 +61,10 @@ static void end_field();
 // defaults before the first block compiles. Only the test build has this.
 static void boot() {
   trace = EM_ASM_INT({ return globalThis.dolphinGuestTrace === true ? 1 : 0; });
+#ifdef DOLPHIN_BROWSER_CLOCK
+  guest_trace::trace_turns = trace;
+  guest_trace::recovery = EM_ASM_INT({ return globalThis.dolphinRecovery === true ? 1 : 0; });
+#endif
   const int control = EM_ASM_INT({ return globalThis.dolphinGuestControl | 0; });
   guest_controls::selected = control;
   if (control & 1) SetCachedInterpreterDisableMask(0);
@@ -160,14 +164,19 @@ static void end_field() {
 #else
   constexpr int dispatch = 0;
 #endif
+#ifdef DOLPHIN_BROWSER_CLOCK
+  const int recovery = int(guest_trace::recovery);
+#else
+  constexpr int recovery = -1;
+#endif
   EM_ASM({
     const first = $4 >>> 3;
     const timeline = Array.from(HEAPF64.subarray(first, first + $5));
     console.log('[guest-profile]' + JSON.stringify({samples:globalThis.dolphinSamples, timeline,
       warmup:$0, fields:$1, polls:$2, hash:$3 >>> 0, headroom:$6, mask:$7, fused:$8, control:$9,
-      dispatch:$10, speed:$11, syncOnIdle:!!$12}));
+      dispatch:$10, speed:$11, syncOnIdle:!!$12, recovery:$13 < 0 ? undefined : !!$13}));
   }, warmup, index, replay.polls, replay.hash, replay.timeline.data(), replay.timeline.size(),
      h.on, GetCachedInterpreterDisableMask(), DolphinWeb_FusedMadd(), guest_controls::selected, dispatch,
-     Config::Get(Config::MAIN_EMULATION_SPEED), int(Config::Get(Config::MAIN_SYNC_ON_SKIP_IDLE)));
+     Config::Get(Config::MAIN_EMULATION_SPEED), int(Config::Get(Config::MAIN_SYNC_ON_SKIP_IDLE)), recovery);
 }
 }  // namespace guest_profile

@@ -4,7 +4,7 @@ import {execFileSync, spawnSync} from 'node:child_process';
 import {cpSync, mkdirSync, unlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fixture} from './build-fixture.mjs';
-import {browserPlayer, checkPictures, desktopMetrics, comparePlayers, players} from './desktop/metrics.mjs';
+import {browserPlayer, checkPictures, desktopMetrics, comparePlayers, compareTimers, players, timerTarget} from './desktop/metrics.mjs';
 
 test('desktop build verification binds the executable, probe and exact system data', t => {
   const cwd = fixture(t);
@@ -137,6 +137,28 @@ test('reject an incomplete native interval immediately and retain the paired pic
   checkPictures(desktop, false);
   checkPictures(direct, false);
   assert.throws(() => checkPictures(direct, false, desktop), /direct in period 3 .*reference 241, tolerance 24/);
+});
+
+test('timer pairs change only the deadline policy and require two complete traces', () => {
+  const target = timerTarget(['both']);
+  assert.equal(target, 'direct-both');
+  assert.equal(timerTarget([]), 'direct');
+  assert.throws(() => timerTarget(['fast']), /compiler/);
+  assert.throws(() => timerTarget(['block', 'exit']), /compiler/);
+  const native = desktopMetrics(line(capture(false)), false);
+  const run = recovery => ({target, guest:{...native.guest, dispatch:10, recovery, speed:0,
+    thread:{all:{}, admission:{turns:1440}}}});
+  const rows = [run(false), run(true)];
+  compareTimers(rows, target, false);
+  compareTimers([...rows].reverse(), target, true);
+  assert.throws(() => compareTimers(rows, target, true), /Mismatched/);
+  assert.throws(() => compareTimers(rows.slice(1), target, true), /two timer/);
+  for (const change of [{dispatch:8}, {recovery:false}, {recovery:undefined}, {speed:1}, {thread:{}},
+    {thread:{all:{cpuProfile:{}}, admission:{}}}, {hash:111}]) {
+    const pair = structuredClone(rows);
+    Object.assign(pair[1].guest, change);
+    assert.throws(() => compareTimers(pair, target, false), /Mismatched|controller/);
+  }
 });
 
 test('direct dispatch comparisons require every requested build with its own reported mode', () => {

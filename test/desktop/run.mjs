@@ -3,20 +3,21 @@
 import {spawnSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {browserPlayer, checkPictures, comparePlayers, desktopMetrics, players} from './metrics.mjs';
-import {browserDirectory} from '../../scripts/browser-engine.mjs';
+import {browserPlayer, checkPictures, comparePlayers, compareTimers, desktopMetrics, players, timerTarget} from './metrics.mjs';
+import {browserDirectory, timerScripts} from '../../scripts/browser-engine.mjs';
 
 const [mode, order = 'forward', ...variants] = process.argv.slice(2);
-if (!['paced', 'unlimited'].includes(mode) || !['forward', 'reverse'].includes(order))
-  throw Error('Expected paced|unlimited [forward|reverse] [trace|cpu] [--direct] [variants...]');
+if (!['paced', 'unlimited', 'timers'].includes(mode) || !['forward', 'reverse'].includes(order))
+  throw Error('Expected paced|unlimited|timers [forward|reverse] [trace|cpu] [--direct] [variants...]');
+const timers = mode === 'timers';
 const probe = ['trace', 'cpu'].includes(variants[0]) ? variants.shift() : undefined;
-const trace = probe !== undefined;
+const trace = timers || probe !== undefined;
 const sampleCpu = probe === 'cpu';
 const unlimited = mode === 'unlimited';
-const direct = variants[0] === '--direct';
-if (direct) variants.shift();
+const direct = timers || variants[0] === '--direct';
+if (variants[0] === '--direct') variants.shift();
 if (direct && sampleCpu) throw Error('The direct probe supports trace only');
-const targets = players(unlimited, variants, direct);
+const targets = timers ? [timerTarget(variants)] : players(unlimited, variants, direct);
 const dir = 'emulatorjs-build/desktop';
 const exe = join(dir, 'runtime/dolphin-emu-nogui');
 const env = {...process.env};
@@ -35,14 +36,15 @@ const sources = ['GAMECUBE_DISC', 'GAMECUBE_STATE'].map(key => {
 
 // Each browser verifies its own assets. Also reject switching to a different
 // guest build between players, even if both builds have valid manifests.
-const manifests = ['emulatorjs-build/guest/digests.json'];
+const inputs = timers ? [] : ['emulatorjs-build/guest/digests.json'];
+if (direct) inputs.push(...timerScripts.map(name => 'libretro-build/host/' + name));
 for (const {player, candidate} of targets.map(browserPlayer)) {
-  if (player === 'direct') manifests.push(browserDirectory(true, candidate) + 'engine.json');
+  if (player === 'direct') inputs.push(browserDirectory(true, candidate) + 'engine.json');
 }
-for (const manifest of manifests) {
-  const build = readFileSync(manifest);
+for (const path of inputs) {
+  const build = readFileSync(path);
   sources.push(() => {
-    if (!build.equals(readFileSync(manifest))) throw Error('Guest build changed during comparison');
+    if (!build.equals(readFileSync(path))) throw Error('Guest or host changed during comparison');
   });
 }
 
@@ -102,12 +104,12 @@ SkipDuplicateXFBs = False
   }
 }
 
-function browser(target) {
+function browser(target, recovery) {
   const {player, candidate} = browserPlayer(target);
   const output = launch(process.execPath, ['test/benchmark.mjs', player],
     {BENCH_PROFILE:'guest', BENCH_HOLD_A:'1', ...(unlimited && {BENCH_CONTROL:'unlimited'}),
       ...(candidate && {BENCH_VARIANT:candidate}), ...(trace && {BENCH_TRACE:'1'}),
-      ...(sampleCpu && {BENCH_CPU:'1'})}, 200000);
+      ...(recovery && {BENCH_RECOVERY:'1'}), ...(sampleCpu && {BENCH_CPU:'1'})}, 200000);
   const row = JSON.parse(output);
   if (row.target !== player || row.variant !== candidate || !!row.guest?.thread !== trace)
     throw Error('Unexpected browser replay or trace');
@@ -115,17 +117,22 @@ function browser(target) {
 }
 
 const verify = () => launch('python3', ['-B', 'test/desktop/build.py', '--verify'], {}, 15000);
-verify();
-if (order === 'reverse') targets.reverse();
+if (!timers) verify();
+const trials = timers ? [false, true].map(recovery => ({target:targets[0], recovery})) :
+  targets.map(target => ({target}));
+if (order === 'reverse') trials.reverse();
 const results = [];
-for (const target of targets) {
+for (const {target, recovery} of trials) {
   for (const check of sources) check();
-  console.error('Measuring', mode, target);
-  const result = target === 'desktop' ? desktop() : browser(target);
+  console.error('Measuring', mode, target, timers ? (recovery ? 'recovery' : 'regular') : '');
+  const result = target === 'desktop' ? desktop() : browser(target, recovery);
   checkPictures(result, unlimited);
   results.push(result);
 }
 for (const check of sources) check();
-verify();
-comparePlayers(results, unlimited, {variants, sampleCpu, direct});
+if (timers) compareTimers(results, targets[0], order === 'reverse');
+else {
+  verify();
+  comparePlayers(results, unlimited, {variants, sampleCpu, direct});
+}
 console.log(JSON.stringify({mode, order, trace, sampleCpu, results}));

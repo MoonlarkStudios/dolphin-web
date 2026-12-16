@@ -69,6 +69,25 @@ export function browserPlayer(target) {
   return {player, candidate, mode:catalog.get(candidate).mode};
 }
 
+export function timerTarget(variants) {
+  if (variants.length > 1 || (variants.length && !browserVariants.has(variants[0])))
+    throw Error('Use timers with at most one direct compiler variant');
+  return variants.length ? 'direct-' + variants[0] : 'direct';
+}
+
+export function compareTimers(results, target, reversed) {
+  if (results.length !== 2) throw Error('Expected two timer trials');
+  const {mode} = browserPlayer(target);
+  for (const [i, row] of results.entries()) {
+    const g = row.guest;
+    if (row.target !== target || g.dispatch !== mode || g.recovery !== (reversed ? i === 0 : i === 1) ||
+        g.speed !== 0 || g.syncOnIdle !== false || !g.thread?.admission || g.thread.all.cpuProfile)
+      throw Error('Mismatched timer, direct engine or tracing configuration');
+    checkPictures(row, false);
+  }
+  compareGuest(results[0].guest, results[1].guest);
+}
+
 // These checkpoints produce one XFB per VI. Allow a GPU completion to
 // straddle a sample boundary. Throughput needs matched work. During paced
 // playback missed pictures are a result in their own right, so report them

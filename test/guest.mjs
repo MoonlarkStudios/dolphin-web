@@ -160,8 +160,11 @@ function emissionDelta(first, last, maxGprs) {
 }
 
 export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused,
-  control:active, dispatch, speed, syncOnIdle}, control = 0,
-  {marks, linked = false, cpu, variant, pacing} = {}) {
+  control:active, dispatch, speed, syncOnIdle, recovery}, control = 0,
+  {marks, linked = false, cpu, variant, pacing, expectedRecovery} = {}) {
+  const direct = expectedRecovery !== undefined;
+  if (recovery !== expectedRecovery || (direct && (!linked || typeof recovery !== 'boolean')))
+    throw Error('Guest timer policy mismatch. Rebuild the direct probe.');
   // In both engine-linked builds the frontend owns pacing at zero Dolphin throttle.
   const unlimited = pacing === 'unlimited';
   const sync = unlimited || pacing === 'sync-idle';
@@ -208,7 +211,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   const guestSeconds = totals.ticks / 486000000;
   const intervals = fieldIntervals(timeline, samples, fields);
   const slowThresholdMs = 2 * guestSeconds * 1000 / fields;
-  const thread = marks && guestThreads(marks, intervals, slowThresholdMs, {linked, periodFields, cpu});
+  const thread = marks && guestThreads(marks, intervals, slowThresholdMs, {linked, direct, periodFields, cpu});
   const maxGprs = control & 4 ? 4 : 32;
   for (const [i, row] of periods.entries()) {
     const start = i * periodFields;
@@ -221,7 +224,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   return {seconds, speedPercent:guestSeconds * 100 / seconds,
     guest:{fields, warmup, polls, hash, mask, fused, dispatch, speed, syncOnIdle, guestSeconds, ...totals,
       slowThresholdMs, ...fieldStats(intervals, slowThresholdMs), periods,
-      ...(thread && {thread})}};
+      ...(direct && {recovery}), ...(thread && {thread})}};
 }
 
 export function compareGuest(first, next) {
@@ -235,7 +238,7 @@ export function compareGuest(first, next) {
   if (first.fused !== next.fused) throw Error('Different fused arithmetic capability');
 }
 
-export async function measureGuest(page, result, control, {linked, finishTrace, finishCpu, variant, pacing}) {
+export async function measureGuest(page, result, control, {linked, finishTrace, finishCpu, variant, pacing, expectedRecovery}) {
   await page.evaluate(() => {
     if (!window.scene.audioRunning()) throw Error('Audio is suspended');
     window.probe = window.scene.startProfile();
@@ -247,7 +250,7 @@ export async function measureGuest(page, result, control, {linked, finishTrace, 
   });
   const marks = finishTrace && await finishTrace();
   const cpu = finishCpu && await finishCpu();
-  const metrics = guestMetrics(JSON.parse(raw), control, {marks, linked, cpu, variant, pacing});
+  const metrics = guestMetrics(JSON.parse(raw), control, {marks, linked, cpu, variant, pacing, expectedRecovery});
   // The browser probe surrounds the native window. Its counters include
   // warmup and IPC latency, so never use them to calculate guest rates.
   return {...metrics, profile:{captureVideo:false, includesWarmup:true, ...profile}};

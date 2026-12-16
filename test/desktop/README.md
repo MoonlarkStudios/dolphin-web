@@ -120,6 +120,52 @@ out of timed builds. The [instruction oracle](../guest-oracle.mjs) loads the
 four linked engines under Node with JSPI enabled. It compares generated
 code with the PowerPC interpreter separately because it bypasses the scanner.
 
+### Compare timer policies
+
+Use the local disc, raw state and hardware setup above. Build the direct
+host and its instrumented binaries. This mode needs no desktop executable
+or RetroArch build. It runs two fresh browser processes with one fixed
+compiler configuration and trace collection enabled.
+
+```sh
+npm run build:direct
+npm run build:browser-dispatch
+npm run --silent bench:desktop -- timers forward both
+npm run --silent bench:desktop -- timers reverse both
+taskset -c 2,3 npm run --silent bench:desktop -- timers forward both
+taskset -c 2,3 npm run --silent bench:desktop -- timers reverse both
+```
+
+Choose two logical CPUs on distinct physical cores for the restricted run.
+Use `both` for combined dispatch and exit shortcuts, `block` or `exit` for
+one shortcut, or omit the name to use the ordinary compiler. Forward runs
+the regular timer first, then bounded recovery. Reverse swaps them. Only
+the probe can enable recovery. Each result includes the active policy
+in `guest.recovery` and the compiled mode in `guest.dispatch`. The runner
+checks the disc, state, engine manifest and staged timer scripts throughout
+the pair and compares controller input, guest clock spans, arithmetic, field
+cadence and fresh-picture progress. Keep the raw JSON private.
+
+The [analyzer](../guest-admission.mjs) matches each resume to the worker
+turn that requested it. `guest.thread.admission.all` covers stopped fields
+and `slow` covers the subset over the guest threshold. Time is clipped to
+the interval from the guest stop to the request to resume.
+
+| Metric | Elapsed time inside that interval |
+| --- | --- |
+| `priorTurnMs` | Before the preceding turn armed the timer |
+| `plannedMs` | From arming until the requested deadline or an earlier wake |
+| `overshootMs` | From a missed deadline until the callback starts |
+| `inTurnMs` | After callback entry, including slot admission, input and stop acknowledgement |
+| `resetMs` | Entire interval for a turn starting a new timeline with no scheduled deadline |
+
+The five components sum to the corresponding `beforeResumeMs`.
+`p95OvershootMs` describes clipped delays for matched resumed turns.
+These estimates use the fractional requested delay and Chromium's trace
+timestamps. They include stalls and timer rounding. They measure neither
+worker CPU usage nor the delay after the resume request, which is recorded
+separately under `restart`.
+
 ### Sample CPU time or compare compiler variants
 
 Use `cpu` in place of `trace` for sampled browser CPU profiles. The profiler

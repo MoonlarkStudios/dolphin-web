@@ -179,6 +179,23 @@ function replay(speed = 1) {
     headroom:1, mask:0x8270000, fused:1, control:0, dispatch:0, speed, syncOnIdle:false};
 }
 
+test('direct probe reports its active timer policy independently of the dispatch arm', () => {
+  const data = replay(0);
+  for (const sample of data.samples) sample.emitted = {modules:0, ops:0, bytes:0, body:0, gprs:0};
+  const options = {linked:true, expectedRecovery:false};
+  assert.throws(() => guestMetrics(data, 0, options), /timer policy/);
+  data.recovery = false;
+  assert.equal(guestMetrics(data, 0, options).guest.recovery, false);
+  assert.throws(() => guestMetrics(data, 0, {linked:true}), /timer policy/);
+  data.recovery = true;
+  assert.throws(() => guestMetrics(data, 0, options), /timer policy/);
+  data.dispatch = 10;
+  const variant = guestVariant('both', {guest:true, targets:['direct']});
+  const result = guestMetrics(data, 0, {...options, expectedRecovery:true, variant});
+  assert.equal(result.guest.recovery, true);
+  assert.equal(result.guest.dispatch, 10);
+});
+
 test('unlimited standalone replay rejects a speed cap, missing probe or throttle sleep', () => {
   const unlimited = {pacing:'unlimited'};
   assert.throws(() => guestMetrics(replay(), 0, unlimited), /speed limit/);

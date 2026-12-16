@@ -3,7 +3,7 @@
 import { chromium } from 'playwright';
 import { statSync } from 'node:fs';
 import { serve } from '../scripts/serve.mjs';
-import { browserEngine } from '../scripts/browser-engine.mjs';
+import { browserEngine, checkStagedTimer } from '../scripts/browser-engine.mjs';
 import { summarizePresentation } from './presentation.mjs';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { measureCanvas } from './measure-canvas.mjs';
@@ -29,6 +29,10 @@ const guest = profile === 'guest';
 if (targets.includes('direct') && !guest)
   throw Error('Use BENCH_PROFILE=guest with the direct browser host');
 const traceGuest = process.env.BENCH_TRACE === '1';
+const recovery = process.env.BENCH_RECOVERY === '1';
+if (process.env.BENCH_RECOVERY !== undefined &&
+    (!recovery || !guest || targets.length !== 1 || targets[0] !== 'direct'))
+  throw Error('Use BENCH_RECOVERY=1 with the direct guest profile only');
 const sampleCpu = process.env.BENCH_CPU === '1';
 if (process.env.BENCH_CPU !== undefined &&
     (!sampleCpu || !guest || !traceGuest || targets.some(t => !['emulatorjs-worker', 'webgpu'].includes(t))))
@@ -148,9 +152,11 @@ async function startRetroArch({holdA, stability}) {
 // Only the loopback Playwright context can substitute the instrumented
 // engine. Never serve it through the direct demo.
 function directAssets() {
+  checkStagedTimer();
   const {js, wasm} = browserEngine(true, variantName);
   const headers = {'Cross-Origin-Embedder-Policy':'require-corp', 'Cache-Control':'no-store'};
-  const body = traceGuest ? Buffer.concat([Buffer.from('globalThis.dolphinGuestTrace=true;\n'), js]) : js;
+  const setup = 'globalThis.dolphinGuestTrace=' + traceGuest + ';globalThis.dolphinRecovery=' + recovery + ';\n';
+  const body = Buffer.concat([Buffer.from(setup), js]);
   return {assets:new Map([
     ['/player/engine.js', {body, headers, contentType:'text/javascript'}],
     ['/player/engine.wasm', {body:wasm, headers, contentType:'application/wasm'}]
@@ -273,7 +279,8 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
   const metrics = guest ? await measureGuest(page, result.promise, guestControls.get(control),
-    {linked:linked || browserHost, finishTrace, finishCpu, variant, pacing:control})
+    {linked:linked || browserHost, finishTrace, finishCpu, variant, pacing:control,
+      expectedRecovery:browserHost ? recovery : undefined})
     : await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
   if (stability) Object.assign(metrics, summarizeStability(metrics.audio, metrics.presentation, seconds));
