@@ -854,6 +854,52 @@ against the original classes. The destination is read after the measured
 window. A hit does not identify the preceding branch, measure instruction
 cost or establish that the compiler can safely continue past it.
 
+## Phase 5I guarded XER writes
+
+The experimental direct probe `region-xer` (26) adds a guarded
+`mtxer` to [the MSR control](#phase-5g-guarded-machine-state-writes)
+(25). Both use the same guest mask and host. The [build target](browser/target.cmake)
+enables `DOLPHIN_GUEST_REGION_XER` only for the candidate. A distinct
+compiler version and layout hash prevent either probe from installing
+the other's code. The Rust admission policy and ordinary player are
+unchanged.
+
+### Where to cut the block
+
+Dolphin can analyze past a write to the fixed-point exception register
+(XER). The region compiler uses lazy condition-register comparisons
+that assume the summary overflow bit (SO) is clear. An entry check alone
+cannot protect a comparison that follows an XER write in the same
+fragment.
+
+The [staged compiler](emulatorjs/patches/CachedInterpreter.cpp.patch)
+keeps the cut before the instruction. At the next block start it accepts
+only a canonical, direct, unskipped `mtspr` targeting XER. It isolates
+the write and reanalyzes the prefix if the original block was longer.
+The resulting block must contain one fallthrough instruction with its
+successor at PC + 4. The existing emitter writes carry (CA), overflow
+(OV), SO and the masked string-control fields. Other instructions that
+can set SO, including `mcrxr` and arithmetic with overflow enabled,
+retain the original cuts. Exception return (`rfi`) remains outside.
+
+### When to leave the fragment
+
+The shared block tail advances the PC, charges two guest cycles and
+checks the remaining budget. The candidate then tests the committed SO
+bit and pending exceptions. Either sends execution to the same frame
+flush as budget exhaustion. It writes back PC, NPC and downcount and
+returns zero through nested callers to the dispatcher. Pending exceptions
+remain available to Dolphin. CA and OV by themselves permit continuation.
+The extra block boundary can change when the guest reaches a timing
+event, so replay comparisons still check work and picture cadence.
+
+The [differential cases](test/region-xer-cases.mjs) compare the first
+exit against the interpreter, including scratch memory, XER, condition
+registers, PC, NPC and budget. They exercise the unoptimized cut, a
+dirty source register, mixed guards, warm cross-module links and nested
+calls. The [five-scene comparison](test/desktop/README.md#compare-guarded-xer-writes)
+separates scheduler observations from compiler counters.
+
 ## How to qualify a replacement
 
 1. **Establish the baselines.** Keep the [engine and frontend pins](emulatorjs/README.md#phase-3t-dependency-review)

@@ -603,6 +603,43 @@ GAMECUBE_DISC="$INPUTS/D.iso" GAMECUBE_STATE="$INPUTS/D.sav" \
   BENCH_REGIONS=diagnostic taskset -c 2,3 node test/benchmark.mjs direct > "$OUT-transition.json"
 ```
 
+### Compare guarded XER writes
+
+Use the [scheduler prerequisites](#trace-runnable-waits-and-picture-repeats)
+and the five existing input pairs. Select two physical cores and then
+four including that pair. Change the example masks to match the machine.
+Use a private parent `OUT` and new child directories. Build the control
+and candidate together, complete the differential checks and leave all
+input, build and test files unchanged for both campaigns.
+
+```sh
+npm run build:direct-regions
+npm run build:browser-dispatch -- region-xer region-msr region-fe regions
+node test/guest-oracle.mjs --direct regions region-fe region-msr region-xer
+npm run test:region-fe
+npm run test:region-msr
+npm run test:region-xer
+export DOLPHIN_LINUX_GPU=1
+taskset -c 2-3 node test/playback-suite.mjs run-xer-diagnostic "$OUT/exits" "$INPUTS" D
+node test/playback-suite.mjs run-xer "$OUT/schedule" "$INPUTS" 2-3 2-5
+node test/playback-suite.mjs check-xer "$OUT/schedule" "$OUT/exits"
+```
+
+The [XER schedule](../compare-scheduler.mjs) pairs the guarded
+`region-msr` control with `region-xer`. D runs with both compilers and
+affinities at the start and again in reverse order at the end. A, B,
+E and C each run four times between those passes. Each compiler and
+affinity combination occupies each launch position once across those
+four scenes. The separate D pair enables exit diagnostics and leaves
+scheduler sampling off. Compare actual region calls as well as unmapped
+exits. A direct exit from a guard can bypass the missing-target counters.
+
+The [offline checker](../playback-suite.mjs) requires 24 scheduler
+reports and two diagnostics from the same build and inputs. It checks
+each compiler's plan across the two allocations, repeated passes and
+diagnostic runs. Use the CPU, field timing and picture measurements as
+diagnostics. A speed score is intentionally absent from both comparisons.
+
 ### Trace runnable waits and picture repeats
 
 Use the same build, differential checks, five input pairs and Linux GPU
