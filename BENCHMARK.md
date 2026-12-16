@@ -2,6 +2,174 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5L unmatched returns and repeated pictures
+
+**All 132,834,322 unmatched guest returns in 12 diagnostic replays reached
+a live, verified region with positive budget and passing CPU predicates.**
+This makes the return path a candidate for a guarded continuation.
+The observer changes no execution decisions. These counts measure
+frequency, not the time that a continuation would save.
+
+### Why the continuation was missing
+
+The pinned region translator builds call continuations for direct,
+link-setting opcode 18 branches with known targets. A return through the
+link register can reach a different continuation. If it escapes every
+compiled caller, the outer dispatcher receives status 3. The probe saw
+248,291,367 rejected frames and zero depth-limit events. Each return can
+cross multiple frames. There were zero unclassified statuses. The
+77,922,224 completed interrupt returns were counted separately.
+
+An indirect link instruction immediately preceded 132,813,509 return
+destinations by dynamic count (99.984%). The other 20,813 followed direct
+link instructions. This is consistent with a missing continuation after
+an indirect call. Reading the preceding instruction cannot establish
+that it executed or set the link register for this return. See
+[observer limits](ARCHITECTURE.md#what-the-probe-can-establish).
+
+| Scene | Cores | Region calls | Escapes | Share | Ready | Indirect | Top 1 | Top 8 | Top 64 | Misses per escape |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 2 | 4,545,690 | 3,399,706 | 74.79% | 100.00% | 100.00% | 12.74% | 55.79% | 97.95% | 1.53 |
+| A | 4 | 4,545,694 | 3,399,707 | 74.79% | 100.00% | 100.00% | 12.74% | 55.79% | 97.95% | 1.53 |
+| B | 2 | 3,937,866 | 1,354,081 | 34.39% | 100.00% | 100.00% | 38.82% | 97.05% | 100.00% | 2.40 |
+| B | 4 | 3,937,597 | 1,354,183 | 34.39% | 100.00% | 100.00% | 38.82% | 97.04% | 100.00% | 2.40 |
+| C | 2 | 1,623,195 | 912,880 | 56.24% | 100.00% | 100.00% | 47.29% | 92.01% | 100.00% | 2.05 |
+| C | 4 | 1,623,199 | 912,880 | 56.24% | 100.00% | 100.00% | 47.29% | 92.01% | 100.00% | 2.05 |
+| D | 2 | 137,931,807 | 56,069,994 | 40.65% | 100.00% | 99.99% | 68.58% | 88.94% | 98.86% | 1.91 |
+| D | 4 | 137,801,361 | 56,051,452 | 40.68% | 100.00% | 99.99% | 68.52% | 88.92% | 98.86% | 1.91 |
+| E | 2 | 11,978,936 | 4,689,698 | 39.15% | 100.00% | 99.86% | 24.61% | 75.21% | 99.10% | 1.47 |
+| E | 4 | 11,978,964 | 4,689,741 | 39.15% | 100.00% | 99.86% | 24.61% | 75.21% | 99.10% | 1.47 |
+
+Share is escapes divided by outer calls. The other percentages use
+escapes as their denominator. Ready requires a verified live destination
+and the sampled CPU checks. For D, totals combine two passes per allocation.
+The top columns sum each pass's busiest destinations separately, so they
+do not imply identical target addresses between runs. D has by far the
+largest absolute volume. One destination accounts for about 69% on each
+allocation. A has a higher escape share but far fewer calls.
+
+A first [bounded continuation](ARCHITECTURE.md#next-dispatch-experiment)
+can use the actual guest PC and the existing checked chain helper. It
+must preserve budget checks, service points and invalidation. RFI,
+exceptions and failures to match a valid destination still need normal
+dispatch.
+
+### Paired timing results
+
+The [replay protocol](test/desktop/README.md#trace-unmatched-returns-and-repeated-pictures)
+uses the direct browser host. All five checkpoints and converted media matched
+Phase 5K. Each process ran 1,440 fields in six periods of 240. We used Linux
+CPU masks `2-3` and `2-5`. The first D pass ran the control then the candidate
+on two cores, then candidate and control on four. The second D pass reversed
+the sequence after A, B, E and C. Separate mode 29 diagnostics ran first,
+with no timing claims. Some diagnostics shared the machine with development
+checks and the portal demo. The timed pass began after those tasks finished.
+
+Cells show XER control / guarded RFI. CPU is emulation-thread time per
+field. Wall is elapsed time per field. P99 is the 99th percentile of
+individual field times. All times are milliseconds. A slow field exceeded
+two nominal field intervals, about 33.37 ms. CPU changes use unrounded
+values. A and B target 1,440 fresh pictures. C and E target 720. D is
+the full-rate stress scene. A fresh picture means a new displayed XFB
+identity, which does not guarantee different pixels or a monitor refresh.
+
+| Scene | Cores | CPU | Change | Wall | P99 | Slow | Fresh |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| D 1 | 2 | 15.24 / 15.34 | +0.6% | 18.85 / 19.12 | 31.14 / 33.39 | 5 / 15 | 1433 / 1435 |
+| D 1 | 4 | 15.33 / 14.63 | -4.5% | 16.68 / 16.68 | 19.97 / 21.01 | 0 / 0 | 1440 / 1440 |
+| D 2 | 2 | 15.42 / 15.02 | -2.6% | 18.99 / 19.00 | 31.92 / 31.27 | 8 / 8 | 1439 / 1428 |
+| D 2 | 4 | 15.08 / 14.75 | -2.1% | 16.68 / 16.69 | 19.62 / 19.60 | 0 / 0 | 1440 / 1440 |
+| A | 2 | 9.22 / 9.40 | +1.9% | 16.68 / 16.68 | 25.25 / 24.61 | 0 / 2 | 1440 / 1440 |
+| A | 4 | 9.27 / 9.23 | -0.4% | 16.69 / 16.68 | 20.45 / 20.58 | 0 / 0 | 1440 / 1440 |
+| B | 2 | 7.56 / 7.23 | -4.3% | 16.68 / 16.68 | 27.62 / 28.34 | 5 / 7 | 1440 / 1440 |
+| B | 4 | 7.21 / 7.34 | +1.7% | 16.68 / 16.68 | 24.51 / 23.83 | 3 / 3 | 1440 / 1440 |
+| C | 2 | 5.34 / 5.32 | -0.3% | 16.68 / 16.68 | 35.72 / 36.25 | 56 / 76 | 720 / 720 |
+| C | 4 | 5.32 / 5.34 | +0.4% | 16.68 / 16.68 | 28.32 / 28.11 | 1 / 1 | 720 / 720 |
+| E | 2 | 10.55 / 10.48 | -0.7% | 16.75 / 16.74 | 28.75 / 28.79 | 3 / 6 | 720 / 720 |
+| E | 4 | 10.61 / 10.62 | +0.0% | 16.68 / 16.68 | 28.02 / 27.85 | 1 / 2 | 720 / 720 |
+
+A and B delivered every expected picture. C and E delivered 120 fresh
+pictures in every period. C had 56 / 76 slow fields on two cores and
+1 / 1 on four. All its slow fields occurred on repeated pictures.
+On two cores, fresh fields averaged 3.66 / 3.45 ms wall time, while
+repeat fields averaged 29.71 / 29.91 ms. Each of C's four runs had the
+same repeat spacing, with 717 gaps of two fields, one gap of one and
+one gap of three. Correct counts across a period can hide uneven spacing.
+
+B used 4.3% less CPU in the two-core candidate but 1.7% more with four.
+A changed by +1.9% and −0.4%, respectively. E stayed within 1%. With one
+pair per allocation outside D, small differences cannot establish a
+repeatable win. Guarded RFI stays opt-in.
+
+### Two-core repeats on D
+
+Both orders favored RFI on four cores, by 4.5% and 2.1% in CPU time.
+Each of the twelve paired periods favored RFI, but periods within one
+replay are dependent. Both compilers delivered all 2,880 pictures without
+a slow field. Mean CPU time fell from 15.20 to 14.69 ms per field while
+wall time stayed near 16.68 ms.
+
+On two cores mean CPU time fell from 15.33 to 15.18 ms per field, yet
+wall time rose from 18.92 to 19.06 ms. Runnable wait rose from
+3.25–3.27 to 3.52–3.54 ms per field. The first order had 7 / 5
+repeats, the reverse had 1 / 12. That leaves 8 / 17 across the two
+orders, compared with 11 / 24 in Phase 5K. The pooled difference
+persists, but its direction within a pair can reverse. These runs
+cannot attribute it to RFI. The scheduler samples bound the whole
+window and cannot assign a delay to a specific field.
+
+| Two-core observation | XER | RFI |
+| --- | ---: | ---: |
+| No copy in preceding CPU interval, repeat next | 7 / 8 | 16 / 17 |
+| No copy in preceding CPU interval, fresh next | 3 / 2,870 | 3 / 2,861 |
+| Same target with at least one copy between swaps, repeat | 2 | 9 |
+| Same target without a copy between swaps, repeat | 6 | 8 |
+| Earlier field slow, two fields before repeat | 0 | 1 |
+| Mean wall ms before / during / after repeat | 16.66 / 10.45 / 23.79 | 17.20 / 10.41 / 25.09 |
+
+The predecessor analysis excludes the first field of each run. **23 of
+25 repeats followed a CPU interval with no observed copy, compared with
+6 of 5,731 fresh pictures.** Every repeat selected the same scanout
+target. No repeat was an explicit stale hold. Both the repeat and the
+preceding field showed video backlog in every case. Neither field was
+slow or included a guest resume. Mean queued chunks at repeat time
+were 8,469 / 8,000 against 1,904 / 1,970 for fresh pictures with backlog.
+
+The CPU and swap windows differ. Eleven repeats still had a copy between
+swaps and the counter cannot identify the buffer written. The next
+probe should correlate VI buffer selections with actual copy destinations
+and FIFO submission and decode order, including the first matching copy
+after a swap. Keep addresses local. That would distinguish a late guest
+flip from a submitted copy waiting on the video thread.
+
+### Verification and separate player demo
+
+The combined check bound all 36 reports to the same build, inputs,
+execution order and scheduling masks. The diagnostic plans matched RFI
+including emitted sizes. The updated checker reproduced the archived
+5F–5K summaries byte for byte. The new differential suite matched the
+interpreter in 120 trials per floating-point result flag setting. The
+earlier RFI, return, XER, MSR and FE suites passed in both settings.
+All eight direct configurations matched 322 block programs in each
+fused-arithmetic mode.
+
+In a separate [ROMD demo](https://github.com/MoonlarkStudios/romd/pull/278)
+we launched A from the library through the versioned EmulatorJS package
+and the standard Libretro core. The local fixture supplied a synthetic
+catalog, account and delivery responses. Hardware Chromium used real
+media, a keyboard-mapped controller, a private checkpoint to reach gameplay
+and browser save storage. Save and quit, relaunch and restore succeeded
+with RVZ and a full-size ISO. The first ISO relaunch failed during
+download with temporary profile storage. Both launches completed using
+a disk-backed profile. The original account retained Resume, a second
+account did not see it and disabling the feature restored download-only
+behavior.
+
+The demo observed non-silent scheduled audio before and after restore.
+It did not measure audio continuity, physical controller behavior, live
+authentication or remote delivery. These direct-host timings cannot
+establish EmulatorJS performance or parity with desktop Dolphin.
+
 ## Phase 5K guarded rfi
 
 **Guarded `rfi` saved 4.9–5.6% of emulation-thread CPU time on D
