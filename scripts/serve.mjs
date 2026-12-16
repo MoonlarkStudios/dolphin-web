@@ -4,9 +4,10 @@ import { extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const types = { '.data': 'application/octet-stream', '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
-export async function serve(port = 0, {direct = false} = {}) {
+export async function serve(port = 0, {direct = false, regions = false} = {}) {
   const routes = new Map([['/', 'demo/index.html'], ['/demo.js', 'demo/demo.js']]);
-  const root = direct ? 'libretro-build/host' : 'dist';
+  if (regions && !direct) throw Error('Regions require the direct host');
+  const root = direct ? 'libretro-build/host' + (regions ? '-regions' : '') : 'dist';
   const files = direct ? JSON.parse(readFileSync(root + '/files.json')) : readdirSync(root, {recursive:true});
   for (const name of files) {
     if (Object.hasOwn(types, extname(name))) routes.set('/player/' + name.replaceAll('\\', '/'), root + '/' + name);
@@ -37,5 +38,7 @@ export async function serveFiles(routes, port = 0, {blobScripts = false} = {}) {
   return { url: 'http://127.0.0.1:' + server.address().port + '/', close: () => server.close() };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  console.log((await serve(Number(process.env.PORT || 8080), {direct:process.argv.includes('--direct')})).url);
+  console.log((await serve(Number(process.env.PORT || 8080), {
+    direct:process.argv.includes('--direct'), regions:process.argv.includes('--regions')
+  })).url);
 }

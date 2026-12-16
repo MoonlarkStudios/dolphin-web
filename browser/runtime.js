@@ -6,6 +6,7 @@ import {probeRelaxedMadd} from './devices/relaxed-madd-probe.js';
 import {readHeadroomStats, xfbCopiesPerSec} from './devices/occupancy-stats.js';
 import {readDiscHeader} from './disc.js';
 import {openStorage} from './storage.js';
+import {beginRegions} from './region-build.js';
 
 export async function boot({file, input, storage}, renderer, fatal, busy) {
   const core = await createEngine({onAbort:reason => fatal(Error(String(reason)))});
@@ -38,6 +39,7 @@ export async function boot({file, input, storage}, renderer, fatal, busy) {
     check(await core._browser_boot(ptr));
   } finally { core._free(ptr); }
   if (core.UTF8ToString(core._browser_id()) !== id) throw Error('Disc identity changed');
+  const regions = beginRegions?.(core, file, busy);
 
   const mixer = {
     heapU8:HEAPU8, audioBuffer:core._browser_samples, audioBufferFrames:() => 2048,
@@ -69,7 +71,7 @@ export async function boot({file, input, storage}, renderer, fatal, busy) {
       speedPercent:valid ? Math.round((ticks - previous.ticks) * 100000 / (frequency * ms)) : 0,
       gameImagesPerSecond:valid ? xfbCopiesPerSec(previous.headroom, headroom, ms) : null};
     previous = {now, ticks, headroom};
-    return sample;
+    return regions ? {...sample, regions:regions.metrics()} : sample;
   }
 
   return {
@@ -101,6 +103,7 @@ export async function boot({file, input, storage}, renderer, fatal, busy) {
         // guest samples can starve the worklet during a blocking VI wait.
         return producer.install(args.sab, {...args, rateControl:false, muted:muted || paused});
       }
+      if (command === 'stop') regions?.close();
       await files.settle();
       check(core._browser_drain());
       producer.setMuted(true);

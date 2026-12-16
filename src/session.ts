@@ -5,6 +5,22 @@ export type Button = 'A' | 'B' | 'X' | 'Y' | 'Z' | 'START' | 'L' | 'R'
   | `${'D' | 'STICK' | 'C_STICK'}_${'UP' | 'DOWN' | 'LEFT' | 'RIGHT'}`;
 
 export interface Metrics {
+  /** Direct region experiment only. Counts cover submissions to Dolphin. */
+  regions?: {
+    state: 'preparing' | 'fallback' | 'failed' | 'ready';
+    modules?: number;
+    entries?: number;
+    bytes?: number;
+    codeBytes?: number;
+    declined?: number;
+    invalid?: number;
+    stale?: number;
+    total?: number;
+    compiled?: number;
+    refused?: number;
+    deferred?: number;
+    ms?: number;
+  };
   speedPercent: number;
   gameImagesPerSecond: number | null;
   newFramesPerSecond: number | null;
