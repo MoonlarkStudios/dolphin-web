@@ -25,6 +25,13 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm test
       - run: node --test test/native.mjs
+      - name: Check Rust compiler workspace
+        working-directory: compiler
+        run: |
+          cargo test --locked --offline
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --offline --release --target wasm32-unknown-unknown --example workspace_probe
+          node tests/wasm.mjs
       - name: Compare native and freestanding WASM pacing
         env:
           PACING_WASM_CLANG: /usr/lib/llvm-18/bin/clang

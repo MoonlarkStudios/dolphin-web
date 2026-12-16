@@ -1,0 +1,10 @@
+[package]
+name = "dolphin-web-compiler"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+publish = false
+
+[[example]]
+name = "workspace_probe"
+crate-type = ["cdylib"]

@@ -16,3 +16,4 @@
 /libretro-build/
 
 /emulatorjs-build/
+/compiler/target/
