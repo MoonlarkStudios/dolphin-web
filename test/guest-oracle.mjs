@@ -4,12 +4,12 @@ import assert from 'node:assert/strict';
 import {frameCases, checkFrame, entryLoads} from './guest-frame.mjs';
 import {checkMultiBlock} from './guest-multiblock.mjs';
 import {buildJoinOracle} from './join/oracle.mjs';
-import {mkdtempSync, readFileSync, rmSync, symlinkSync} from 'node:fs';
-import {resolve} from 'node:path';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {loadDirectOracle} from './direct-oracle.mjs';
 import {pathToFileURL} from 'node:url';
 import {guestAssets} from './guest.mjs';
 import {packagedVariants} from '../scripts/guest-variants.mjs';
-import {browserDirectory, browserEngine, browserProbeNames, browserVariants, verifyProbeSet} from '../scripts/browser-engine.mjs';
+import {browserProbeNames, browserVariants, verifyProbeSet} from '../scripts/browser-engine.mjs';
 
 const args = process.argv.slice(2);
 const direct = args[0] === '--direct';
@@ -240,19 +240,7 @@ async function loadCore(name, variant) {
     guestAssets({linked:false, variant});
     return loadOracleCore(pathToFileURL('emulatorjs-build/guest/' + (variant?.folder ?? '')));
   }
-  // The oracle requires standalone filenames. Resolve the real JS module
-  // so Emscripten pthreads can still find engine.js beside it.
-  const candidate = variant ? name : undefined;
-  browserEngine(true, candidate);
-  const sourceDir = browserDirectory(true, candidate);
-  const dir = mkdtempSync('libretro-build/oracle-');
-  try {
-    for (const ext of ['js', 'wasm'])
-      symlinkSync(resolve(sourceDir, 'engine.' + ext), dir + '/dolphin-core-upstream.' + ext);
-    return await loadOracleCore(pathToFileURL(dir + '/'));
-  } finally {
-    rmSync(dir, {recursive:true, force:true});
-  }
+  return loadDirectOracle(variant ? name : undefined, loadOracleCore);
 }
 
 function checkEntryLoads(core, name) {

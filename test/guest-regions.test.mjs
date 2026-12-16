@@ -22,6 +22,10 @@ test('the target selects the region binary and only the diagnostic can count sca
   for (const mode of ['off', 'on', undefined])
     assert.throws(() => regionMode(mode, scanner), /BENCH_REGIONS/);
   assert.throws(() => resolve('region-modes', 'webgpu'), /BENCH_VARIANT/);
+  const fe = resolve('region-fe', 'direct');
+  assert.equal(fe.mode, 23);
+  assert.equal(regionMode('on', {...opts, variant:fe}), 'on');
+  assert.throws(() => resolve('region-fe', 'webgpu'), /BENCH_VARIANT/);
 });
 
 test('mode counts describe nested sets and independent FPSCR flags', () => {

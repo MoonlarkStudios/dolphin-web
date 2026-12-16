@@ -622,7 +622,20 @@
 +#endif
    s_region_stats.regions_installed += 1;
    const u32 index = static_cast<u32>(s_regions.size());
-@@ -10830,4 +11189,7 @@
+@@ -10253,5 +10612,12 @@
+ bool RegionGuardsHold(const PowerPC::PowerPCState& ppc_state)
+ {
++#ifdef DOLPHIN_GUEST_REGION_FE
++  // Every entry and chain checks the live mode. With no enables, arithmetic
++  // cannot set FEX. This build leaves before any FPSCR or MSR control op.
++  if (ppc_state.msr.FE0 || ppc_state.msr.FE1)
++    return !ppc_state.msr.LE && HID2(ppc_state).LSQE && !ppc_state.Exceptions &&
++           !(ppc_state.fpscr.Hex & (FPSCR_ANY_E | FPSCR_FEX));
++#endif
+   return !ppc_state.msr.LE && !ppc_state.msr.FE0 && !ppc_state.msr.FE1 && HID2(ppc_state).LSQE;
+ }
+
+@@ -10830,4 +11196,7 @@
  #endif
 
 +#ifdef DOLPHIN_GUEST_REGIONS
@@ -630,7 +643,7 @@
 +#endif
  void CachedInterpreter::ExecuteOneBlock([[maybe_unused]] bool allow_redispatch)
  {
-@@ -10904,4 +11266,7 @@
+@@ -10904,4 +11273,7 @@
  #ifdef __EMSCRIPTEN__
    DOLPHIN_WEB_HOT_COUNT(++s_wasm_redispatch_entry_count);
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -638,7 +651,7 @@
 +#endif
  #endif
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
-@@ -10909,4 +11274,37 @@
+@@ -10909,4 +11281,37 @@
    StaticExitLinks::Scope static_link_scope(
        &m_block_cache, &ppc_state, static_links_enabled);
 +#ifdef DOLPHIN_GUEST_CENSUS
@@ -676,7 +689,7 @@
 +#endif
  #endif
  #line 7825
-@@ -10914,7 +11312,41 @@
+@@ -10914,7 +11319,41 @@
    {
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
 +#ifdef DOLPHIN_GUEST_REGION_MODES
@@ -718,7 +731,7 @@
 +#endif
  #line 7827
    while (true)
-@@ -10931,6 +11363,28 @@
+@@ -10931,6 +11370,28 @@
      else if (callback == AnyCallbackCast(RunWasmBlock))
      {
 +#ifdef DOLPHIN_GUEST_JOIN_ENTRY
@@ -747,7 +760,7 @@
 +#endif
          normal_entry += distance;
        else
-@@ -10938,4 +11392,12 @@
+@@ -10938,4 +11399,12 @@
      }
  #endif
 +#if defined(DOLPHIN_GUEST_FAST_EXIT) && DOLPHIN_GUEST_FAST_EXIT
@@ -760,7 +773,7 @@
 +#endif
  #if DOLPHIN_WEB_HOT_DISPATCH_ORDER
      // DOLPHIN_WEB_HOT_DISPATCH_ORDER_BEGIN
-@@ -11072,14 +11534,86 @@
+@@ -11072,14 +11541,86 @@
    }
  #ifdef __EMSCRIPTEN__
 +#if defined(DOLPHIN_GUEST_CHAIN) && DOLPHIN_GUEST_CHAIN
@@ -847,13 +860,13 @@
 +#endif
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS && DOLPHIN_WEB_STATIC_EXIT_LINK_STATS
        s_static_link_stats.Record(static_link_result.decision);
-@@ -11087,4 +11621,5 @@
+@@ -11087,4 +11628,5 @@
          s_static_link_stats.FallbackDispatch(next == nullptr);
  #endif
 +#endif
  #else
  #line 8054
-@@ -11105,4 +11640,9 @@
+@@ -11105,4 +11647,9 @@
        continue;
      }
 +#ifdef DOLPHIN_GUEST_CENSUS
@@ -863,7 +876,7 @@
 +#endif
  #endif
      break;
-@@ -11123,4 +11663,7 @@
+@@ -11123,4 +11670,7 @@
  void CachedInterpreter::Run()
  {
 +#ifdef DOLPHIN_GUEST_PROFILE
@@ -871,7 +884,7 @@
 +#endif
    auto& core_timing = m_system.GetCoreTiming();
 
-@@ -11479,4 +12022,8 @@
+@@ -11479,4 +12029,8 @@
    {
  #ifdef __EMSCRIPTEN__
 +#if defined(DOLPHIN_GUEST_PROFILE) && defined(DOLPHIN_BROWSER_CLOCK)
@@ -880,7 +893,7 @@
 +#endif
      const s32 before = ppc_state.downcount;
      if (s_sampling_lookups)  // timing on
-@@ -12843,4 +13390,7 @@
+@@ -12843,4 +13397,7 @@
 
    ++s_wasm_block_run_count;
 +#ifdef DOLPHIN_GUEST_CENSUS
@@ -888,7 +901,7 @@
 +#endif
    const int halted =
        reinterpret_cast<WasmBlockFunction>(static_cast<std::uintptr_t>(operands.handle))(
-@@ -12850,4 +13400,7 @@
+@@ -12850,4 +13407,7 @@
    if (operands.end_block)
    {
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -896,7 +909,7 @@
 +#endif
      ppc_state.pc = ppc_state.npc;
      ppc_state.downcount -= operands.downcount;
-@@ -13328,4 +13881,11 @@
+@@ -13328,4 +13888,11 @@
 
    ++s_wasm_block_compile_count;
 +#ifdef DOLPHIN_GUEST_CENSUS
@@ -908,7 +921,7 @@
 +#endif
    if (did_merge)
      ++s_wasm_block_merge_count;
-@@ -13348,4 +13908,17 @@
+@@ -13348,4 +13915,17 @@
        did_merge || compiled_entire_block || compiled_block_ends_with_branch;
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
 +#ifdef DOLPHIN_GUEST_JOIN
@@ -926,3 +939,36 @@
 +#endif
    StaticExitLinks::Descriptor static_links;
    if (fuse_end_block)
+@@ -14988,5 +15568,9 @@
+     h *= 0x01000193u;
+   }
++#ifdef DOLPHIN_GUEST_REGION_FE
++  // CPU installation must also reject a module emitted under the old guards.
++  h = (h ^ 0x46453031u) * 0x01000193u;
++#endif
+   return h != 0 ? h : 1;
+ }
+
+@@ -15139,5 +15723,11 @@
+   {
+     const PPCAnalyst::CodeOp& op = buffer[prefix];
++#ifdef DOLPHIN_GUEST_REGION_FE
++    // Include inline-interpreted operations in the restriction. The existing
++    // prefix analysis restores liveness at this new dispatcher boundary.
++    if (op.opinfo->type == OpType::SystemFP || (op.opinfo->flags & FL_SET_MSR))
++      break;
++#endif
+     if ((!IsPpcWasmDirectInstructionCandidate(op) && !RegionInterpretsInline(op)) ||
+         ((op.opinfo->flags & FL_USE_FPU) != 0 && !ppc.msr.FP && !t_aot_translating) ||
+         RegionMaySetSo(op))
+@@ -16032,5 +16622,10 @@
+ extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_AotKeyParts(u32* out)
+ {
++#ifdef DOLPHIN_GUEST_REGION_FE
++  // Distinct session compiler identity, even when the codegen mask matches.
++  out[0] = AOT_COMPILER_VERSION | 0x40000000u;
++#else
+   out[0] = AOT_COMPILER_VERSION;
++#endif
+   // Bit 31 (no disable bit uses it): FPRF on (patch 0121), regions translated
+   // with and without it never share a cache entry. Bit 30: fused relaxed_madd

@@ -33,6 +33,8 @@ add_dispatch_probe(both DOLPHIN_GUEST_FAST_EXIT=1)
 add_dispatch_probe(regions DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=1)
 add_dispatch_probe(region-modes DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=1
   DOLPHIN_GUEST_REGION_MODES=1)
+add_dispatch_probe(region-fe DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=1
+  DOLPHIN_GUEST_REGION_FE=1)
 # Change one thing at a time against the combined dispatch and exit control.
 add_dispatch_probe(masked DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_FP_GUARD)
 add_dispatch_probe(lookup DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_FAST_LOOKUP=1)

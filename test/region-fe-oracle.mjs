@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Exercise assembled regions and live CPU dispatch alongside the block oracle.
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+import {verifyProbeSet} from '../scripts/browser-engine.mjs';
+import {loadDirectOracle} from './direct-oracle.mjs';
+
+const names = ['regions', 'region-fe'];
+const probes = verifyProbeSet(names);
+const source = pathToFileURL((process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin') + '/');
+const upstream = file => import(new URL(file, source));
+const {loadAotCore, bigEndian, HELPER_SIGNATURES, ORACLE_CODE:pc, STOP} =
+  await upstream('tests/helpers/aot-core-equivalence.mjs');
+const {PRODUCTION_DISABLE_MASK} = await upstream('tests/helpers/jit-oracle.mjs');
+const {assembleRegion} = await upstream('src/aot-region-module.js');
+const {regionHash} = await upstream('src/aot-plan.js');
+const mask = PRODUCTION_DISABLE_MASK;
+assert.ok(mask & (1 << 18)); // Chain cache.
+assert.ok(mask & (1 << 16)); // Fragment handles.
+const blr = 0x4e800020, addi = 0x38630001, fadd = 0xfc22182a, stw = 0x90610010;
+const modes = [0x800, 0x100, 0x900];
+const baseline = await loadDirectOracle('regions', loadAotCore);
+const core = await loadDirectOracle('region-fe', loadAotCore);
+const m = core.module;
+const fprf = !process.argv.includes('--no-fprf');
+
+function identity({module:m}) {
+  const ptr = m._malloc(16);
+  try {
+    m._DolphinWeb_AotKeyParts(ptr);
+    return {version:new Uint32Array(m.HEAPU8.buffer)[ptr / 4], layout:m._DolphinWeb_AotLayoutHash() >>> 0};
+  } finally { m._free(ptr); }
+}
+
+for (const c of [baseline, core]) {
+  c.module._SetCachedInterpreterDisableMask(mask);
+  c.module._DolphinWeb_SetFprfForTest(Number(fprf));
+}
+const old = identity(baseline), current = identity(core);
+assert.notEqual(old.version, current.version);
+assert.notEqual(old.layout, current.layout);
+const statePtr = m._DolphinWeb_AotTestSetUp() >>> 0;
+const layout = m._malloc(16);
+m._DolphinWeb_JitStateLayout(layout);
+const npc = statePtr + new Uint32Array(m.HEAPU8.buffer)[layout / 4 + 1];
+m._free(layout);
+assert.ok(statePtr && npc > statePtr);
+
+function state(fe, {fpscr = 0, pending = 0, values = [1.5, -2]} = {}) {
+  const words = new Uint32Array(248);
+  words[1] = 0x80100000;
+  words[34] = STOP;
+  words[36] = fpscr;
+  words[37] = 0x2032 | fe;
+  words[46] = pending;
+  const view = new DataView(words.buffer);
+  values.forEach((v, i) => view.setFloat64(4 * (48 + 4 * (i + 2)), v, true));
+  return words;
+}
+
+function compile(words, at = pc, c = core, chain = false) {
+  const ranges = [[at, at + 4 * words.length]];
+  c.loadState(state(0), at);
+  c.load(at, bigEndian(words));
+  const fragment = c.translate(at, {ranges, mask});
+  assert.ok(fragment, 'Expected an eligible prefix');
+  const {bytes} = assembleRegion([fragment], {helpers:HELPER_SIGNATURES,
+    pcOffset:c.pcOffset, memoryPages:c.memoryPages, fragmentEntries:true, chain});
+  const hash = regionHash(address => words[(address - at) / 4], ranges);
+  const handle = c.compile(bytes);
+  assert.ok(handle > 0);
+  return {bytes, handle, entries:fragment.entries, members:[{ranges, hash}]};
+}
+
+function snapshot() {
+  return {words:core.state(), budget:core.downcount(), npc:new Uint32Array(m.HEAPU8.buffer)[npc / 4]};
+}
+let trials = 0;
+function compare(words, steps, run, budget = 1000) {
+  const reset = () => {
+    core.loadState(words, pc);
+    core.setDowncount(budget);
+  };
+  reset();
+  for (let i = 0; i < steps; ++i) core.interpretOne();
+  const expected = snapshot();
+  reset();
+  run();
+  assert.deepEqual(snapshot(), expected);
+  ++trials;
+}
+
+const arithmetic = [addi, fadd, stw, blr];
+const stock = compile(arithmetic, pc, baseline);
+const body = compile(arithmetic);
+for (const fe of modes) {
+  baseline.loadState(state(fe), pc);
+  assert.equal(baseline.runRegion(stock.handle), 4);
+  for (const values of [[1.5,-2], [Infinity,-Infinity], [NaN,1], [-0,0], [Number.MIN_VALUE,1]]) {
+    compare(state(fe, {values}), 4, () => assert.equal(core.runRegion(body.handle), 0));
+  }
+  for (const fpscr of [8, 16, 32, 64, 128, 0x40000000])
+    compare(state(fe, {fpscr}), 0, () => assert.equal(core.runRegion(body.handle), 4));
+  for (const pending of [8, 0x80])
+    compare(state(fe, {pending}), 0, () => assert.equal(core.runRegion(body.handle), 4));
+  const lazy = state(fe);
+  lazy[37] &= ~0x2000;
+  compare(lazy, 0, () => assert.equal(core.runRegion(body.handle), 1));
+  compare(state(fe | 1), 0, () => assert.equal(core.runRegion(body.handle), 4));
+}
+
+// Without MMU emulation an unmapped store is discarded. Check MMU
+// refusal separately at the install boundary below.
+for (const fe of modes) {
+  const fault = state(fe);
+  fault[1] = 0x60000000;
+  compare(fault, 4, () => assert.equal(core.runRegion(body.handle), 0));
+}
+
+// Defer the control instruction itself. Reanalyzing the prefix must keep
+// the addi result live even though the suffix overwrites it.
+const fpscrOps = [0xfc000080, 0xfc00048e, 0xfc00008c, 0xfc00004c, 0xfc00010c, 0xfc00058e];
+const msrOps = [0x7c600124, 0x4c000064]; // mtmsr, rfi
+for (const op of [...fpscrOps, ...msrOps]) {
+  const prefix = compile([addi, op, 0x38600000, blr]);
+  assert.ok(!prefix.entries.includes(pc + 4));
+  for (const fe of [0, ...modes]) {
+    compare(state(fe), 1, () => {
+      core.runRegion(prefix.handle);
+      assert.equal(core.pc(), pc + 4);
+    });
+  }
+}
+
+// A targeted writer begins its own block. Neither a static successor
+// nor a separately dispatched entry may bypass the prefix restriction.
+const branch = compile([addi, 0x48000008, blr, 0xff00004c, fadd, blr]);
+assert.ok(!branch.entries.includes(pc + 12));
+for (const fe of modes)
+  compare(state(fe), 2, () => {
+    core.runRegion(branch.handle);
+    assert.equal(core.pc(), pc + 12);
+  });
+
+// Enable invalid-operation traps via mtfsb1 VE. The interpreter must
+// resume at the writer and take the program exception at the add.
+const writer = compile([addi, 0xff00004c, fadd, blr]);
+for (const fe of modes) {
+  compare(state(fe, {values:[Infinity, -Infinity]}), 3, () => {
+    core.runRegion(writer.handle);
+    assert.equal(core.pc(), pc + 4);
+    core.interpretOne();
+    assert.ok(core.state()[36] & 0x80);
+    assert.equal(core.runRegion(writer.handle), 4);
+    assert.equal(core.interpretOne(), 1);
+    assert.equal(core.pc(), 0x700);
+  });
+}
+
+// frsp and fctiwz can set sticky XX inside the region. Enabling XE in
+// the next instruction must deliver the exception at the writer itself.
+for (const op of [0xfc201018, 0xfc20101e]) {
+  const inexact = compile([op, 0xff80004c, blr]);
+  for (const fe of modes)
+    compare(state(fe, {values:[1.1, 0]}), 2, () => {
+      core.runRegion(inexact.handle);
+      assert.equal(core.pc(), pc + 4);
+      assert.equal(core.state()[36] & 0x42000000, 0x02000000);
+      assert.equal(core.interpretOne(), 1);
+      assert.equal(core.pc(), 0x700);
+    });
+}
+
+// Two modules and a static branch into an FP block. Exercise both the
+// initial lookup and the cached chain, then invalidate its target.
+const target = pc + 0x100;
+const first = compile([addi, 0x480000fc], pc, core, true);
+const second = compile([fadd, stw, blr], target, core, true);
+function install(region, layout) {
+  core.queueRegion(region.bytes, region.entries, region.members, layout);
+  core.serviceRegions();
+}
+core.setRegionsEnabled(true);
+core.setRegionChaining(true);
+install(first, old.layout);
+assert.equal(core.regionCount(), 0);
+const skipped = m._DolphinWeb_AotRegionsSkippedMmu();
+core.setMMUMode(true);
+try {
+  install(first);
+  assert.equal(m._DolphinWeb_AotRegionsSkippedMmu(), skipped + 1);
+  assert.equal(core.regionCount(), 0);
+  compare(state(0x900), 0, () => assert.equal(core.dispatchRegion(), 0));
+} finally { core.setMMUMode(false); }
+install(first);
+install(second);
+assert.equal(core.regionCount(), 2);
+for (const fe of modes) {
+  const start = core.regionChainStats().chained;
+  for (let round = 0; round < 2; ++round)
+    compare(state(fe), 5, () => assert.equal(core.dispatchRegion(), 1));
+  assert.equal(core.regionChainStats().chained, start + 2);
+  compare(state(fe), 2, () => assert.equal(core.dispatchRegion(), 1), 1);
+  compare(state(fe, {fpscr:0x80}), 0, () => assert.equal(core.dispatchRegion(), 0));
+}
+core.load(target, bigEndian([addi]));
+core.invalidate(target, 4);
+compare(state(0x900), 2, () => assert.equal(core.dispatchRegion(), 1));
+assert.equal(core.pc(), target);
+assert.equal(core.dispatchRegion(), 0);
+console.log(trials, 'region FE trials matched, fprf=' + fprf);
+assert.ok(probes.equals(verifyProbeSet(names)), 'Probes changed during the oracle run');

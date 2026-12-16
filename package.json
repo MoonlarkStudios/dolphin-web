@@ -21,6 +21,7 @@
     "demo:direct": "node scripts/serve.mjs --direct",
     "test:direct": "node --test test/direct-build.mjs && node test/browser.mjs --direct",
     "test:direct-regions": "DOLPHIN_TEST_REGIONS=1 node --test test/direct-build.mjs && node test/browser.mjs --direct --regions",
+    "test:region-fe": "node test/region-fe-oracle.mjs && node test/region-fe-oracle.mjs --no-fprf",
     "build:desktop": "python3 -B test/desktop/build.py",
     "build:guest-profile": "python3 -B scripts/build-emulatorjs.py --guest-profile && node scripts/package-emulatorjs.mjs --guest-profile",
     "build:guest-fast": "python3 -B scripts/build-emulatorjs.py --guest-profile --fast && node scripts/package-emulatorjs.mjs --guest-profile --fast",

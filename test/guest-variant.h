@@ -25,7 +25,13 @@ static_assert(DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH && DOLPHIN_GUEST_FAST_EXIT)
 
 extern "C" int DolphinGuestVariant()
 {
-#if defined(DOLPHIN_GUEST_REGION_MODES)
+#if defined(DOLPHIN_GUEST_REGION_FE)
+  static_assert(DOLPHIN_GUEST_REGIONS && DOLPHIN_GUEST_REGION_FE);
+#ifdef DOLPHIN_GUEST_REGION_MODES
+#error Keep FE execution separate from the scanner
+#endif
+  return 23;
+#elif defined(DOLPHIN_GUEST_REGION_MODES)
   static_assert(DOLPHIN_GUEST_REGIONS);
   return 22;
 #elif defined(DOLPHIN_GUEST_REGIONS)
