@@ -8,12 +8,12 @@ import {browserVariants} from '../scripts/browser-engine.mjs';
 
 // Require complete preparation for this experiment. A valid partial plan in
 // the player is not interchangeable with a fully admitted benchmark arm.
-function directEvidence({guest, gpu, preparation}, mode) {
+function directEvidence({guest, gpu, preparation}, mode, fresh) {
   const {regions:r, thread} = guest;
   const pictures = thread.pictures;
   if (guest.recovery !== false || guest.syncBudgetUs !== 0 || !thread.admission ||
-      thread.all.cpuProfile || pictures?.fresh?.fields !== 1440 ||
-      ['duplicate','noOutput','pending'].some(k => pictures[k]?.fields !== 0) ||
+      thread.all.cpuProfile || pictures?.fresh?.fields !== fresh ||
+      pictures.duplicate?.fields !== 1440 - fresh || ['noOutput','pending'].some(k => pictures[k]?.fields !== 0) ||
       !gpu?.direct || ['readbacks','missPipe','missBg','skipDraw'].some(k => gpu[k] !== 0))
     throw Error('Incomplete direct region trace');
   const {prepared:p, cold, warm} = preparation;
@@ -34,6 +34,52 @@ function directEvidence({guest, gpu, preparation}, mode) {
     throw Error('Mismatched direct compilation and CPU installation');
 }
 
+// A half-rate fixture must be selected ahead of time. Never infer a lower
+// expected rate from a replay that failed the full-rate check.
+export function checkRegionReplay(row, reference, mode, variant, fresh = 1440) {
+  const {preparation, guest, profile} = row;
+  const direct = reference.target === 'direct';
+  const timed = mode !== 'diagnostic';
+  const scan = variant === 'region-modes';
+  if (row.target !== reference.target || row.variant !== variant || preparation?.mode !== mode ||
+      !['unlimited', 'sync-idle'].includes(row.control) || row.control !== reference.control ||
+      !row.browser || row.browser !== reference.browser ||
+      row.holdA !== true || (direct ? row.control !== 'sync-idle' : row.target !== 'webgpu' ||
+        profile?.jitOffThread !== true) ||
+      guest.dispatch !== (direct ? browserVariants : standaloneVariants).get(variant).mode ||
+      guest.speed !== (direct || row.control === 'unlimited' ? 0 : 1) ||
+      guest.syncOnIdle !== true || guest.mask !== reference.guest.mask ||
+      !(guest.thread?.all.cpuMs > 0) || !(guest.wallMs > 0) ||
+      (timed ? !(Number.isFinite(row.speedPercent) && row.speedPercent > 0) : row.speedPercent !== null))
+    throw Error('Mismatched region replay configuration');
+  if (fresh === 1440) checkPictures(row, true, reference);
+  else if (fresh !== 720 || !direct || guest.periods?.length !== 6 ||
+      guest.periods.some(p => p.newPresents !== 120))
+    throw Error('Expected six periods with one fresh picture every two fields');
+  if (guest.fields !== 1440 || guest.newPresents !== fresh ||
+      guest.periods.reduce((sum, p) => sum + p.newPresents, 0) !== fresh)
+    throw Error('Incomplete region picture delivery');
+  compareGuest(reference.guest, guest);
+  const stats = guest.regions;
+  checkRegions(stats, mode, scan);
+  if (direct) directEvidence(row, mode, fresh);
+}
+
+export function comparePlans(a, b) {
+  if (['total','compiled','entries','deferred','bytes','codeBytes'].some(k => a[k] !== b[k]))
+    throw Error('Different direct region plans');
+}
+
+export function regionShare(r) {
+  return 100 * r.regionCycles / (r.totalCycles - r.idleCycles);
+}
+
+export function regionDelta(off, on) {
+  const delta = (a, b) => 100 * (b / a - 1);
+  return {cpuChangePercent:delta(off.thread.all.cpuMs, on.thread.all.cpuMs),
+    wallChangePercent:delta(off.wallMs, on.wallMs)};
+}
+
 // Compare one scene at a time. The input files are single benchmark records.
 // The caller pins the disc, checkpoint and build across processes.
 export function compareRegions(rows) {
@@ -44,36 +90,14 @@ export function compareRegions(rows) {
   if (rows.length !== modes.length) throw Error('Expected two region pairs and all diagnostics');
   let installed, plan;
   for (const [i, row] of rows.entries()) {
-    const {preparation, guest, profile} = row;
+    const {preparation, guest:{regions:stats}} = row;
     const mode = modes[i];
-    const timed = mode !== 'diagnostic';
-    const scan = direct && i === 5;
-    const variant = scan ? 'region-modes' : 'regions';
-    if (row.target !== reference.target || row.variant !== variant || preparation?.mode !== mode ||
-        !['unlimited', 'sync-idle'].includes(row.control) || row.control !== reference.control ||
-        !row.browser || row.browser !== reference.browser ||
-        row.holdA !== true || (direct ? row.control !== 'sync-idle' : row.target !== 'webgpu' ||
-          profile?.jitOffThread !== true) ||
-        guest.dispatch !== (direct ? browserVariants : standaloneVariants).get(variant).mode ||
-        guest.speed !== (direct || row.control === 'unlimited' ? 0 : 1) ||
-        guest.syncOnIdle !== true || guest.mask !== reference.guest.mask ||
-        !(guest.thread?.all.cpuMs > 0) || !(guest.wallMs > 0) ||
-        (timed ? !(Number.isFinite(row.speedPercent) && row.speedPercent > 0) : row.speedPercent !== null))
-      throw Error('Mismatched region replay configuration');
-    checkPictures(row, true, reference);
-    if (guest.fields !== 1440 || guest.newPresents !== guest.fields ||
-        guest.periods.reduce((sum, p) => sum + p.newPresents, 0) !== guest.fields)
-      throw Error('Incomplete region picture delivery');
-    compareGuest(reference.guest, guest);
-    const stats = guest.regions;
-    checkRegions(stats, mode, scan);
+    if (row.profile?.display?.queue) throw Error('Compare queue trials separately');
+    checkRegionReplay(row, reference, mode, direct && i === 5 ? 'region-modes' : 'regions');
     if (direct) {
-      directEvidence(row, mode);
       if (mode !== 'off') {
         plan ??= preparation.prepared;
-        if (['total','compiled','entries','deferred','bytes','codeBytes']
-          .some(k => plan[k] !== preparation.prepared[k]))
-          throw Error('Different direct region plans');
+        comparePlans(plan, preparation.prepared);
       }
       continue;
     }
@@ -94,13 +118,9 @@ export function compareRegions(rows) {
       throw Error('Different warm region installations');
   }
   const diagnostic = rows[4].guest.regions;
-  const pair = (off, on) => {
-    const delta = (a, b) => 100 * (b / a - 1);
-    return {cpuChangePercent:delta(off.thread.all.cpuMs, on.thread.all.cpuMs),
-      wallChangePercent:delta(off.wallMs, on.wallMs)};
-  };
-  return {offFirst:pair(rows[0].guest, rows[1].guest), onFirst:pair(rows[3].guest, rows[2].guest),
-    nonIdleRegionPercent:100 * diagnostic.regionCycles / (diagnostic.totalCycles - diagnostic.idleCycles)};
+  return {offFirst:regionDelta(rows[0].guest, rows[1].guest),
+    onFirst:regionDelta(rows[3].guest, rows[2].guest),
+    nonIdleRegionPercent:regionShare(diagnostic)};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

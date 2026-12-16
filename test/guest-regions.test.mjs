@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {checkPreparation, checkRegions, regionMode} from './guest-regions.mjs';
 import {standaloneVariants} from '../scripts/guest-variants.mjs';
+import {compareQueue, compareRegionFe} from './compare-region-fe.mjs';
 import {compareRegions} from './compare-regions.mjs';
 import {guestVariant} from './guest.mjs';
 
@@ -140,25 +141,26 @@ test('warm comparisons require opposite orders, matched installs and identical g
   }
 });
 
+function directTrial(mode, index) {
+  const off = mode === 'off', diag = mode === 'diagnostic', scan = index === 5;
+  const prepared = off ? undefined : {state:'ready', total:9, compiled:7, deferred:2, modules:7,
+    entries:100, codeBytes:1111, bytes:2000, declined:0, stale:0, invalid:0, refused:0, ms:100};
+  const regions = {...(diag ? diagnostic() : snapshots(!off)), hleRefused:0, startHleRefused:0,
+    queued:off ? 0 : 7, startQueued:off ? 0 : 7, live:off ? 0 : 7, startLive:off ? 0 : 7};
+  if (scan) regions.modes = {scans:100, fe:20, otherwise:18, mapped:9, verified:2, enabled:0,
+    pending:0, partial:1, fp:8};
+  return {target:'direct', variant:scan ? 'region-modes' : 'regions', preparation:{mode, prepared},
+    control:'sync-idle', browser:'test', holdA:true, speedPercent:diag ? null : 100,
+    gpu:{direct:true, readbacks:0, missPipe:0, missBg:0, skipDraw:0},
+    guest:{speed:0, mask:1, syncOnIdle:true, dispatch:scan ? 22 : 21, recovery:false, syncBudgetUs:0,
+      fields:1440, warmup:300, hash:1, polls:1, fused:1, newPresents:1440, regions,
+      periods:Array.from({length:6}, () => ({ticks:800000, newPresents:240})),
+      wallMs:100, thread:{all:{cpuMs:50}, admission:{}, pictures:{fresh:{fields:1440},
+        pending:{fields:0}, duplicate:{fields:0}, noOutput:{fields:0}}}}};
+}
+
 test('direct comparisons require full CPU installation and picture traces for both diagnostics', () => {
-  const trial = (mode, index) => {
-    const off = mode === 'off', diag = mode === 'diagnostic', scan = index === 5;
-    const prepared = off ? undefined : {state:'ready', total:9, compiled:7, deferred:2, modules:7,
-      entries:100, codeBytes:1111, bytes:2000, declined:0, stale:0, invalid:0, refused:0, ms:100};
-    const regions = {...(diag ? diagnostic() : snapshots(!off)), hleRefused:0, startHleRefused:0,
-      queued:off ? 0 : 7, startQueued:off ? 0 : 7, live:off ? 0 : 7, startLive:off ? 0 : 7};
-    if (scan) regions.modes = {scans:100, fe:20, otherwise:18, mapped:9, verified:2, enabled:0,
-      pending:0, partial:1, fp:8};
-    return {target:'direct', variant:scan ? 'region-modes' : 'regions', preparation:{mode, prepared},
-      control:'sync-idle', browser:'test', holdA:true, speedPercent:diag ? null : 100,
-      gpu:{direct:true, readbacks:0, missPipe:0, missBg:0, skipDraw:0},
-      guest:{speed:0, mask:1, syncOnIdle:true, dispatch:scan ? 22 : 21, recovery:false, syncBudgetUs:0,
-        fields:1440, warmup:300, hash:1, polls:1, fused:1, newPresents:1440, regions,
-        periods:Array.from({length:6}, () => ({ticks:800000, newPresents:240})),
-        wallMs:100, thread:{all:{cpuMs:50}, admission:{}, pictures:{fresh:{fields:1440},
-          pending:{fields:0}, duplicate:{fields:0}, noOutput:{fields:0}}}}};
-  };
-  const build = () => ['off', 'on', 'on', 'off', 'diagnostic', 'diagnostic'].map(trial);
+  const build = () => ['off', 'on', 'on', 'off', 'diagnostic', 'diagnostic'].map(directTrial);
   assert.equal(compareRegions(build()).nonIdleRegionPercent, 0);
   for (const change of [
     r => r.pop(), r => r[1].preparation.prepared.modules--,
@@ -173,4 +175,58 @@ test('direct comparisons require full CPU installation and picture traces for bo
     change(rows);
     assert.throws(() => compareRegions(rows));
   }
+});
+
+function guardedTrials(half = false) {
+  return [false,true,true,false,false,true].map((fe, i) => {
+    const row = directTrial(i < 4 ? 'on' : 'diagnostic');
+    if (fe) {
+      row.variant = 'region-fe';
+      row.guest.dispatch = 23;
+      // One fewer entry in the new plan.
+      --row.preparation.prepared.entries;
+      --row.guest.regions.startMapped;
+      --row.guest.regions.mapped;
+    }
+    if (half) {
+      row.guest.newPresents = 720;
+      for (const period of row.guest.periods) period.newPresents = 120;
+      const {fresh, duplicate} = row.guest.thread.pictures;
+      fresh.fields = duplicate.fields = 720;
+    }
+    if (i < 4) row.profile = {display:{new:700, repeat:0, unknown:0, older:0, driftMs:0,
+      dropped:10, queue:{mode:'observe', queued:710, shown:700, dropped:10, caughtUp:8,
+        attempted:716, produced:710, rejected:6, droppedNoBeginFrame:0, presentNoPass:0,
+        waitingChange:0, waitP99Ms:18}}};
+    return row;
+  });
+}
+
+test('guarded region trials pin each plan and require the selected picture cadence', () => {
+  for (const cadence of ['full', 'half']) {
+    const build = () => guardedTrials(cadence === 'half');
+    assert.equal(compareRegionFe(build(), cadence).candidateShare, 0);
+    assert.throws(() => compareRegionFe(build(), cadence === 'full' ? 'half' : 'full'));
+    for (const change of [
+      r => r[1].guest.dispatch--, r => r[1].guest.thread.pictures.duplicate.fields++,
+      r => r[2].profile.display.queue.mode = 'bounded', r => r[3].profile.display.queue.rejected++,
+      r => r[4].speedPercent = 100, r => r[5].preparation.prepared.bytes++,
+      r => r[5].guest.hash++, r => r[1].guest.periods[1].newPresents--,
+      r => r[2].guest.thread.pictures.noOutput.fields++, r => r.reverse()
+    ]) {
+      const rows = build();
+      change(rows);
+      assert.throws(() => compareRegionFe(rows, cadence));
+    }
+  }
+});
+
+test('presentation comparisons hold the compiler, plan and replay fixed', () => {
+  const pair = guardedTrials().slice(1,3);
+  pair[1].profile.display.queue.mode = 'bounded';
+  assert.equal(compareQueue(pair, 'full').length, 2);
+  assert.throws(() => compareQueue(pair, 'half'));
+  assert.throws(() => compareQueue([...pair].reverse(), 'full'));
+  pair[1].preparation.prepared.bytes++;
+  assert.throws(() => compareQueue(pair, 'full'));
 });
