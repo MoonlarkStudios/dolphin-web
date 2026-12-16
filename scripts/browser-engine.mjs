@@ -16,7 +16,8 @@ export const browserVariants = new Map([
   ['frame', {mode:15, linked:true}],
   ['chain', {mode:16, linked:true}],
   ['census', {mode:17, linked:true, diagnostic:true}],
-  ['join', {mode:18, linked:true}]
+  ['join', {mode:18, linked:true, joined:true}],
+  ['entry', {mode:19, linked:true, joined:true}]
 ]);
 
 // The builder and differential oracle always include the direct baseline.

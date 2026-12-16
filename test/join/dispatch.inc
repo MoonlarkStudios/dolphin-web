@@ -10,10 +10,22 @@
            *redispatch_state_ptr == CPU::State::Running && ppc_state.downcount > 0 &&
            !ppc_state.Exceptions && !(ppc_state.feature_flags & FEATURE_FLAG_PERFMON);
   };
+#ifdef DOLPHIN_GUEST_JOIN_ENTRY
+  // A pending training edge carries only a handle. The scanner decodes
+  // the actual target on its next iteration, after live link resolution.
+  unsigned pending_source = 0;
+  // Replay policy changes at a field boundary outside ExecuteOneBlock.
+  const bool training = joins.training;
+  const bool lookup_enabled = joins.policy == guest_join::Policy::Lookup ||
+                              joins.policy == guest_join::Policy::Execute;
+  const auto try_join = [&](const u8* entry, unsigned handle) {
+    const auto* plan = joins.lookup(handle);
+#else
   const auto try_join = [&](const u8* entry) {
     if (joins.policy == guest_join::Policy::Idle || joins.policy == guest_join::Policy::Track)
       return false;
     const auto* plan = joins.lookup(complete_handle(entry));
+#endif
     if (!plan || !eligible() || !plan->fn)
       return false;
     if (joins.policy == guest_join::Policy::Lookup) {

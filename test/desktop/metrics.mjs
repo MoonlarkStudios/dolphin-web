@@ -69,7 +69,7 @@ export function browserPlayer(target) {
   if (!match) return {player:target, mode:0};
   const [, player, candidate] = match;
   if (player === 'direct' && joinTrials.has(candidate))
-    return {player, candidate:'join', mode:browserVariants.get('join').mode, joinPolicy:joinTrials.get(candidate)};
+    return {player, ...joinTrials.get(candidate)};
   const catalog = player === 'direct' ? browserVariants : standaloneVariants;
   return {player, candidate, mode:catalog.get(candidate).mode};
 }
@@ -127,7 +127,7 @@ export function compareMatched(results, variants, reversed) {
     checkDirectTrial(row, results[0], targets[i], 'full', 0);
     checkPictures(row, false);
     const g = row.guest;
-    if (row.variant === 'join') {
+    if (browserVariants.get(row.variant).joined) {
       checkJoin(g.join, g.blocks, browserPlayer(row.target).joinPolicy);
       prepared ??= g.join;
       if (['installed', 'rejected', 'bytes', 'skipped'].some(k => prepared[k] !== g.join[k]))

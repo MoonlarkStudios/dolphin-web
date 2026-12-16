@@ -299,8 +299,8 @@ async function check(name, fused, variant, reference, compileJoin) {
   let branchesChecked = false;
   for (const fprf of [false, true]) {
     core.setFprf(fprf);
-    if (direct && name === 'both') checkMultiBlock(core, fused, fprf);
-    if (direct && name === 'join') checkMultiBlock(core, fused, fprf, compileJoin);
+    if (direct && name === 'both') checkMultiBlock(core, name, fused, fprf);
+    if (direct && variant?.joined) checkMultiBlock(core, name, fused, fprf, compileJoin);
     for (const {name:probe, program, state, vector, nextPC, frame, baselineCalls = 3, guardedCalls} of cases(fused)) {
       const label = name + ' ' + probe + ' fprf=' + fprf;
       core.compileWithFp(vector === 0x800);
@@ -350,7 +350,8 @@ async function check(name, fused, variant, reference, compileJoin) {
   return {states, memoryBytes, comparisonBytes};
 }
 
-const directory = direct && names.includes('join') && mkdtempSync('libretro-build/join-oracle-');
+const directory = direct && names.some(name => available.get(name).joined) &&
+  mkdtempSync('libretro-build/join-oracle-');
 try {
   const compileJoin = directory && buildJoinOracle(directory);
   for (const fused of canFuse ? [false, true] : [false]) {

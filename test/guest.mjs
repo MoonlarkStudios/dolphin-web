@@ -171,7 +171,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   if (Boolean(variant?.diagnostic) !== (census !== undefined) ||
       (variant?.diagnostic && (!direct || !pictures || pacing !== 'sync-idle' || recovery || cpu)))
     throw Error('Unexpected block census or playback configuration');
-  if ((variant?.mode === 18) !== (join !== undefined) ||
+  if (Boolean(variant?.joined) !== (join !== undefined) ||
       (joinPolicy !== undefined && (!direct || !join || !pictures || pacing !== 'sync-idle' || recovery || cpu)))
     throw Error('Four-block join probe mismatch. Rebuild the direct probe.');
   if (pictures !== (recording !== undefined) || (pictures && (!direct || !marks || !recording)))

@@ -184,12 +184,13 @@ function syncRows() {
   });
 }
 
-test('matched join policies reuse one physical engine and verify each measured treatment', () => {
-  const names = ['join-idle', 'join-track', 'join-lookup', 'join'];
-  const rows = matchedTargets(names).map((target, i) => {
+test('matched join policies verify each treatment and compare preparation across engines', () => {
+  const names = ['join', 'entry'].flatMap(name => [name + '-idle', name + '-track', name + '-lookup', name]);
+  const rows = matchedTargets(names).map((target, index) => {
+    const i = index % 4;
     const {candidate, mode, joinPolicy} = browserPlayer(target);
-    assert.equal(candidate, 'join');
-    assert.equal(mode, 18);
+    assert.equal(candidate, index < 4 ? 'join' : 'entry');
+    assert.equal(mode, index < 4 ? 18 : 19);
     assert.equal(joinPolicy, ['idle', 'track', 'lookup', undefined][i]);
     const row = syncRows()[1];
     row.target = target;
@@ -211,10 +212,16 @@ test('matched join policies reuse one physical engine and verify each measured t
     Object.assign(copy[2].guest.join, change);
     assert.throws(() => compareMatched(copy, names, false), /join/);
   }
-  for (const invalid of [['join-track', 'join-track'], ['join', 'join-execute'], ['join', 'join-no']])
+  const different = structuredClone(rows);
+  for (const row of different.slice(4)) ++row.guest.join.bytes;
+  assert.throws(() => compareMatched(different, names, false), /prepared/);
+  for (const invalid of [['join-track', 'join-track'], ['join', 'join-execute'], ['join', 'join-no'],
+    ['entry-idle', 'entry-idle'], ['entry', 'entry-execute'], ['join', 'entry-no']])
     assert.throws(() => matchedTargets(invalid), /direct variants/);
-  assert.throws(() => players(false, ['join-track'], true), /variants/);
-  assert.throws(() => directTarget(['join-track']), /compiler variant/);
+  for (const alias of ['join-track', 'entry-track']) {
+    assert.throws(() => players(false, [alias], true), /variants/);
+    assert.throws(() => directTarget([alias]), /compiler variant/);
+  }
 });
 
 test('matched comparisons require distinct trials, full sync and complete picture traces', () => {

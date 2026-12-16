@@ -98,7 +98,7 @@ function checkRamProof(core, words, base, compileJoin) {
   return compileJoin ? 4 : 1;
 }
 
-export function checkMultiBlock(core, fused, fprf, compileJoin) {
+export function checkMultiBlock(core, name, fused, fprf, compileJoin) {
   let count = 0;
   core.compileWithFp(true);
   try {
@@ -183,5 +183,5 @@ export function checkMultiBlock(core, fused, fprf, compileJoin) {
   } finally {
     core.compileWithFp(false);
   }
-  console.log(compileJoin ? 'join' : 'both', count, 'joined block paths matched, fused=' + fused, 'fprf=' + fprf);
+  console.log(name, count, 'joined block paths matched, fused=' + fused, 'fprf=' + fprf);
 }

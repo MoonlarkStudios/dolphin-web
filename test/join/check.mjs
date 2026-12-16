@@ -1,7 +1,14 @@
+import {browserVariants} from '../../scripts/browser-engine.mjs';
+
 // Same ordered values as guest_join::Policy. Runtime controls cannot
 // substitute a different engine or replay with different synchronization.
 const policies = ['execute', 'lookup', 'track', 'idle'];
-export const joinTrials = new Map(policies.slice(1).map(name => ['join-' + name, name]));
+export const joinTrials = new Map();
+for (const [candidate, variant] of browserVariants) {
+  if (!variant.joined) continue;
+  for (const joinPolicy of policies.slice(1))
+    joinTrials.set(candidate + '-' + joinPolicy, {candidate, mode:variant.mode, joinPolicy});
+}
 
 export function joinPolicyCode(name = 'execute') {
   const code = policies.indexOf(name);

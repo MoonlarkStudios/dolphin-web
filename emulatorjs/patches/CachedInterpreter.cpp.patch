@@ -652,13 +652,18 @@
 +#endif
  #endif
  #line 7825
-@@ -10914,7 +11300,25 @@
+@@ -10914,7 +11300,30 @@
    {
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
 +    guest_dispatch::compiledExit = false;
 +#endif
-+#ifdef DOLPHIN_GUEST_JOIN
++#ifdef DOLPHIN_GUEST_JOIN_ENTRY
++    const u8* const first_entry = normal_entry;
++    unsigned join_source = 0;
++    std::uint64_t join_helpers = 0;
++    u32 join_msr = 0;
++#elif defined(DOLPHIN_GUEST_JOIN)
 +    const unsigned join_source = joins.training && eligible() ? complete_handle(normal_entry) : 0;
 +    const auto join_helpers = guest_join::helper_serial;
 +    const u32 join_msr = ppc_state.msr.Hex;
@@ -673,12 +678,41 @@
      static_link_scope.BeginBlock(m_block_cache.StaticLinkEpoch(),
                                  static_cast<u32>(ppc_state.feature_flags));
  #endif
-+#ifdef DOLPHIN_GUEST_JOIN
++#if defined(DOLPHIN_GUEST_JOIN) && !defined(DOLPHIN_GUEST_JOIN_ENTRY)
 +    if (!try_join(normal_entry))
 +#endif
  #line 7827
    while (true)
-@@ -10938,4 +11342,12 @@
+@@ -10931,6 +11340,28 @@
+     else if (callback == AnyCallbackCast(RunWasmBlock))
+     {
++#ifdef DOLPHIN_GUEST_JOIN_ENTRY
++      const auto& block = *reinterpret_cast<const WasmBlockOperands*>(payload);
++      // A prefix or a callback following a prologue must run its ordinary stream.
++      if (normal_entry == first_entry && block.end_block)
++      {
++        if (training)
++        {
++          if (pending_source)
++            joins.observe(pending_source, block.handle);
++          if (eligible())
++          {
++            join_source = block.handle;
++            join_helpers = guest_join::helper_serial;
++            join_msr = ppc_state.msr.Hex;
++          }
++        }
++        else if (lookup_enabled && try_join(first_entry, block.handle))
++          break;
++      }
++      if (const auto distance = RunWasmBlock(ppc_state, block))
++#else
+       if (const auto distance =
+               RunWasmBlock(ppc_state, *reinterpret_cast<const WasmBlockOperands*>(payload)))
++#endif
+         normal_entry += distance;
+       else
+@@ -10938,4 +11369,12 @@
      }
  #endif
 +#if defined(DOLPHIN_GUEST_FAST_EXIT) && DOLPHIN_GUEST_FAST_EXIT
@@ -691,7 +725,7 @@
 +#endif
  #if DOLPHIN_WEB_HOT_DISPATCH_ORDER
      // DOLPHIN_WEB_HOT_DISPATCH_ORDER_BEGIN
-@@ -11072,14 +11484,75 @@
+@@ -11072,14 +11511,81 @@
    }
  #ifdef __EMSCRIPTEN__
 +#if defined(DOLPHIN_GUEST_CHAIN) && DOLPHIN_GUEST_CHAIN
@@ -738,7 +772,13 @@
        const auto static_link_result = static_link_scope.Resolve(
            &m_block_cache, &ppc_state, m_block_cache.StaticLinkEpoch(),
            static_cast<u32>(ppc_state.feature_flags), ppc_state.pc);
-+#ifdef DOLPHIN_GUEST_JOIN
++#ifdef DOLPHIN_GUEST_JOIN_ENTRY
++      // A fallback dispatch, prefix or interpreted source breaks the chain.
++      pending_source = 0;
++      if (join_source && static_link_result.entry && join_helpers == guest_join::helper_serial &&
++          join_msr == ppc_state.msr.Hex && eligible())
++        pending_source = join_source;
++#elif defined(DOLPHIN_GUEST_JOIN)
 +      if (join_source && join_helpers == guest_join::helper_serial &&
 +          join_msr == ppc_state.msr.Hex && eligible())
 +        joins.observe(join_source, complete_handle(static_link_result.entry));
@@ -767,13 +807,13 @@
 +#endif
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS && DOLPHIN_WEB_STATIC_EXIT_LINK_STATS
        s_static_link_stats.Record(static_link_result.decision);
-@@ -11087,4 +11560,5 @@
+@@ -11087,4 +11593,5 @@
          s_static_link_stats.FallbackDispatch(next == nullptr);
  #endif
 +#endif
  #else
  #line 8054
-@@ -11123,4 +11597,7 @@
+@@ -11123,4 +11630,7 @@
  void CachedInterpreter::Run()
  {
 +#ifdef DOLPHIN_GUEST_PROFILE
@@ -781,7 +821,7 @@
 +#endif
    auto& core_timing = m_system.GetCoreTiming();
 
-@@ -11479,4 +11956,8 @@
+@@ -11479,4 +11989,8 @@
    {
  #ifdef __EMSCRIPTEN__
 +#if defined(DOLPHIN_GUEST_PROFILE) && defined(DOLPHIN_BROWSER_CLOCK)
@@ -790,7 +830,7 @@
 +#endif
      const s32 before = ppc_state.downcount;
      if (s_sampling_lookups)  // timing on
-@@ -12843,4 +13324,7 @@
+@@ -12843,4 +13357,7 @@
 
    ++s_wasm_block_run_count;
 +#ifdef DOLPHIN_GUEST_CENSUS
@@ -798,7 +838,7 @@
 +#endif
    const int halted =
        reinterpret_cast<WasmBlockFunction>(static_cast<std::uintptr_t>(operands.handle))(
-@@ -12850,4 +13334,7 @@
+@@ -12850,4 +13367,7 @@
    if (operands.end_block)
    {
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -806,7 +846,7 @@
 +#endif
      ppc_state.pc = ppc_state.npc;
      ppc_state.downcount -= operands.downcount;
-@@ -13328,4 +13815,8 @@
+@@ -13328,4 +13848,8 @@
 
    ++s_wasm_block_compile_count;
 +#ifdef DOLPHIN_GUEST_CENSUS
@@ -815,7 +855,7 @@
 +#endif
    if (did_merge)
      ++s_wasm_block_merge_count;
-@@ -13348,4 +13839,17 @@
+@@ -13348,4 +13872,17 @@
        did_merge || compiled_entire_block || compiled_block_ends_with_branch;
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
 +#ifdef DOLPHIN_GUEST_JOIN

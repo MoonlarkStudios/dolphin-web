@@ -24,7 +24,10 @@ static_assert(DOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH && DOLPHIN_GUEST_FAST_EXIT)
 
 extern "C" int DolphinGuestVariant()
 {
-#if defined(DOLPHIN_GUEST_JOIN)
+#if defined(DOLPHIN_GUEST_JOIN_ENTRY)
+  static_assert(DOLPHIN_GUEST_JOIN && DOLPHIN_GUEST_JOIN_ENTRY);
+  return 19;
+#elif defined(DOLPHIN_GUEST_JOIN)
   static_assert(DOLPHIN_GUEST_JOIN);
   return 18;
 #elif defined(DOLPHIN_GUEST_CENSUS)

@@ -59,7 +59,7 @@ if (syncBudgetUs && (!pictures || control !== undefined || recovery))
 const variantName = process.env.BENCH_VARIANT;
 const variant = guestVariant(variantName, {guest, targets, control});
 const joinPolicy = process.env.BENCH_JOIN_POLICY;
-if (joinPolicy !== undefined && (variantName !== 'join' || !pictures || control !== 'sync-idle' ||
+if (joinPolicy !== undefined && (!variant?.joined || !pictures || control !== 'sync-idle' ||
     recovery || sampleCpu))
   throw Error('Use BENCH_JOIN_POLICY only with a matched join replay');
 if (variant?.diagnostic && (!pictures || control !== 'sync-idle' || recovery || sampleCpu))
