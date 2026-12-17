@@ -27,7 +27,8 @@ export function createReplay(heap, threads, onFailure, {
   if (!direct && !enable) throw Error('Readback requires a pixel destination');
   const canvas = direct ? display.transferControlToOffscreen() : null;
   const worker = new WorkerClass(new URL('./replay.js', import.meta.url), {type:'module'});
-  const stats = {direct, frames:0, readbacks:0, draws:0, presents:0, epoch:0, active:false};
+  const stats = {direct, frames:0, readbacks:0, draws:0, presents:0,
+    epoch:0, appliedEpoch:0, active:false};
   let address, serial = 0, closed = false;
   let observer, barrier, barrierId = 0;
   const session = {};
@@ -91,6 +92,10 @@ export function createReplay(heap, threads, onFailure, {
           return fail(data.detail || data.reason);
         case 'presentation-barrier':
           if (data.id === barrierId) barrier?.resolve();
+          break;
+        case 'restore-applied':
+          // The core has already moved on if another load was requested.
+          if (stats.active && data.epoch === stats.epoch) stats.appliedEpoch = data.epoch;
           break;
         case 'ready':
           if (data.direct !== direct) return fail('Presentation mode mismatch');

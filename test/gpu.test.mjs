@@ -64,8 +64,18 @@ test('direct playback can run and restore without a timing probe', async () => {
   await assert.rejects(presentation.flush(), /barrier unavailable/);
   presentation.reset();
   assert.deepEqual(f.messages[1], {type:'restore', epoch:1});
+  assert.equal(presentation.stats.appliedEpoch, 0);
+  presentation.reset();
+  for (const epoch of [1, 3, '2']) f.send({type:'restore-applied', epoch});
+  assert.equal(presentation.stats.appliedEpoch, 0);
+  f.send({type:'restore-applied', epoch:2});
+  assert.equal(presentation.stats.appliedEpoch, 2);
+  assert.equal(presentation.stats.frames, 0);
   assert.equal(presentation.stats.active, true);
+  presentation.reset();
   presentation.stop();
+  f.send({type:'restore-applied', epoch:3});
+  assert.equal(presentation.stats.appliedEpoch, 2);
 });
 
 test('direct mode transfers the canvas once and receives only counters across state loads', async () => {

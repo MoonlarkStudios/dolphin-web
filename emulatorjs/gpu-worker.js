@@ -67,6 +67,9 @@ self.onmessage = async ({data}) => {
         if (direct) wgpuGamePacer.reset({arrival:true});
         epoch = data.epoch;
         wgpuNewFrames.reset();
+        // A paused player may never produce a swap. Acknowledge the queue
+        // reset itself without turning on per-frame presentation reports.
+        self.postMessage({type:'restore-applied', epoch});
         break;
     }
   } catch (error) {

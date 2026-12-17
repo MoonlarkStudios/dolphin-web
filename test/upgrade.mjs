@@ -27,7 +27,13 @@ test('direct replay paces early frames on a faster display and forgets cadence o
   const pacer = createGamePacer();
   const messages = [];
   const worker = {
-    self:{addEventListener() {}, postMessage:m => messages.push(m.type)},
+    self:{addEventListener() {}, postMessage:m => {
+      if (m.type === 'restore-applied') {
+        assert.equal(m.epoch, 1);
+        assert.equal(pacer.period, null);
+      }
+      messages.push(m.type);
+    }},
     createWebGpuPresenter:async () => ({device:{features:new Set(), addEventListener() {}}}),
     wgpuVsync:{waiting:0}, wgpuNewFrames:{reset() {}}, wgpuGamePacer:pacer,
     wgpuPresentGamePace:false, wgpuPresentPaceStats:false
@@ -43,6 +49,7 @@ test('direct replay paces early frames on a faster display and forgets cadence o
   assert.equal(pacer.due({}, now + refresh, refresh), 'early');
   assert.equal(pacer.due({}, now + 2 * refresh, refresh), 'due');
   await worker.self.onmessage({data:{type:'restore', epoch:1}});
+  assert.deepEqual(messages, ['ready', 'restore-applied']);
   assert.equal(pacer.period, null);
   assert.equal(pacer.due({}, now + refresh, refresh), 'unpaced');
 });
