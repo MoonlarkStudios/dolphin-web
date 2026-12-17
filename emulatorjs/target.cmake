@@ -63,59 +63,8 @@ get_filename_component(upstream "${DOLPHIN_WASM_CORE_SOURCE}" DIRECTORY)
 set_source_files_properties("${entrypoint}" PROPERTIES GENERATED TRUE
   INCLUDE_DIRECTORIES "${upstream}")
 list(REMOVE_ITEM sources "${DOLPHIN_WASM_CORE_SOURCE}")
-set(probe "${entrypoint}")
 add_retroarch(dolphin_emulatorjs "${out}" "${frontend}" "${entrypoint}" "${interpreter}" ${sources})
 target_compile_definitions(dolphin_emulatorjs PRIVATE DOLPHIN_WEB_REGION_RUNTIME=1)
 target_include_directories(dolphin_emulatorjs PRIVATE "${RETRO_ROOT}/compiler/runtime")
 target_compile_options(dolphin_emulatorjs PRIVATE
   -UDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH -DDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH=1)
-
-# Isolate test instrumentation in separate targets. Let Ninja track the
-# adapter, headers and archives on every build, including profile-only runs.
-function(add_guest_worker target directory response)
-  add_retroarch(${target} "${directory}" "${response}" "${probe}" "${interpreter}" ${sources})
-  target_compile_definitions(${target} PRIVATE DOLPHIN_GUEST_PROFILE)
-  target_include_directories(${target} PRIVATE "${RETRO_ROOT}/test")
-endfunction()
-add_guest_worker(dolphin_guest_linked "${guest}" "${frontend}")
-
-# Optional comparisons. Keep the transition counters out of BOTH timed
-# executables. The fork supplies the direct callback arm and its inline hint.
-add_guest_worker(dolphin_guest_direct "${guest}/direct" "${frontend}")
-target_compile_options(dolphin_guest_direct PRIVATE
-  -UDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH -DDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH=1)
-add_guest_worker(dolphin_guest_transitions "${guest}/transitions" "${frontend}")
-target_compile_definitions(dolphin_guest_transitions PRIVATE DOLPHIN_GUEST_TRANSITIONS)
-
-# Take the switches from the matching direct build, including its guest
-# clock and picture hooks. RetroArch still owns the frontend timer and loop.
-function(add_retroarch_probe name base response)
-  set(direct dolphin_browser_${base})
-  set(target dolphin_guest_${name})
-  add_guest_worker(${target} "${guest}/${name}" "${guest}/${response}.rsp")
-  get_target_property(flags ${direct} COMPILE_DEFINITIONS)
-  list(FILTER flags INCLUDE REGEX "^DOLPHIN_(GUEST_|BROWSER_CLOCK)")
-  target_compile_definitions(${target} PRIVATE DOLPHIN_GUEST_RETROARCH ${flags})
-  get_target_property(opts ${direct} COMPILE_OPTIONS)
-  # Replacing the worker's options must preserve the archive path map.
-  set_property(TARGET ${target} PROPERTY COMPILE_OPTIONS ${opts} "${archive_path_map}")
-endfunction()
-
-function(add_guest_standalone target directory)
-  add_web_executable(${target} "${probe}" ${ARGN})
-  target_include_directories(${target} PRIVATE "${RETRO_ROOT}/test")
-  set_target_properties(${target} PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${directory}" OUTPUT_NAME dolphin-core-upstream LINK_OPTIONS "${standalone_options}")
-  target_link_options(${target} PRIVATE --emit-symbol-map)
-endfunction()
-add_guest_standalone(dolphin_guest_standalone "${guest}")
-function(add_guest_variant name feature)
-  add_guest_standalone(dolphin_guest_${name} "${guest}/${name}" "${interpreter}")
-  target_compile_definitions(dolphin_guest_${name} PRIVATE DOLPHIN_GUEST_VARIANT ${feature}=1)
-endfunction()
-add_guest_variant(fast DOLPHIN_GUEST_FAST_EXIT)
-add_guest_variant(swap DOLPHIN_GUEST_ROTATE_SWAP)
-add_guest_variant(fp DOLPHIN_GUEST_DIRECT_FP)
-add_guest_variant(guard DOLPHIN_GUEST_FP_GUARD)
-add_guest_variant(fallback DOLPHIN_GUEST_FP_FALLBACK)
-add_guest_variant(regions DOLPHIN_GUEST_REGIONS)

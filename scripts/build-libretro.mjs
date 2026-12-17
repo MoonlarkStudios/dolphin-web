@@ -7,8 +7,10 @@ import { browserProbeNames, probeSetFile, publishBrowserEngine } from './browser
 const root = process.cwd();
 const [mode, ...names] = process.argv.slice(2);
 const dispatch = mode === '--browser-dispatch';
-const browser = dispatch || mode === '--browser' || mode === '--browser-probe';
-if ((mode && !browser) || (!dispatch && names.length)) throw Error('Unexpected build mode');
+const configureOnly = mode === '--configure-probes';
+const probe = dispatch || mode === '--browser-probe';
+const browser = probe || mode === '--browser';
+if ((mode && !browser && !configureOnly) || (!dispatch && names.length)) throw Error('Unexpected build mode');
 const variants = dispatch ? browserProbeNames(names) : [];
 const dir = resolve('libretro-build');
 const tree = resolve(dir, 'cmake');
@@ -26,13 +28,16 @@ const run = (exe, params) => execFileSync(exe, params, {stdio:'inherit', env});
 const build = args.indexOf('-B');
 if (build < 0 || args[build + 1] !== config.buildDir) throw Error('Unexpected CMake layout');
 args[build + 1] = tree;
+// The same CMake cache serves regular builds and comparisons. Select the
+// target set explicitly so a previous invocation cannot opt a player in.
 args.push('-DDOLPHIN_WASM_OUTPUT_DIR=' + output,
+  '-DDOLPHIN_WEB_BUILD_PROBES=' + (probe || configureOnly ? 'ON' : 'OFF'),
   '-DRETRO_ROOT=' + root, '-DCMAKE_PROJECT_INCLUDE=' + resolve('libretro/target.cmake'));
 // The command stream is shared by all locally linked hosts.
 run('python3', ['-B', 'scripts/stage_sources.py', 'guest']);
 run(resolve(em, 'emcmake'), [cmake, ...args]);
+if (configureOnly) process.exit(0);
 if (browser) {
-  const probe = dispatch || mode === '--browser-probe';
   // Link one LTO executable at a time. Keep the ordinary player out of the experiment.
   const hashes = new Set();
   const manifests = {};

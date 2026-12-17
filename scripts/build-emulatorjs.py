@@ -68,9 +68,8 @@ if options.fetch:
     raise SystemExit(0)
 
 from stage_sources import check_sources, stage_sources
-if options.check or options.guest_profile:
-    run('node', 'scripts/check-dolphin.mjs')
 if options.check:
+    run('node', 'scripts/check-dolphin.mjs')
     check_sources(root, source)
     print('Verified Dolphin snapshot, frontend pins and integration patches')
     raise SystemExit(0)
@@ -78,6 +77,10 @@ if options.check:
 jobs = os.environ.get('JOBS', '6')
 if not jobs.isdecimal() or int(jobs) == 0:
     raise SystemExit('Expected a positive job count.')
+if options.guest_profile:
+    # Recheck the pinned source, stage the guest and enable test targets
+    # even if the last configure built only the regular player.
+    run('node', 'scripts/build-libretro.mjs', '--configure-probes')
 if not (cmake / 'build.ninja').is_file():
     raise SystemExit('Build the Libretro core first.')
 
@@ -143,7 +146,6 @@ if options.hosts:
             f'OBJDIR={service}', cwd=ra)
         args[args.index(str(probes / audio))] = str(service / audio)
         (folder / 'service.rsp').write_text(shlex.join(args) + '\n')
-stage_sources(root, source, out, 'guest')
 if options.guest_profile:
     # Separate links keep peak LTO memory bounded on smaller build hosts.
     targets = ['dolphin_guest_standalone', 'dolphin_guest_linked']
@@ -164,4 +166,5 @@ if options.guest_profile:
     for target in targets:
         run('ninja', '-j' + jobs, target, cwd=cmake)
 else:
+    stage_sources(root, source, out, 'guest')
     run('ninja', '-j' + jobs, 'dolphin_emulatorjs', cwd=cmake)

@@ -5059,7 +5059,7 @@ BENCH_CONTROL=zero-mask npm run bench:gamecube -- emulatorjs-worker
 BENCH_CONTROL=scalar npm run bench:gamecube -- emulatorjs-worker
 ```
 
-The [profiling build](scripts/build-emulatorjs.py) stages the core and disc I/O probes for both profiles. Only the linked [CMake target](emulatorjs/target.cmake) compiles the staged cached interpreter. A failed rebuild invalidates the previous profile digests. Only the test runner serves those artifacts, using verified digests under ignored `emulatorjs-build/guest/`. Ordinary demo routes, production archives, the standalone lock and both source trees stay intact. The profiling binaries override input after a restore. Keep them out of player packages.
+The [profiling build](scripts/build-emulatorjs.py) stages the core and disc I/O probes for both profiles. Of these two baseline [profiling targets](test/targets.cmake), only the linked one compiles the staged cached interpreter. A failed rebuild invalidates the previous profile digests. Only the test runner serves those artifacts, using verified digests under ignored `emulatorjs-build/guest/`. Ordinary demo routes, production archives, the standalone lock and both source trees stay intact. The profiling binaries override input after a restore. Keep them out of player packages.
 
 The [CPU-thread probe](test/guest-profile.h) starts on a successful state load. It supplies neutral input for 300 video fields, then replays six 240-field periods. On the first period's field 18 it holds A. Each period steers right at field 18, left at 57, right at 135 and straight at 174. The probe replaces controller 1 at the serial interface and disconnects ports 2–4. This bypasses keyboard and GameManager input latency. Verify those paths separately with the browser test.
 
@@ -5142,7 +5142,7 @@ BENCH_TRACE=1 taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker
 BENCH_TRACE=1 BENCH_CONTROL=direct-block taskset -c 2,3 npm run bench:gamecube -- emulatorjs-worker
 ```
 
-The [optional build](emulatorjs/target.cmake) includes the normal guest profiles and two extra linked cores. The benchmark verifies the selected archive, its own symbol map when sampling, and the compiled `guest.dispatch` mode. A later `build:guest-profile` replaces the manifest and makes the extra cores unavailable. Neither control changes the production build.
+The [optional build](test/targets.cmake) includes the normal guest profiles and two extra linked cores. The benchmark verifies the selected archive, its own symbol map when sampling, and the compiled `guest.dispatch` mode. A later `build:guest-profile` replaces the manifest and makes the extra cores unavailable. Neither control changes the production build.
 
 | Mode | Control | What runs |
 | ---: | --- | --- |

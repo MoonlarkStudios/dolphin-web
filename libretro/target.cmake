@@ -1,5 +1,6 @@
 # Inject only into the separate prototype build. Keep the fork checkout untouched.
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  option(DOLPHIN_WEB_BUILD_PROBES "Register instrumented comparison targets" OFF)
   function(enable_retro)
     if(NOT TARGET dolphin_web_core)
       return()
@@ -35,13 +36,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # properties while CMake still owns paths, quoting and link dependencies.
     include("${RETRO_ROOT}/emulatorjs/target.cmake")
     include("${RETRO_ROOT}/browser/target.cmake")
-    # Only these paired probes share the direct host's region settings.
-    add_retroarch_probe(region-rfi region-rfi worker)
-    add_retroarch_probe(region-continue region-continue worker)
-    # Keep the extra OpenAL callback and instrumented mixer out of timing builds.
-    add_retroarch_probe(region-service region-rfi service)
-    target_compile_definitions(dolphin_guest_region-service PRIVATE DOLPHIN_GUEST_SERVICE)
-    target_sources(dolphin_guest_region-service PRIVATE "${mixer_probe}")
+    if(DOLPHIN_WEB_BUILD_PROBES)
+      include("${RETRO_ROOT}/test/targets.cmake")
+    endif()
   endfunction()
   cmake_language(DEFER CALL enable_retro)
 endif()

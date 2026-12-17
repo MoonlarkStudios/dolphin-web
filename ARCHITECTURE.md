@@ -131,6 +131,12 @@ change epochs on restore. The frame rejects pending commands and retires
 the session on a terminal worker failure. A routine rejected state transfer
 leaves the worker available for the next command.
 
+[Regular CMake builds](libretro/target.cmake) leave
+`DOLPHIN_WEB_BUILD_PROBES` off. The [build script](scripts/build-libretro.mjs)
+sets it explicitly on each configure because both modes share a cache.
+Guest profiling requests a configure-only pass before building the chosen
+[comparison targets](test/targets.cmake).
+
 Only the profiling build includes deterministic input, VI timing, code
 emission counters and guest thread marks. The [loader](scripts/browser-engine.mjs)
 checks binary exports, instrumentation, shared memory limits and the final
@@ -148,7 +154,7 @@ Require a concrete safety or performance benefit before replacing working C.
 
 ### Phase 4F block dispatch
 
-The [direct probes](browser/target.cmake) vary two compile-time decisions
+The [direct probes](test/targets.cmake) vary two compile-time decisions
 in Dolphin's cached interpreter. The block option calls `RunWasmBlock`
 directly when the callback matches. The compiled guest function still runs
 through its WASM table handle. The exit option calls `EndBlock<false>`
@@ -255,7 +261,7 @@ the policy.
 
 ## Phase 4J guest CPU experiments
 
-The [direct build](browser/target.cmake) adds one change at a time to
+The [direct build](test/targets.cmake) adds one change at a time to
 the combined dispatch and exit control. The [staged interpreter](emulatorjs/patches/CachedInterpreter.cpp.patch)
 reports the active mode after restore. These options are local profiling
 builds. The normal browser host and the Libretro adapter have no new
@@ -288,7 +294,7 @@ of blocks between interrupts.
 
 ## Phase 4K generated blocks and linked pairs
 
-Three [direct probes](browser/target.cmake) each change one part of
+Three [direct probes](test/targets.cmake) each change one part of
 `both`. The [compiled mode](test/guest-variant.h) identifies the actual
 switches in the [staged interpreter](emulatorjs/patches/CachedInterpreter.cpp.patch).
 The ordinary engine, browser API and Libretro configuration stay unchanged.
@@ -633,7 +639,7 @@ the engine revision from changes to scheduling or generated code.
 
 ## Phase 5D floating-point exception modes
 
-The [direct probe](browser/target.cmake) reserves variant 23 for
+The [direct probe](test/targets.cmake) reserves variant 23 for
 `region-fe`. The ordinary compiler, both demo builds and the scanner
 keep their original mode restrictions. The new code changes the
 compiler identity and salts the layout hash so the engine rejects old
@@ -887,7 +893,7 @@ cost or establish that the compiler can safely continue past it.
 
 The experimental direct probe `region-xer` (26) adds a guarded
 `mtxer` to [the MSR control](#phase-5g-guarded-machine-state-writes)
-(25). Both use the same guest mask and host. The [build target](browser/target.cmake)
+(25). Both use the same guest mask and host. The [build target](test/targets.cmake)
 enables `DOLPHIN_GUEST_REGION_XER` only for the candidate. A distinct
 compiler version and layout hash prevent either probe from installing
 the other's code. The Rust admission policy and ordinary player are
@@ -1007,7 +1013,7 @@ and live replays exercise the callback itself.
 
 ## Phase 5K guarded return from interrupt
 
-The experimental [direct probe](browser/target.cmake) `region-rfi` (28)
+The experimental [direct probe](test/targets.cmake) `region-rfi` (28)
 extends [guarded XER writes](#phase-5i-guarded-xer-writes). It uses its
 own compiler version and layout hash. The [staged Dolphin compiler](emulatorjs/patches/CachedInterpreter.cpp.patch)
 owns admission, code generation and exit semantics. Rust still limits

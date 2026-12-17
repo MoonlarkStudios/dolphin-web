@@ -23,15 +23,15 @@ Sibling headers and sources share that directory. Paths beginning with
   clears cached callbacks on the CPU thread (C 13486–13500, 13536–13556).
 - Mask bits 17 and 21 disable chain merging and short prefixes. Bits
   16, 18 and 27 enable region features **only when regions run** (C
-  428–451). The region switch starts false (C 9153). The normal direct
-  and Libretro adapters leave it disabled. The [experimental direct
-  adapter](../../browser/regions.js) queues the current session's work
-  and explicitly enables regions on successful preparation.
-- [Staging](../../scripts/stage_sources.py) lines 41–68 checks the
-  pinned file digest before applying our patches. The [worker targets](../../emulatorjs/target.cmake)
-  lines 55–79 and [direct targets](../../browser/target.cmake) lines
-  14–47 compile the staged interpreter for probes. Ordinary builds
-  retain the port's interpreter from the core archive.
+  428–451). The region switch starts false (C 9153). The [shared
+  adapter](../../browser/regions.js) enables regions after successful
+  preparation in the direct region host and the EmulatorJS WebGPU worker.
+- [Staging](../../scripts/stage_sources.py) checks the pinned file digest
+  before applying our patches. The [regular worker](../../emulatorjs/target.cmake)
+  uses the staged interpreter with the production region runtime. The
+  [regular direct host](../../browser/target.cmake) uses the port's core
+  archive. The [comparison targets](../../test/targets.cmake) opt into
+  separate interpreter and profiling settings.
 
 ## Block JIT
 

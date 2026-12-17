@@ -27,7 +27,7 @@ Use the standard player for software rendering.
 The demo serves a manifest of staged files from `libretro-build/host/`.
 Only the [listed port modules](devices.txt), the patched GPU decoder, device
 bindings, public session modules and verified browser engine are staged.
-The [profiling engine](target.cmake) is linked to a separate directory.
+The [profiling engine](../test/targets.cmake) is linked to a separate directory.
 The link check verifies that the WASM import uses the shared wasm32
 memory size expected by the pinned dynamic compiler. A mismatch stops
 publication before the digest is written.
