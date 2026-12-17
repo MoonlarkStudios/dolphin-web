@@ -32,6 +32,9 @@ test('compare copy and token submission at the candidate point and the VI edge',
   const {fresh, duplicate} = deadline;
   assert.equal(duplicate.target.following, 1);
   assert.equal(duplicate.candidates.token.queued, 1);
+  assert.equal(duplicate.candidates.fromQueued.following.token.queued, 1);
+  assert.equal(duplicate.candidates.fromQueued.following.copy.retired, 1);
+  assert.equal(duplicate.candidates.fromQueued.current.token.fields, 0);
   assert.equal(duplicate.atVi.copy.retired, 1);
   assert.equal(duplicate.atVi.token.queued, 1);
   assert.equal(fresh.match.noCopy, 1);
@@ -39,6 +42,54 @@ test('compare copy and token submission at the candidate point and the VI edge',
   assert.equal(fresh.atVi.token.uncertain, 1);
   assert.equal(fresh.pre.token.retired, 1);
   assert.equal(validateDeadline({...thread, deadline}), deadline);
+});
+
+test('candidate transitions retain field identity when the marginal counts are identical', () => {
+  const {recording, run} = capture();
+  // Two current targets. Both copies retire by VI. Only one token was
+  // queued at prediction. Exchange its outcome with the other token.
+  recording.deadline.splice(16, 16, 3,4,1,5,2,2,1,1, 4,4,1,5,2,4,1,2);
+  const a = run().fresh;
+  recording.deadline[23] = 2;
+  recording.deadline[31] = 1;
+  const b = run().fresh;
+  assert.deepEqual(a.candidates.token, b.candidates.token);
+  assert.deepEqual(a.atVi.token, b.atVi.token);
+  assert.equal(a.candidates.fromQueued.current.token.queued, 0);
+  assert.equal(a.candidates.fromQueued.current.token.retired, 1);
+  assert.equal(b.candidates.fromQueued.current.token.queued, 1);
+  assert.equal(b.candidates.fromQueued.current.copy.retired, 2);
+  assert.equal(b.candidates.fromQueued.following.token.fields, 0);
+  recording.deadline[23] = 3;
+  assert.equal(run().fresh.candidates.fromQueued.current.token.uncertain, 1);
+});
+
+test('ambiguous tokens and excluded forecasts cannot supply queued token evidence', () => {
+  const {recording, run} = capture();
+  recording.deadline.splice(8, 16, 2,4,2,4,2,0,2,0, 3,3,1,5,2,2,2,2);
+  const {fresh, duplicate} = run();
+  assert.equal(duplicate.candidates.fromQueued.following.copy.queued, 1);
+  assert.equal(duplicate.candidates.fromQueued.following.token.fields, 0);
+  assert.equal(fresh.pre.token.queued, 1);
+  assert.equal(fresh.candidates.fromQueued.current.token.fields, 0);
+});
+
+test('reject missing, misattributed and impossible queued transitions in saved reports', () => {
+  for (const corrupt of [
+    q => delete q.following,
+    q => q.following.token.fields++,
+    q => q.following.token.queued++,
+    q => { q.following.token.queued--; q.following.token.later++; },
+    q => { q.following.token.queued--; q.following.token.unavailable++; },
+    q => { q.following.token.queued--; q.following.token.retired++; },
+    q => { q.following.copy.fields--; q.following.copy.retired--; },
+    q => { q.current.token = q.following.token; q.following.token = q.current.copy; }
+  ]) {
+    const {run, thread} = capture();
+    const deadline = run();
+    corrupt(deadline.duplicate.candidates.fromQueued);
+    assert.throws(() => validateDeadline({...thread, deadline}), /deadline/, String(corrupt));
+  }
 });
 
 test('reject impossible orders, wrong associations, unpaired timings and invalid FIFO groups', () => {

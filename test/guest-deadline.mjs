@@ -9,8 +9,10 @@ const stages = ['unavailable', 'retired', 'queued', 'uncertain', 'later'];
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const zero = keys => Object.fromEntries(keys.map(key => [key, 0]));
 const sample = () => ({copy:zero(stages), token:zero(stages)});
+const transitions = () => ({copy:{fields:0, ...zero(stages)}, token:{fields:0, ...zero(stages)}});
 const empty = () => ({fields:0, edge:zero(edges), target:zero(targets), match:zero(matches),
-  pre:sample(), atVi:sample(), candidates:sample()});
+  pre:sample(), atVi:sample(),
+  candidates:{...sample(), fromQueued:{current:transitions(), following:transitions()}}});
 
 function check(valid) {
   if (!valid) throw Error('Inconsistent FIFO deadline diagnostic');
@@ -50,6 +52,15 @@ export function summarizeDeadline({deadline, leadHalfLines, xfb}, intervals, thr
     if (edge === 4) {
       ++group.candidates.copy[stages[copy]];
       ++group.candidates.token[stages[token]];
+      // Pair only this field's queued chunks with its own VI sample.
+      // Following is the hypothesized target after a held base. Current
+      // is the selected target on a change. Only unique tokens have timing.
+      for (const [key, before, at] of [['copy', copy, copyVi], ['token', token, tokenVi]]) {
+        if (stages[before] !== 'queued') continue;
+        const row = group.candidates.fromQueued[expected][key];
+        ++row.fields;
+        ++row[stages[at]];
+      }
     }
   }
   return validateDeadline({...thread, deadline:result});
@@ -57,6 +68,23 @@ export function summarizeDeadline({deadline, leadHalfLines, xfb}, intervals, thr
 
 function partition(data, keys, n) {
   check(data && keys.every(key => count(data[key])) && keys.reduce((s, k) => s + data[k], 0) === n);
+}
+
+function validateTransitions({candidates, pre, atVi, target}) {
+  for (const key of ['copy', 'token']) {
+    const totals = zero(stages);
+    for (const name of ['current', 'following']) {
+      const row = candidates.fromQueued?.[name]?.[key];
+      check(count(row?.fields) && row.fields <= target[name]);
+      partition(row, stages, row.fields);
+      check(!row.unavailable && !row.later);
+      for (const stage of stages) totals[stage] += row[stage];
+    }
+    partition(totals, stages, candidates[key].queued);
+    // Prior retirements remain retired and are disjoint from queued work.
+    check(totals.retired + pre[key].retired <= atVi[key].retired &&
+      totals.queued <= atVi[key].queued && totals.uncertain <= atVi[key].uncertain);
+  }
 }
 
 export function validateDeadline({deadline, vi, xfb}) {
@@ -82,6 +110,7 @@ export function validateDeadline({deadline, vi, xfb}) {
       }
       check(point.copy.unavailable <= point.token.unavailable && point.copy.retired >= point.token.retired);
     }
+    validateTransitions(g);
   }
   check(deadline.fresh.target.opening + deadline.duplicate.target.opening === 1);
   return deadline;
