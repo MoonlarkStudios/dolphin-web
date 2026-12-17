@@ -690,6 +690,13 @@
 +#endif
  };
  std::array<RegionLookupSlot, 8192> s_region_lookup{};
+@@ -9191,5 +9593,5 @@
+   int handle = 0;
+   u32 epoch = 0;
+-  u32 pad = 0;
++  u32 fragment_mask = 0;  // Former padding, used only by the continuation probe.
+ };
+ constexpr u32 CHAIN_CACHE_SLOTS = 16384;
 @@ -9668,6 +10070,12 @@
  }
 
@@ -703,7 +710,12 @@
 +#endif
    s_region_stats.regions_installed += 1;
    const u32 index = static_cast<u32>(s_regions.size());
-@@ -10253,8 +10661,22 @@
+@@ -10251,10 +10659,27 @@
+
+ // Patch 0121: what region code takes for granted (t_region_guards).
++#ifdef DOLPHIN_GUEST_REGION_CONTINUE
++[[gnu::always_inline]] inline
++#endif
  bool RegionGuardsHold(const PowerPC::PowerPCState& ppc_state)
  {
 +#ifdef DOLPHIN_GUEST_REGION_FE
@@ -726,7 +738,7 @@
 +#endif
  {
    if (!RegionFilterHas(ppc_state.pc))
-@@ -10303,7 +10725,21 @@
+@@ -10303,7 +10728,21 @@
      s_region_reverified += 1;
    }
 +#ifdef DOLPHIN_GUEST_REGION_CONTINUE
@@ -748,7 +760,7 @@
 +#endif
    const s32 downcount = ppc_state.downcount;
    // 0142: no region code runs here: no wasm call made by one is pending, so
-@@ -10327,4 +10763,11 @@
+@@ -10327,4 +10766,11 @@
      code = run(static_cast<int>(reinterpret_cast<std::uintptr_t>(&ppc_state)));
    }
 +#ifdef DOLPHIN_GUEST_REGION_RETURNS
@@ -760,7 +772,7 @@
 +#endif
    // 0142: a guest return passed up past every wasm call, counted with the
    // call counters (whether or not the region stats are on).
-@@ -10334,4 +10777,10 @@
+@@ -10334,4 +10780,10 @@
    {
      s_region_stats.region_calls += 1;
 +#ifdef DOLPHIN_GUEST_REGION_UNMATCHED
@@ -771,7 +783,7 @@
 +#endif
      // Memory-access estimates ride on the region stats (race-perf resets
      // both for its stats window): the dispatch path with stats off is main's.
-@@ -10348,5 +10797,9 @@
+@@ -10348,5 +10800,9 @@
        s_region_stats.region_stops += 1;
    }
 +#ifdef DOLPHIN_GUEST_REGION_CONTINUE
@@ -781,7 +793,51 @@
 +#endif
  }
  // Block chaining stops where a region would run: at a mapped entry, in the
-@@ -10446,5 +10899,10 @@
+@@ -10401,4 +10857,10 @@
+ }
+
++#ifdef DOLPHIN_GUEST_REGION_CONTINUE
++// Keep allocation and both unordered maps out of the imported Wasm
++// helper's stack frame. A hit still checks the CPU's live mode below.
++[[gnu::noinline]] int RegionChainSlow(const PowerPC::PowerPCState& ppc_state, u32 chain_mask);
++#endif
++
+ int RegionChainNext(int state_ptr)
+ {
+@@ -10425,9 +10887,19 @@
+   if ((chain_mask & DOLPHIN_WEB_ENABLE_REGION_CHAIN_CACHE) != 0)
+   {
++#ifdef DOLPHIN_GUEST_REGION_CONTINUE
++    if (s_chain_cache.empty())
++      return RegionChainSlow(ppc_state, chain_mask);
++#else
+     if (s_chain_cache.empty())
+       s_chain_cache.resize(CHAIN_CACHE_SLOTS);
++#endif
+     cached = &s_chain_cache[(ppc_state.pc >> 2) & (CHAIN_CACHE_SLOTS - 1)];
+   }
++#ifdef DOLPHIN_GUEST_REGION_CONTINUE
++  if (cached && cached->pc == ppc_state.pc && cached->epoch == s_chain_cache_epoch &&
++      cached->fragment_mask == (chain_mask & DOLPHIN_WEB_ENABLE_REGION_FRAGMENT_HANDLES))
++#else
+   if (cached && cached->pc == ppc_state.pc && cached->epoch == s_chain_cache_epoch)
++#endif
+   {
+     if (!s_regions_enabled.load(std::memory_order_relaxed) || !ppc_state.msr.IR ||
+@@ -10441,4 +10913,12 @@
+     return cached->handle;
+   }
++#ifdef DOLPHIN_GUEST_REGION_CONTINUE
++  return RegionChainSlow(ppc_state, chain_mask);
++}
++
++int RegionChainSlow(const PowerPC::PowerPCState& ppc_state, u32 chain_mask)
++{
++  RegionChainStats& stats = s_region_chain_stats;
++#endif
+   const u32 index = RegionFilterHas(ppc_state.pc) ? FindRegionIndex(ppc_state.pc) : NO_REGION;
+   if (index == NO_REGION)
+@@ -10446,5 +10926,10 @@
      stats.no_region += 1;
      if (s_region_stats_on)
 +    {
@@ -792,7 +848,26 @@
 +    }
      return 0;
    }
-@@ -10781,5 +11239,11 @@
+@@ -10467,6 +10952,18 @@
+       target = fragment->second;
+   }
++#ifdef DOLPHIN_GUEST_REGION_CONTINUE
++  if (s_region_stats_on)
++    ++guest_continuation::counts.slow_chains;
++  if (chain_mask & DOLPHIN_WEB_ENABLE_REGION_CHAIN_CACHE)
++  {
++    if (s_chain_cache.empty())
++      s_chain_cache.resize(CHAIN_CACHE_SLOTS);
++    s_chain_cache[(ppc_state.pc >> 2) & (CHAIN_CACHE_SLOTS - 1)] = {
++        ppc_state.pc, target, s_chain_cache_epoch, chain_mask & DOLPHIN_WEB_ENABLE_REGION_FRAGMENT_HANDLES};
++  }
++#else
+   if (cached)
+     *cached = {ppc_state.pc, target, s_chain_cache_epoch, 0};
++#endif
+   stats.chained += 1;
+   return target;
+@@ -10781,5 +11278,11 @@
  {
    ApplyRegionStatsRequest();
 +#ifdef DOLPHIN_GUEST_REGION_CONTINUE
@@ -804,7 +879,7 @@
 +#endif
  }
 
-@@ -10830,9 +11294,16 @@
+@@ -10830,9 +11333,16 @@
  #endif
 
 +#ifdef DOLPHIN_GUEST_REGIONS
@@ -821,7 +896,7 @@
 +#endif
      return;
  #endif
-@@ -10904,4 +11375,7 @@
+@@ -10904,4 +11414,7 @@
  #ifdef __EMSCRIPTEN__
    DOLPHIN_WEB_HOT_COUNT(++s_wasm_redispatch_entry_count);
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -829,7 +904,7 @@
 +#endif
  #endif
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
-@@ -10909,4 +11383,37 @@
+@@ -10909,4 +11422,37 @@
    StaticExitLinks::Scope static_link_scope(
        &m_block_cache, &ppc_state, static_links_enabled);
 +#ifdef DOLPHIN_GUEST_CENSUS
@@ -867,7 +942,7 @@
 +#endif
  #endif
  #line 7825
-@@ -10914,7 +11421,41 @@
+@@ -10914,7 +11460,41 @@
    {
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
 +#ifdef DOLPHIN_GUEST_REGION_MODES
@@ -909,7 +984,7 @@
 +#endif
  #line 7827
    while (true)
-@@ -10931,6 +11472,28 @@
+@@ -10931,6 +11511,28 @@
      else if (callback == AnyCallbackCast(RunWasmBlock))
      {
 +#ifdef DOLPHIN_GUEST_JOIN_ENTRY
@@ -938,7 +1013,7 @@
 +#endif
          normal_entry += distance;
        else
-@@ -10938,4 +11501,12 @@
+@@ -10938,4 +11540,12 @@
      }
  #endif
 +#if defined(DOLPHIN_GUEST_FAST_EXIT) && DOLPHIN_GUEST_FAST_EXIT
@@ -951,7 +1026,7 @@
 +#endif
  #if DOLPHIN_WEB_HOT_DISPATCH_ORDER
      // DOLPHIN_WEB_HOT_DISPATCH_ORDER_BEGIN
-@@ -11072,14 +11643,86 @@
+@@ -11072,14 +11682,86 @@
    }
  #ifdef __EMSCRIPTEN__
 +#if defined(DOLPHIN_GUEST_CHAIN) && DOLPHIN_GUEST_CHAIN
@@ -1038,13 +1113,13 @@
 +#endif
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS && DOLPHIN_WEB_STATIC_EXIT_LINK_STATS
        s_static_link_stats.Record(static_link_result.decision);
-@@ -11087,4 +11730,5 @@
+@@ -11087,4 +11769,5 @@
          s_static_link_stats.FallbackDispatch(next == nullptr);
  #endif
 +#endif
  #else
  #line 8054
-@@ -11105,4 +11749,9 @@
+@@ -11105,4 +11788,9 @@
        continue;
      }
 +#ifdef DOLPHIN_GUEST_CENSUS
@@ -1054,7 +1129,7 @@
 +#endif
  #endif
      break;
-@@ -11123,4 +11772,7 @@
+@@ -11123,4 +11811,7 @@
  void CachedInterpreter::Run()
  {
 +#ifdef DOLPHIN_GUEST_PROFILE
@@ -1062,7 +1137,7 @@
 +#endif
    auto& core_timing = m_system.GetCoreTiming();
 
-@@ -11386,5 +12038,21 @@
+@@ -11386,5 +12077,21 @@
      ppc_state.npc = operands.current_pc + 4;
    }
 +#ifdef DOLPHIN_GUEST_REGION_RFI
@@ -1084,7 +1159,7 @@
 +#endif
    return sizeof(AnyCallback) + sizeof(operands);
  }
-@@ -11479,4 +12147,8 @@
+@@ -11479,4 +12186,8 @@
    {
  #ifdef __EMSCRIPTEN__
 +#if defined(DOLPHIN_GUEST_PROFILE) && defined(DOLPHIN_BROWSER_CLOCK)
@@ -1093,7 +1168,7 @@
 +#endif
      const s32 before = ppc_state.downcount;
      if (s_sampling_lookups)  // timing on
-@@ -12843,4 +13515,7 @@
+@@ -12843,4 +13554,7 @@
 
    ++s_wasm_block_run_count;
 +#ifdef DOLPHIN_GUEST_CENSUS
@@ -1101,7 +1176,7 @@
 +#endif
    const int halted =
        reinterpret_cast<WasmBlockFunction>(static_cast<std::uintptr_t>(operands.handle))(
-@@ -12850,4 +13525,7 @@
+@@ -12850,4 +13564,7 @@
    if (operands.end_block)
    {
 +#ifdef DOLPHIN_GUEST_TRANSITIONS
@@ -1109,7 +1184,7 @@
 +#endif
      ppc_state.pc = ppc_state.npc;
      ppc_state.downcount -= operands.downcount;
-@@ -13328,4 +14006,11 @@
+@@ -13328,4 +14045,11 @@
 
    ++s_wasm_block_compile_count;
 +#ifdef DOLPHIN_GUEST_CENSUS
@@ -1121,7 +1196,7 @@
 +#endif
    if (did_merge)
      ++s_wasm_block_merge_count;
-@@ -13348,4 +14033,17 @@
+@@ -13348,4 +14072,17 @@
        did_merge || compiled_entire_block || compiled_block_ends_with_branch;
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
 +#ifdef DOLPHIN_GUEST_JOIN
@@ -1139,7 +1214,7 @@
 +#endif
    StaticExitLinks::Descriptor static_links;
    if (fuse_end_block)
-@@ -14988,5 +15686,29 @@
+@@ -14988,5 +15725,29 @@
      h *= 0x01000193u;
    }
 +#if defined(DOLPHIN_GUEST_REGION_MSR) && !defined(DOLPHIN_GUEST_REGION_FE)
@@ -1169,7 +1244,7 @@
    return h != 0 ? h : 1;
  }
 
-@@ -15057,4 +15779,10 @@
+@@ -15057,4 +15818,10 @@
    // successor) as long as only MSR.EE changed; else it exits as `exits`.
    bool msr_guard = false;
 +#ifdef DOLPHIN_GUEST_REGION_XER
@@ -1180,7 +1255,7 @@
 +#endif
  };
 
-@@ -15108,4 +15836,13 @@
+@@ -15108,4 +15875,13 @@
  }
 
 +#ifdef DOLPHIN_GUEST_REGION_XER
@@ -1194,7 +1269,7 @@
 +
  bool BuildFragmentBlock(Core::System& system, u32 pc, u32 limit, FragmentBlock* out)
  {
-@@ -15139,5 +15876,42 @@
+@@ -15139,5 +15915,42 @@
    {
      const PPCAnalyst::CodeOp& op = buffer[prefix];
 +#ifdef DOLPHIN_GUEST_REGION_XER
@@ -1237,7 +1312,7 @@
      if ((!IsPpcWasmDirectInstructionCandidate(op) && !RegionInterpretsInline(op)) ||
          ((op.opinfo->flags & FL_USE_FPU) != 0 && !ppc.msr.FP && !t_aot_translating) ||
          RegionMaySetSo(op))
-@@ -15164,4 +15938,10 @@
+@@ -15164,4 +15977,10 @@
    }
    const PPCAnalyst::CodeOp& last = buffer[prefix - 1];
 +#ifdef DOLPHIN_GUEST_REGION_XER
@@ -1248,7 +1323,7 @@
 +#endif
    const bool ends_with_branch = last.canEndBlock;
    WasmFragmentRelocs fragment;
-@@ -15570,4 +16350,17 @@
+@@ -15570,4 +16389,17 @@
      EmitI32Const(code, b.cycles);
      code.push_back(0x6b);  // i32.sub
 +#ifdef DOLPHIN_GUEST_REGION_RFI
@@ -1266,7 +1341,7 @@
 +#endif
      code.push_back(0x22);  // local.tee
      EmitU32Leb(code, WASM_FRAME_DOWNCOUNT_LOCAL);
-@@ -15577,4 +16370,29 @@
+@@ -15577,4 +16409,29 @@
      code.push_back(0x0d);  // br_if $X
      EmitU32Leb(code, exit_depth);
 +#ifdef DOLPHIN_GUEST_REGION_XER
@@ -1296,7 +1371,7 @@
 +#endif
      if (b.msr_guard)
      {
-@@ -15586,8 +16404,18 @@
+@@ -15586,8 +16443,18 @@
        EmitI32Const(code, static_cast<s32>(~0x8000u));
        code.push_back(0x71);  // i32.and
 +#ifdef DOLPHIN_GUEST_REGION_MSR
@@ -1315,7 +1390,7 @@
 +#endif
        code.push_back(0x0f);  // return
        code.push_back(0x0b);  // end
-@@ -15598,5 +16426,9 @@
+@@ -15598,5 +16465,9 @@
        // predecessors are unlikely edges, and this one is unconditional.
        flush_frame();
 +#ifdef DOLPHIN_GUEST_REGION_RETURNS
@@ -1325,7 +1400,7 @@
 +#endif
        code.push_back(0x0f);  // return
      }
-@@ -15764,5 +16596,9 @@
+@@ -15764,5 +16635,9 @@
    code.insert(code.end(), {0x0b, 0x0b});  // end $L; end $X: the shared exit
    flush_frame();
 +#ifdef DOLPHIN_GUEST_REGION_RETURNS
@@ -1335,7 +1410,7 @@
 +#endif
    code.push_back(0x0b);  // end
    return true;
-@@ -16032,5 +16868,18 @@
+@@ -16032,5 +16907,18 @@
  extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_AotKeyParts(u32* out)
  {
 +#ifdef DOLPHIN_GUEST_REGION_RFI
@@ -1354,7 +1429,7 @@
 +#endif
    // Bit 31 (no disable bit uses it): FPRF on (patch 0121), regions translated
    // with and without it never share a cache entry. Bit 30: fused relaxed_madd
-@@ -16205,6 +17054,18 @@
+@@ -16205,6 +17093,18 @@
      return 4;
    ppc.region_call_depth = 0;  // 0142: as TryRunRegion
 -  const int code = DolphinWeb_CachedInterpreterRunWasmBlockForTest(

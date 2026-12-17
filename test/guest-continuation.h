@@ -9,6 +9,7 @@ namespace guest_continuation {
 static struct {
   u64 initial, fragments, fragment_not_entry;
   u64 escaped, resumed, escaped_again, not_entry;
+  u64 slow_chains;
 } counts;
 
 // InstallRegion records only fragments owned by the currently mapped
@@ -70,10 +71,11 @@ static void report() {
   EM_ASM({
     globalThis.dolphinRegions.continuation = ({
       escaped:$0, resumed:$1, escapedAgain:$2, notEntry:$3,
-      initial:$4, fragments:$5, fragmentNotEntry:$6
+      initial:$4, fragments:$5, fragmentNotEntry:$6, slowChains:$7
     });
   }, double(counts.escaped), double(counts.resumed),
      double(counts.escaped_again), double(counts.not_entry),
-     double(counts.initial), double(counts.fragments), double(counts.fragment_not_entry));
+     double(counts.initial), double(counts.fragments), double(counts.fragment_not_entry),
+     double(counts.slow_chains));
 }
 }  // namespace guest_continuation

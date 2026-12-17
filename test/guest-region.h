@@ -7,6 +7,18 @@
 #include "guest-transitions.h"
 #endif
 
+#ifdef DOLPHIN_GUEST_REGION_CONTINUE
+// Isolated oracle CPU only. A negative slot came through the full lookup,
+// a positive slot through the cache. Refusal always returns zero.
+extern "C" EMSCRIPTEN_KEEPALIVE int DolphinGuestChainForTest() {
+  if (!s_region_stats_on) return 0;
+  auto& state = Core::System::GetInstance().GetPPCState();
+  const auto before = guest_continuation::counts.slow_chains;
+  const int target = RegionChainNext(static_cast<int>(reinterpret_cast<std::uintptr_t>(&state)));
+  return guest_continuation::counts.slow_chains == before ? target : -target;
+}
+#endif
+
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
 namespace guest_unmatched {
 static void record(int code, const PowerPC::PowerPCState& state) {

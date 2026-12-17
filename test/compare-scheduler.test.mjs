@@ -380,7 +380,7 @@ test('continuation diagnostics survive replay validation with both counters requ
   const row = capture('D','continue','','2-3');
   diagnostic(row, 'rfi');
   row.guest.regions.continuation = {initial:9, fragments:9, fragmentNotEntry:1,
-    escaped:2, resumed:1, escapedAgain:0, notEntry:0};
+    escaped:2, resumed:1, escapedAgain:0, notEntry:0, slowChains:1};
   checkReplay(row, row, 'stress', row.variant, 'diagnostic');
   delete row.guest.regions.continuation;
   assert.throws(() => checkReplay(row, row, 'stress', row.variant, 'diagnostic'), /continuation/);

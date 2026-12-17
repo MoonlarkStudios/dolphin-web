@@ -176,13 +176,15 @@ test('bounded continuations never account for more than one additional invocatio
   const flags = {rfi:true, continuation:true};
   const base = {...diagnostic(), calls:10, stops:1, notEntry:1, chained:5,
     rfi:{completed:1, slow:1, trapped:1, interpreted:0}};
-  const valid = {initial:6, fragments:5, fragmentNotEntry:0, escaped:5, resumed:4, escapedAgain:2, notEntry:1};
+  const valid = {initial:6, fragments:5, fragmentNotEntry:0, escaped:5, resumed:4, escapedAgain:2,
+    notEntry:1, slowChains:0};
   const check = (continuation, overrides) => checkRegions({...base, continuation, ...overrides}, 'diagnostic', flags);
   check(valid);
   check({...valid, initial:10, escaped:0, resumed:0, escapedAgain:0, notEntry:0});
-  check({...valid, fragments:6, fragmentNotEntry:1, notEntry:0});
+  check({...valid, fragments:6, fragmentNotEntry:1, notEntry:0, slowChains:5});
   for (const change of [{escaped:4, resumed:5, initial:5}, {escaped:7}, {resumed:2, initial:8}, {escapedAgain:3},
     {initial:5}, {fragments:7}, {fragments:6, notEntry:0}, {fragmentNotEntry:1},
+    {slowChains:6}, {slowChains:-1}, {slowChains:undefined},
     {fragmentNotEntry:1, fragments:0, notEntry:0}, {fragments:undefined},
     {notEntry:2}, {resumed:4.5}, {pc:0}])
     assert.throws(() => check({...valid, ...change}), /continuation/);
