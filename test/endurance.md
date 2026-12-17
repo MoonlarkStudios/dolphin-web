@@ -96,5 +96,38 @@ sums the separate playback intervals and excludes time spent restoring.
 There is no continuous `summary` for this mode. Keep the results separate
 when reporting speed, memory and audio gaps.
 
+## Investigate unchanged pictures
+
+Keep the original result. Repeat the same input, checkpoint and durations
+with the worker's per-swap reports enabled. This adds measurement overhead.
+
+```sh
+ENDURANCE_DISPLAY=1 ENDURANCE_SECONDS=1800 ENDURANCE_SEGMENT_SECONDS=150 \
+  node test/endurance.mjs > /private/display.jsonl
+```
+
+The `start` record identifies the probe with `display: true`. Each window's
+`display` object compares three signals. The same motion check still
+determines whether the window passes.
+
+- `xfbOutputs` counts guest framebuffer outputs at field fences. These
+  include repeats. `frames` counts worker presentation messages delivered
+  to the page. If only the first advances, investigate replay and message
+  delivery. The draw, present, drop and error counters arrive with those
+  messages, so a missing message can leave all of them unchanged.
+- `new`, `repeat`, `older` and `unknown` count the guest framebuffer tags
+  on those messages. Repeats indicate reuse of the same guest picture.
+  A new tag does not guarantee different pixels. Delivery may cross a
+  window boundary. These counts do not measure physical display timing.
+- `belowThreshold` counts coarse comparisons that differed in RGB but
+  missed the motion threshold. After five consecutive comparisons with
+  no detected motion, the probe compares the 640×480 canvas with the
+  next sample if it too misses the threshold. `comparison` contains the
+  sample deadlines in seconds, intervening tags and the exact number of
+  changed RGB pixels. At most one pair is reported per window. Pixels
+  stay in the page. A positive difference can expose missed motion.
+  Identical pixels with new tags warrant checking the source image and
+  presentation separately. Sampling once a second can miss animation.
+
 Run the deterministic checks without local media with
 `node --test test/endurance.test.mjs`.

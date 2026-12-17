@@ -7,9 +7,16 @@ import {serveFiles} from '../scripts/serve.mjs';
 import {chromiumOptions, requireHardware} from './chromium.mjs';
 import {observeAudioSchedule, audioCoverage} from './audio-schedule.mjs';
 import {restoreGame, startGameplay} from './endurance-session.mjs';
+import {observeDisplay} from './endurance-display.mjs';
 
 const core = 'data/cores/dolphin-thread-wasm.data';
+function toggle(name, value = '0') {
+  if (value !== '0' && value !== '1') throw Error(name + ' must be 0 or 1');
+  return value === '1';
+}
+
 export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUNDLE:bundle,
+  ENDURANCE_DISPLAY:display,
   ENDURANCE_SECONDS:duration = '1800', ENDURANCE_SEGMENT_SECONDS:segment = duration}) {
   if (!bundle || !save || !/\.(iso|gcm|rvz)$/i.test(disc ?? ''))
     throw Error('Set ENDURANCE_BUNDLE, GAMECUBE_DISC (ISO/GCM/RVZ) and GAMECUBE_STATE (raw save)');
@@ -19,7 +26,7 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   const segmentSeconds = Number(segment);
   if (!Number.isInteger(segmentSeconds) || segmentSeconds < 30 || segmentSeconds % 30 || seconds % segmentSeconds)
     throw Error('ENDURANCE_SEGMENT_SECONDS must divide ENDURANCE_SECONDS in multiples of 30');
-  return {disc, save, bundle, seconds, segmentSeconds};
+  return {disc, save, bundle, seconds, segmentSeconds, display:toggle('ENDURANCE_DISPLAY', display)};
 }
 
 // Only public bundle files and the normal demo entry point go on loopback.
@@ -187,6 +194,9 @@ async function run(browser, url, config, emit, diagnostic) {
   await page.addInitScript(observeAudioSchedule);
   // Reduce in the page so CDP never retains or transfers a run's audio trace.
   await page.addInitScript({content:'window.enduranceCoverage = ' + audioCoverage.toString()});
+  if (config.display) await page.addInitScript({
+    content:'window.EJS_dolphinDiagnostics = true; window.enduranceDisplay = ' + observeDisplay.toString()
+  });
   await page.goto(url);
   await page.selectOption('#renderer', 'webgpu-worker');
   await page.locator('footer input[type=file]').setInputFiles(config.disc);
@@ -201,12 +211,12 @@ async function run(browser, url, config, emit, diagnostic) {
   }, null, {timeout:180000, polling:500});
   const playback = (seconds, report, segment) => {
     diagnostic.segment = segment;
-    return playFromSave({page, save:config.save, diagnostic, memory, verify}, seconds, report);
+    return playFromSave({page, config, diagnostic, memory, verify}, seconds, report);
   };
   if (!await measurePlayback(config, playback, emit)) process.exitCode = 1;
 }
 
-async function playFromSave({page, save, diagnostic, memory, verify}, seconds, emit) {
+async function playFromSave({page, config, diagnostic, memory, verify}, seconds, emit) {
   verify();
   diagnostic.stage = 'restore';
   delete diagnostic.index;
@@ -215,8 +225,8 @@ async function playFromSave({page, save, diagnostic, memory, verify}, seconds, e
       throw Error('Compiler preparation failed');
     document.body.append(Object.assign(document.createElement('input'), {type:'file', hidden:true, id:'save'}));
   });
-  await page.locator('#save').setInputFiles(save);
-  await page.evaluate(restoreGame);
+  await page.locator('#save').setInputFiles(config.save);
+  await page.evaluate(restoreGame, config.display);
   verify();
   diagnostic.stage = 'baseline';
   const initial = await page.evaluate(startGameplay, seconds / 30);
@@ -250,7 +260,7 @@ async function main() {
   try {
     browser = await chromium.launch(chromiumOptions());
     emit({event:'start', version, manifestSha256, browser:browser.version(), seconds:config.seconds,
-      segmentSeconds:config.segmentSeconds});
+      segmentSeconds:config.segmentSeconds, ...(config.display && {display:true})});
     // Page timers cannot interrupt a stuck synchronous Wasm call.
     diagnostic.stage = 'boot';
     await Promise.race([run(browser, server.url, config, emit, diagnostic), new Promise((_, reject) => {

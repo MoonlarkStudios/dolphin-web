@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Playwright runs these functions in the demo page. Keep the raw save in a
 // separate call so the window sampler can't retain its backing buffers.
-export async function restoreGame() {
+export async function restoreGame(display = false) {
   const e = window.EJS_emulator;
   const c = e.Module;
   if (!e.started || e.getCore() !== 'dolphin' || !window.EJS_dolphinWebGPU?.worker ||
-      window.EJS_dolphinDiagnostics || c._DolphinGuestRefill || c._DolphinGuestService)
+      Boolean(window.EJS_dolphinDiagnostics) !== display || Boolean(window.enduranceDisplay) !== display ||
+      c._DolphinGuestRefill || c._DolphinGuestService)
     throw Error('Expected the regular Dolphin worker');
   const {identifyDisc} = await import('/disc.js');
   const id = await identifyDisc(document.querySelector('footer input[type=file]').files[0]);
@@ -54,7 +55,7 @@ export function startGameplay(windowCount) {
   const surface = new OffscreenCanvas(80, 60);
   const ctx = surface.getContext('2d', {willReadFrequently:true});
   let previous;
-  function changed() {
+  function changed(second) {
     ctx.drawImage(canvas, 0, 0, 80, 60);
     const prior = previous;
     previous = ctx.getImageData(0, 0, 80, 60).data;
@@ -63,9 +64,11 @@ export function startGameplay(windowCount) {
     for (let i = 0; i < prior.length; i += 4) {
       const delta = Math.abs(prior[i] - previous[i]) + Math.abs(prior[i+1] - previous[i+1])
         + Math.abs(prior[i+2] - previous[i+2]);
-      if (delta > 6 && ++pixels >= 8) return true;
+      if (delta > 6 && ++pixels >= 8) break;
     }
-    return false;
+    const motion = pixels >= 8;
+    display?.sample(prior, previous, motion, second);
+    return motion;
   }
   // mallinfo takes the allocator lock. Use one three-word buffer and
   // read it only after the same successful field fence as the SI poll.
@@ -81,7 +84,9 @@ export function startGameplay(windowCount) {
   // Only the 30-second boundaries drain in-flight fields. Read the GameCube
   // SI state here, downstream of both the frontend and the input adapter.
   function snapshot() {
-    if (!e.started || !stats.active || !stats.direct || stats.frames || stats.readbacks ||
+    if (!e.started || !stats.active || !stats.direct || stats.readbacks ||
+        (!window.enduranceDisplay && stats.frames) ||
+        Boolean(window.EJS_dolphinDiagnostics) !== Boolean(window.enduranceDisplay) ||
         stats.epoch !== epoch || stats.appliedEpoch !== epoch || !canvas.isConnected ||
         document.hidden || getComputedStyle(canvas).visibility !== 'visible' ||
         e.muted || interrupted || audio.state !== 'running' || c.AL.currentCtx?.audioCtx !== audio ||
@@ -103,6 +108,7 @@ export function startGameplay(windowCount) {
     m.simulateInput(0, 17, x < 0 ? 32767 : 0);
   }
   let before = snapshot();
+  const display = window.enduranceDisplay?.(c, canvas);
   const start = before.at;
   // Boot and restore audio predates the interval. Keep any tail still playing.
   const prune = to => {
@@ -129,7 +135,7 @@ export function startGameplay(windowCount) {
         if (performance.now() - target >= 1000) continue;
         ++samples;
         longest = Math.max(longest, performance.now() - lastChange);
-        if (probe('canvas', changed)) {
+        if (probe('canvas', () => changed(nextSecond - 1))) {
           ++changes;
           lastChange = performance.now();
         }
@@ -149,9 +155,11 @@ export function startGameplay(windowCount) {
       chained:after.chained - before.chained, memory:after.memory,
       input:{a:after.a, x:after.x, expectedX:128 + direction * 101},
       video:{samples, changes, longestUnchangedMs:Math.round(Math.max(longest, after.at - lastChange))},
+      ...(display && {display:display.finishWindow()}),
       audio:{...coverage, driver}
     };
     if (index + 1 === windowCount) {
+      display?.stop();
       probe('free', () => c._free(ptr));
       audio.removeEventListener('statechange', interrupt);
       document.removeEventListener('visibilitychange', interrupt);

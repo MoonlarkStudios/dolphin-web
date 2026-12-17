@@ -8,11 +8,15 @@ import {tmpdir} from 'node:os';
 import {EventEmitter, getEventListeners} from 'node:events';
 import {options, release, rss, summarize, failureSignal, observeFailures, measurePlayback} from './endurance.mjs';
 import {startGameplay} from './endurance-session.mjs';
+import {observeDisplay} from './endurance-display.mjs';
 import {audioCoverage} from './audio-schedule.mjs';
 
 test('one 30-minute session by default and explicit shorter smoke durations', () => {
   const env = {GAMECUBE_DISC:'local.iso', GAMECUBE_STATE:'save', ENDURANCE_BUNDLE:'package'};
   assert.equal(options(env).seconds, 1800);
+  assert.equal(options(env).display, false);
+  assert.equal(options({...env, ENDURANCE_DISPLAY:'1'}).display, true);
+  assert.throws(() => options({...env, ENDURANCE_DISPLAY:'yes'}), /ENDURANCE_DISPLAY/);
   assert.equal(options(env).segmentSeconds, 1800);
   assert.equal(options({...env, ENDURANCE_SECONDS:'60'}).segmentSeconds, 60);
   assert.equal(options({...env, ENDURANCE_SEGMENT_SECONDS:'150'}).segmentSeconds, 150);
@@ -98,12 +102,12 @@ test('Linux RSS stays separate by process group and omits unavailable observatio
   assert.deepEqual(rss(processes, () => { throw Error(); }), {rendererRss:null, gpuRss:null});
 });
 
-function session() {
+function session({display = false, windows = 60, onTick, samplePixels} = {}) {
   let clock = 0, x = 128, a = false;
   const schedule = [], heap = {allocations:0, samples:0, frees:0};
   const audio = Object.assign(new EventTarget(), {state:'running', sampleRate:48000});
   Object.defineProperty(audio, 'currentTime', {get:() => clock / 1000});
-  const stats = {direct:true, active:true, epoch:1, appliedEpoch:1};
+  const stats = {direct:true, active:true, epoch:1, appliedEpoch:1, frames:0};
   const c = {AL:{currentCtx:{audioCtx:audio}}, presentation:{stats},
     _DolphinWeb_SyncField:() => 1, _GetLastLoadedCheckpointGeneration:() => 2,
     dolphinRegions:() => ({state:'ready', chained:clock, modules:12}),
@@ -129,25 +133,103 @@ function session() {
     a = !!controls.get(8);
     x = controls.get(16) ? 229 : controls.get(17) ? 27 : 128;
   }};
-  const win = {EJS_emulator:{Module:c, gameManager, started:true, canvas:{isConnected:true}},
+  const win = {EJS_emulator:{Module:c, gameManager, started:true, canvas:{isConnected:true, width:640, height:480}},
     enduranceCoverage:audioCoverage, scheduledAudio:() => schedule};
   const page = {window:win, document:new EventTarget(), performance:{now:() => clock},
     getComputedStyle:() => ({visibility:'visible'}),
     OffscreenCanvas:class {
+      constructor(width) { this.width = width; }
       getContext() {
-        return {drawImage() {}, getImageData:() => ({data:new Uint8Array(32).fill((clock / 1000 % 2) * 255)})};
+        return {drawImage() {}, getImageData:() => ({
+          data:samplePixels?.(clock / 1000, this.width) ?? new Uint8Array(32).fill((clock / 1000 % 2) * 255)
+        })};
       }
     },
     setTimeout(done, ms) {
       const at = clock / 1000;
       clock += ms;
+      onTick?.(clock / 1000, stats, observer);
       schedule.push({queued:at, at, end:clock / 1000 + 0.1, signal:true});
       done();
     }
   };
-  const initial = runInNewContext('(' + startGameplay + ')(60)', page);
-  return {c, win, stats, initial, schedule, heap, page, audio};
+  let observer;
+  if (display) {
+    win.EJS_dolphinDiagnostics = true;
+    win.enduranceDisplay = runInNewContext('(' + observeDisplay + ')', page);
+    c._GetFrame = () => Math.floor(clock * 0.06) - 900; // Exercise u32 wrap.
+    c.presentation.observe = listener => {
+      assert.equal(observer, undefined);
+      observer = listener;
+      return () => observer = undefined;
+    };
+  }
+  const initial = runInNewContext('(' + startGameplay + ')(' + windows + ')', page);
+  return {c, win, stats, initial, schedule, heap, page, audio, observing:() => !!observer};
 }
+
+test('display diagnostics distinguish guest scanout, fresh tags, repeats and missing swaps', async () => {
+  const captures = [];
+  const s = session({
+    display:true, windows:3,
+    onTick(second, stats, emit) {
+      if (second > 60) return;
+      ++stats.frames;
+      stats.draws = 7 * second;
+      emit(second <= 30 ? 'new' : 'repeat');
+    },
+    samplePixels(second, width) {
+      const buffer = new Uint8Array(32);
+      if (width === 640) {
+        captures.push(second);
+        buffer[3] = second; // Ignore alpha.
+        if (second <= 30) buffer[4] = second;
+      } else if (second <= 30) buffer[0] = second; // Below the ordinary motion threshold.
+      return buffer;
+    }
+  });
+  const rows = [];
+  for (let i = 0; i < 3; ++i) rows.push(await s.win.enduranceWindow(i));
+  assert.equal(s.observing(), false);
+  assert.deepEqual(captures, [6,7,35,36,65,66]);
+  assert.deepEqual(rows.map(r => r.display.xfbOutputs), [1800,1800,1800]);
+  assert.deepEqual(rows.map(r => r.display.frames), [30,30,0]);
+  assert.deepEqual(rows.map(r => r.display.draws), [210,210,0]);
+  assert.deepEqual(rows.map(r => r.display.new), [30,0,0]);
+  assert.deepEqual(rows.map(r => r.display.repeat), [0,30,0]);
+  // The second window starts by comparing the last nonzero sample to zero.
+  assert.deepEqual(rows.map(r => r.display.belowThreshold), [29,1,0]);
+  assert.deepEqual(rows.map(r => r.display.comparison.changedPixels), [1,0,0]);
+  assert.deepEqual({...rows[0].display.comparison},
+    {from:6, to:7, new:1, repeat:0, older:0, unknown:0, changedPixels:1});
+  assert.deepEqual(summarize(rows).failures, [{key:'display', windows:[1,2,3]}]);
+});
+
+test('an unchanged interval across two windows retains the probe and reports no raw pixels', async () => {
+  const captures = [];
+  const s = session({
+    display:true, windows:2,
+    samplePixels(second, width) {
+      if (width === 640) captures.push(second);
+      return new Uint8Array(32).fill(second <= 25 || second >= 32 ? second % 2 * 255 : 255);
+    }
+  });
+  assert.equal((await s.win.enduranceWindow(0)).display.comparison, undefined);
+  const {display} = await s.win.enduranceWindow(1);
+  assert.deepEqual(captures, [30,31]);
+  assert.deepEqual({...display.comparison},
+    {from:30, to:31, new:0, repeat:0, older:0, unknown:0, changedPixels:0});
+  assert.ok(Object.values(display).every(v => v === display.comparison || Number.isSafeInteger(v)));
+});
+
+test('normal playback rejects swap reports and diagnostic runs reject lost observations', async () => {
+  const normal = session();
+  ++normal.stats.frames;
+  await assert.rejects(normal.win.enduranceWindow(0), /continuity/);
+  const diagnostic = session({display:true});
+  ++diagnostic.stats.frames;
+  await assert.rejects(diagnostic.win.enduranceWindow(0), /Incomplete presentation/);
+});
 
 test('a second timeline on the same page owns only its own timers and listeners', async () => {
   const {win, page, audio, stats, heap} = session();
@@ -174,6 +256,7 @@ test('continuous 1800 s, alternating SI sticks, real clock rollover and bounded 
   const rows = [];
   for (let i = 0; i < 60; ++i) {
     const row = await win.enduranceWindow(i);
+    assert.equal(row.display, undefined);
     assert.equal(row.wallSeconds, (i + 1) * 30);
     assert.equal(row.input.x, i % 2 ? 27 : 229);
     assert.equal(row.audio.uncoveredMs, 0);
