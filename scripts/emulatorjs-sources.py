@@ -1,4 +1,5 @@
 """Build a deterministic source index and notices for the local player."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,13 +9,42 @@ import tomllib
 
 
 def git(folder, *args):
-    return subprocess.check_output(['git', '-C', folder, *args], text=True).strip()
+    return subprocess.check_output(['git', '--no-optional-locks', '-C', folder, *args], text=True).strip()
+
+
+# Use committed paths and blob IDs, independent of branch, clone depth or
+# packaging date. The only exclusions inside the inputs are Markdown files.
+INPUTS = ['browser', 'compiler', 'emulatorjs', 'engine', 'libretro', 'platform', 'scripts',
+          'src', 'package.json', 'package-lock.json', 'tsconfig.json']
+
+
+def integration_identity(folder):
+    if git(folder, 'status', '--porcelain', '--untracked-files=all', '--', *INPUTS, ':(exclude)**/*.md'):
+        raise ValueError('Commit the integration inputs before generating source metadata')
+    tree = subprocess.check_output(['git', '-C', folder, 'ls-tree', '-r', '-z', 'HEAD', '--', *INPUTS])
+    records = [row for row in tree.split(b'\0') if row and not row.endswith(b'.md')]
+    if not records or any(not row.startswith((b'100644 blob ', b'100755 blob ')) for row in records):
+        raise ValueError('Expected regular integration source files')
+    digest = hashlib.sha256(b'\0'.join(records) + b'\0').hexdigest()
+    return {'revision': 'sha256:' + digest,
+            'verification': {'command': ['git', 'ls-tree', '-r', '-z', 'HEAD', '--', *INPUTS],
+                             'filter': 'Omit records ending in .md. Hash the remaining NUL-terminated records in order.'}}
+
+
+def check_pin(path, commit):
+    if (git(path, 'rev-parse', 'HEAD') != commit or
+            git(path, 'status', '--porcelain', '--untracked-files=all')):
+        raise ValueError(f'Unexpected source checkout {path.name}')
+
+
+def regular(path):
+    if path.resolve(strict=True) != Path(os.path.abspath(path)) or not path.is_file():
+        raise ValueError(f'Invalid release input {path.name}')
+    return path
 
 
 def notice(path):
-    if not path.is_file() or path.is_symlink():
-        raise ValueError(f'Invalid notice file {path.name}')
-    return path.read_text(encoding='utf-8', errors='replace').strip() + '\n'
+    return regular(path).read_text(encoding='utf-8', errors='replace').strip() + '\n'
 
 
 def texts(folder, files):
@@ -29,7 +59,7 @@ def crate_notices(source, config):
     if not config['useVendoredCrates']:
         registry = next(x for x in config['rustRemapFlags'] if x.endswith('=/cargo/registry/src/crates.io'))
         vendor = Path(registry.removeprefix('--remap-path-prefix=').removesuffix('=/cargo/registry/src/crates.io'))
-    packages = tomllib.loads((bridge / 'Cargo.lock').read_text())['package']
+    packages = tomllib.loads(regular(bridge / 'Cargo.lock').read_text())['package']
     crates, licenses = [], []
     for package in packages:
         if 'checksum' not in package:
@@ -38,7 +68,7 @@ def crate_notices(source, config):
         folder = vendor / (name + '-' + version)
         if not folder.exists() and config['useVendoredCrates']:
             folder = vendor / name
-        meta = tomllib.loads((folder / 'Cargo.toml').read_text())['package']
+        meta = tomllib.loads(regular(folder / 'Cargo.toml').read_text())['package']
         if meta['name'] != name or meta['version'] != version:
             raise ValueError(f'Mismatched crate {name}')
         crates.append({'name': name, 'version': version, 'license': meta['license'],
@@ -53,16 +83,14 @@ def main():
     source = Path(os.environ.get('DOLPHIN_SOURCE', 'vendor/wasm-dolphin'))
     tools = Path(os.environ.get('WASM_TOOLCHAIN_DIR', source / '.tools'))
     dolphin = source / 'vendor/dolphin'
-    runtime = json.loads(Path('scripts/runtime.json').read_text())
-    frontend = json.loads(Path('emulatorjs/revisions.json').read_text())
-    config = json.loads((source / 'build/repro/linux-x64/dolphin-wasm/wasm-dolphin-configure.json').read_text())
-    sdk = json.loads((source / 'provenance/wasm-toolchain.lock.json').read_text())['emscripten']
-    # A docs-only or benchmark commit does not change the integration.
-    inputs = ['browser', 'compiler', 'emulatorjs', 'engine', 'libretro', 'platform', 'scripts',
-              'src', 'package.json', 'package-lock.json', 'tsconfig.json', ':(exclude)**/*.md']
-    integration = git('.', 'log', '-1', '--format=%H', '--', *inputs)
-    if not re.fullmatch('[0-9a-f]{40}', integration) or git('.', 'diff', '--name-only', 'HEAD', '--', *inputs):
-        raise ValueError('Commit the integration inputs before generating source metadata')
+    integration = integration_identity('.')
+    runtime = json.loads(regular(Path('scripts/runtime.json')).read_text())
+    frontend = json.loads(regular(Path('emulatorjs/revisions.json')).read_text())
+    check_pin(source, runtime['revision'])
+    for name, (_, commit) in frontend.items():
+        check_pin(Path('vendor', name), commit)
+    config = json.loads(regular(source / 'build/repro/linux-x64/dolphin-wasm/wasm-dolphin-configure.json').read_text())
+    sdk = json.loads(regular(source / 'provenance/wasm-toolchain.lock.json').read_text())['emscripten']
     licenses = {'wasm-dolphin': notice(source / 'LICENSE'),
                 'emscripten': notice(tools / 'emsdk/upstream/emscripten/LICENSE')}
     notices = git(dolphin, 'ls-files', '--recurse-submodules', 'Externals').splitlines()
@@ -75,7 +103,7 @@ def main():
     licenses['libretro-common'] = header.split('*/', 1)[0] + '*/\n'
     crates, licenses['naga-dependencies'] = crate_notices(source, config)
     components = {
-        'dolphin-web': {'source': 'https://github.com/MoonlarkStudios/dolphin-web', 'revision': integration,
+        'dolphin-web': {'source': 'https://github.com/MoonlarkStudios/dolphin-web', **integration,
                         'includes': ['Libretro adapter', 'browser platform', 'region compiler and Rust policy']},
         'wasm-dolphin': {'source': runtime['upstream'], 'revision': runtime['revision'],
                          'sourceGuide': 'docs/repro-build.md', 'sourceLock': 'provenance/dolphin-source.lock.json',
@@ -89,8 +117,6 @@ def main():
     }
     for name, (repo, commit) in frontend.items():
         path = Path('vendor', name)
-        if git(path, 'rev-parse', 'HEAD') != commit or git(path, 'status', '--porcelain', '--untracked-files=no'):
-            raise ValueError(f'Unexpected frontend source {name}')
         components[name] = {'source': 'https://github.com/' + repo, 'revision': commit}
         licenses[name] = notice(path / ('COPYING' if name == 'ejs-retroarch' else 'LICENSE'))
     index = {'components': components, 'licenses': sorted('licenses/' + name + '.txt' for name in licenses),

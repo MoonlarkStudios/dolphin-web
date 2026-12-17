@@ -1,6 +1,28 @@
-import { readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { serveFiles } from './serve.mjs';
+
+// Enumerate the pinned tree, including in shallow vendor checkouts.
+// Working copies can contain private, generated or ignored files.
+export function frontendData(checkout, revision) {
+  if (!/^[0-9a-f]{40}$/.test(revision)) throw Error('Invalid EmulatorJS pin');
+  const tree = execFileSync('git', ['-C', checkout, 'ls-tree', '-r', '-z', revision, '--', 'data'],
+    {encoding:'utf8'});
+  const files = [];
+  for (const entry of tree.split('\0')) {
+    if (!entry) continue;
+    const tab = entry.indexOf('\t');
+    const path = entry.slice(tab + 1);
+    if (path === 'data/emulator.min.js' || path.startsWith('data/cores/') ||
+        !/\.(js|css|wasm|json)$/.test(path)) continue;
+    if (!/^100(?:644|755) blob /.test(entry) || !path.startsWith('data/'))
+      throw Error('Expected a regular tracked EmulatorJS asset');
+    files.push(path);
+  }
+  if (!files.includes('data/loader.js')) throw Error('Missing pinned EmulatorJS loader');
+  return files;
+}
 
 // The local demo and downstream players need the same patched frontend,
 // decoder, renderer modules and matching non-profiled RetroArch archive.
@@ -10,11 +32,9 @@ export function emulatorAssets() {
     ['/data/cores/dolphin-thread-wasm.data', 'emulatorjs-build/dolphin-thread-wasm.data'],
     ['/data/cores/reports/dolphin.json', 'emulatorjs-build/report.json']
   ]);
-  for (const path of readdirSync('vendor/emulatorjs/data', {recursive:true})) {
-    if (path === 'emulator.min.js') continue; // Only the staged sources have Dolphin hooks.
-    if (/\.(js|css|wasm|json)$/.test(path) && !path.startsWith('cores/'))
-      routes.set('/data/' + path, 'vendor/emulatorjs/data/' + path);
-  }
+  const {emulatorjs:[, revision]} = JSON.parse(readFileSync('emulatorjs/revisions.json'));
+  for (const path of frontendData('vendor/emulatorjs', revision))
+    routes.set('/' + path, 'vendor/emulatorjs/' + path);
   for (const path of readdirSync('emulatorjs-build/dolphin-webgpu', {recursive:true})) {
     if (path.endsWith('.js') || path === 'region-policy.wasm')
       routes.set('/data/cores/dolphin-webgpu/' + path, 'emulatorjs-build/dolphin-webgpu/' + path);
