@@ -1100,20 +1100,48 @@ Target addresses stay in memory. Reports contain population counts and
 the cumulative hits of the busiest one, eight and 64 destinations.
 
 Mode 29 uses mode 28's compiler identity. The [oracle](test/region-unmatched-cases.mjs)
-compares emitted bytes for register-only programs, executes both engines
-and checks against the interpreter. Independent Wasm tables need separate
-fragment handles and free-slot lists even when the test hosts two engines
-in one JS realm. The guest and its CPU implementation do not change.
+executes both engines and checks against the interpreter. The two CPUs can
+allocate RAM and L1 at different addresses. The [paired installer](test/region-pair.mjs)
+verifies each module's recorded bases against its CPU and requires zero
+heap relocation sites for these register-only programs. It compares every
+byte after normalizing the two bases in the metadata, then installs each
+original module. The engines keep separate fragment handles and temporary
+slot lists even when they share a JS realm.
 
 ### Next dispatch experiment
 
-Test one bounded continuation from the outer dispatcher. Preserve the
-guest's actual target, start with an empty compiled call stack and reuse
-the existing chain lookup and invalidation rules. Recheck the execution
-budget, mode, exceptions and pending service work. Return to ordinary
-dispatch on any refusal. Leave status 9 and synchronous traps alone.
-Before timing, compare interrupted and invalidated returns, mismatches
-that match a higher caller, and repeated escapes at the budget boundary.
+Phase 5M mode 30 (`region-continue`) adds a [bounded continuation](test/guest-continuation.h)
+to mode 28's dispatcher. Both modes share generated guest code, compiler
+identity and layout. The new path is opt-in. It runs only after status 3
+has escaped every compiled caller. A return that matches a higher caller,
+a completed `rfi` (9) or a synchronous trap (2) cannot take this path.
+
+The dispatcher checks the live CPU state, cycle budget, pending exceptions,
+deferred page-table work, block profiling and redispatch policy. Single
+stepping disables continuation. Dolphin's existing `RegionChainNext` then
+looks up the actual guest PC and applies its chaining switches, mode checks,
+verification and invalidation rules. A refusal leaves normal dispatch in
+charge. Only normal dispatch can reverify code after a cache clear.
+
+The same invocation helper resets the compiled call depth, executes guest
+code and accounts for cycles on both entries. The second entry may use
+ordinary in-region calls and links within the remaining slice. It cannot
+start another continuation. Control returns to the CPU loop even if the
+second entry declines to execute a floating-point block. A first call
+that made progress still counts as having run.
+
+Diagnostic runs count first escapes, additional invocations, second
+escapes and additional entry refusals. Both invocations contribute to
+the region call count. The [validator](test/guest-regions.mjs) checks
+those totals and rejects diagnostic counters in timed reports. Separate
+timing runs measure the effect on elapsed time.
+
+The [native fixture](test/guest-continuation.cpp) exercises CPU stops and
+service gates. The [differential suite](test/region-continuation-cases.mjs)
+compares one candidate dispatch with the corresponding control dispatches
+and interpreter steps. Build both `region-rfi` and `region-continue` together
+with `npm run build:browser-dispatch -- region-rfi region-continue`, then run
+`npm run test:region-continue` for both floating-point result flag settings.
 
 ### Repeated pictures
 
