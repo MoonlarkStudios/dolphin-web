@@ -78,6 +78,28 @@ test('direct playback can run and restore without a timing probe', async () => {
   assert.equal(presentation.stats.appliedEpoch, 2);
 });
 
+test('reset observers see core acceptance, the matching worker reset and shutdown once', async () => {
+  const f = fixture(() => 16, {transferControlToOffscreen:() => new ArrayBuffer(8)}, false);
+  f.send({type:'ready', features:1});
+  await f.ready;
+  const {presentation} = f.runtime;
+  const changes = [];
+  presentation.resetEvents.addEventListener('change', () => {
+    const {active, epoch, appliedEpoch} = presentation.stats;
+    changes.push([active, epoch, appliedEpoch]);
+  });
+  presentation.reset();
+  presentation.reset();
+  for (const epoch of [1, 3, '2', 2, 2]) f.send({type:'restore-applied', epoch});
+  f.send({type:'presented', epoch:2, serial:1});
+  presentation.stop();
+  presentation.stop();
+  presentation.reset();
+  f.send({type:'restore-applied', epoch:2});
+  assert.deepEqual(changes, [[true, 1, 0], [true, 2, 0], [true, 2, 2], [false, 2, 2]]);
+  assert.deepEqual(f.errors, []);
+});
+
 test('direct mode transfers the canvas once and receives only counters across state loads', async () => {
   // A transferable stands in for OffscreenCanvas in Node.
   const surface = new ArrayBuffer(8);

@@ -29,6 +29,10 @@ export function createReplay(heap, threads, onFailure, {
   const worker = new WorkerClass(new URL('./replay.js', import.meta.url), {type:'module'});
   const stats = {direct, frames:0, readbacks:0, draws:0, presents:0,
     epoch:0, appliedEpoch:0, active:false};
+  // Consumers recheck the two epochs on wake. No per-frame messages or
+  // timers are needed, even when the restored session remains paused.
+  const resetEvents = new EventTarget();
+  const notifyReset = () => resetEvents.dispatchEvent(new Event('change'));
   let address, serial = 0, closed = false;
   let observer, barrier, barrierId = 0;
   const session = {};
@@ -44,6 +48,7 @@ export function createReplay(heap, threads, onFailure, {
       observer = undefined;
       clearTimeout(timer);
       stats.active = false;
+      notifyReset();
       barrier?.reject(Error('Dolphin replay stopped'));
       for (const thread of pool) thread.removeEventListener('message', relay);
       worker.terminate();
@@ -72,9 +77,11 @@ export function createReplay(heap, threads, onFailure, {
     // One presentation session owns canvas lifetime, timeline and optional
     // timing probes. A renderer never needs to know about GameManager.
     Object.assign(session, {
-      stats, stop, flush,
+      stats, stop, flush, resetEvents,
       reset() {
-        if (stats.active) worker.postMessage({type:'restore', epoch:++stats.epoch});
+        if (!stats.active) return;
+        worker.postMessage({type:'restore', epoch:++stats.epoch});
+        notifyReset();
       },
       observe(listener) {
         if (!direct || !diagnostics || !stats.active || observer) throw Error('Presentation probe unavailable');
@@ -95,7 +102,10 @@ export function createReplay(heap, threads, onFailure, {
           break;
         case 'restore-applied':
           // The core has already moved on if another load was requested.
-          if (stats.active && data.epoch === stats.epoch) stats.appliedEpoch = data.epoch;
+          if (stats.active && data.epoch === stats.epoch && data.epoch > stats.appliedEpoch) {
+            stats.appliedEpoch = data.epoch;
+            notifyReset();
+          }
           break;
         case 'ready':
           if (data.direct !== direct) return fail('Presentation mode mismatch');
