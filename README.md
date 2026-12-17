@@ -22,6 +22,8 @@ other renderers for diagnosis.
 
 ## Develop and verify
 
+- Start with the [contributor guide](CONTRIBUTING.md) for module ownership,
+  toolchain selection and the checks for each change.
 - Read the [engine and host boundaries](ARCHITECTURE.md#target-dependencies)
   and the [Libretro contract](libretro/README.md).
 - Run the [source checks](#verify) and follow the [package checks](emulatorjs/README.md#qualify-a-local-player-package)
