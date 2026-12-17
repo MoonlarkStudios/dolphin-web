@@ -30,7 +30,7 @@ async function packageCore(out, serviceProbe) {
   try {
     const staged = resolve(temp, archive);
     execFileSync('7z', ['a','-t7z','-mx=1',staged, ...files], {cwd:out,stdio:'inherit'});
-    await inspectRetroArch(staged, out, serviceProbe);
+    await inspectRetroArch(staged, out, serviceProbe, !guest);
     renameSync(staged,resolve(out,archive));
   } finally {
     rmSync(temp, {recursive:true, force:true});

@@ -106,6 +106,12 @@ test('the ABI check resolves minified function exports and rejects dangling bind
   const wasm = await WebAssembly.compile(Uint8Array.from([
     0,97,115,109,1,0,0,0, 1,4,1,96,0,0, 3,2,1,0, 7,5,1,1,97,0,0, 10,4,1,2,0,11
   ]));
+  for (const name of ['DolphinGuestChainForTest', 'DolphinGuestProfile', 'DolphinWeb_AotTestRam',
+    'DolphinWeb_JitOracleRun', 'DolphinWeb_JitRegionStats', 'GameConfigMmuForTest']) {
+    const binding = 'Module["_' + name + '"]=wasmExports["a"];';
+    assert.throws(() => inspectBindings(wasm, binding, [], false, true), /probe binding/);
+    assert.doesNotThrow(() => inspectBindings(wasm, binding));
+  }
   const abi = inspectBindings(wasm, 'Module["_BootDisc"]=wasmExports["a"];Module["_retro_run"]=wasmExports["b"];');
   assert.ok(!abi.dolphinMissing.includes('BootDisc'));
   assert.ok(abi.libretroMissing.includes('retro_run'));

@@ -16,7 +16,8 @@ export function emulatorAssets() {
       routes.set('/data/' + path, 'vendor/emulatorjs/data/' + path);
   }
   for (const path of readdirSync('emulatorjs-build/dolphin-webgpu', {recursive:true})) {
-    if (path.endsWith('.js')) routes.set('/data/cores/dolphin-webgpu/' + path, 'emulatorjs-build/dolphin-webgpu/' + path);
+    if (path.endsWith('.js') || path === 'region-policy.wasm')
+      routes.set('/data/cores/dolphin-webgpu/' + path, 'emulatorjs-build/dolphin-webgpu/' + path);
   }
   routes.set('/data/src/emulator.js', 'emulatorjs-build/emulator.js');
   routes.set('/data/src/GameManager.js', 'emulatorjs-build/GameManager.js');

@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { read, modules } from './host-sources.mjs';
 import { stageReplay } from './stage-replay.mjs';
+import { regionAssets } from './region-assets.mjs';
 
 execFileSync('python3', ['-B', 'scripts/stage_sources.py', 'browser'], {stdio:'inherit'});
 
@@ -17,3 +18,7 @@ for (const path of modules) {
   writeFileSync(dst, read(path));
 }
 stageReplay(out);
+for (const [path, bytes] of regionAssets()) {
+  mkdirSync(dirname(out + path), {recursive:true});
+  writeFileSync(out + path, bytes);
+}

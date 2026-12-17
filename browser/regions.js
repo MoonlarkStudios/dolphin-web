@@ -9,8 +9,8 @@ import {probeWasmFeatures} from './devices/wasm-feature-probe.js';
 import {regionSession} from './region-session.js';
 import {createRegionQueue} from './region-queue.js';
 
-async function policy() {
-  const response = await fetch(new URL('./region-policy.wasm', import.meta.url));
+async function policy(signal) {
+  const response = await fetch(new URL('./region-policy.wasm', import.meta.url), {signal});
   if (!response.ok) throw Error('Region policy unavailable');
   const {instance} = await WebAssembly.instantiateStreaming(response, {});
   return instance.exports.region_bytes;
@@ -19,13 +19,23 @@ async function policy() {
 // Compile only the mounted file against this live engine. There is deliberately
 // no persistent cache or loader. The CPU owns installation and revalidation.
 export function beginRegions(core, file, busy) {
-  return regionSession(busy, async (signal, access) => {
-    if (!probeWasmFeatures().tailCall) return;
+  return beginRegionPlan(core, busy, async signal => {
     const discKey = await readDiscKeyFromFile(file);
     if (!discKey || signal.aborted) return;
-    const quote = await policy();
+    return {discKey, plan:await planDiscInWorker(file)};
+  });
+}
+
+// The host owns discovery and disc access. Both hosts share translation,
+// memory limits, compilation identity and the same CPU install queue.
+export function beginRegionPlan(core, busy, prepare) {
+  return regionSession(busy, async (signal, access) => {
+    if (!probeWasmFeatures().tailCall) return;
+    const quote = await policy(signal);
     signal.throwIfAborted();
-    const plan = await planDiscInWorker(file);
+    const result = await prepare(signal);
+    if (!result) return;
+    const {discKey, plan} = result;
     await access();
     if (!core._DolphinWeb_AotRamReady()) return;
     const keyParts = coreAotKeyParts(core);

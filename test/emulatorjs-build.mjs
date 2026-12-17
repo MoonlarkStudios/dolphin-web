@@ -101,3 +101,57 @@ test('even an early checkout failure invalidates the previous guest profile', t 
   assert.match(result.stderr, /Expected EmulatorJS/);
   assert.equal(existsSync(join(guest, 'digests.json')), false);
 });
+
+test('the staged module worker discovers code through logical mounted volume reads', async t => {
+  const {Worker} = await import('node:worker_threads');
+  const {pathToFileURL} = await import('node:url');
+  const {regionAssets} = await import('../scripts/region-assets.mjs');
+  const {planMountedDisc} = await import('../emulatorjs/region-volume.js');
+  const folder = fixture(t);
+  mkdirSync(join(folder, 'devices'));
+  writeFileSync(join(folder, 'package.json'), '{"type":"module"}');
+  for (const [name, body] of regionAssets()) writeFileSync(join(folder, name), body);
+  const source = pathToFileURL(join(folder, 'region-planner.js'));
+  const spawn = () => {
+    const child = new Worker(new URL('data:text/javascript,' + encodeURIComponent(`
+      import {parentPort} from 'node:worker_threads';
+      globalThis.self = {postMessage:data => parentPort.postMessage(data)};
+      await import(${JSON.stringify(source.href)});
+      parentPort.on('message', data => self.onmessage({data}));
+    `)));
+    const worker = {
+      terminate:() => child.terminate(),
+      postMessage:(data, transfer) => child.postMessage(data, transfer)
+    };
+    child.on('message', data => worker.onmessage({data}));
+    child.on('error', error => worker.onerror(error));
+    return worker;
+  };
+  // A synthetic disc with a single executable section and two PPC opcodes.
+  const image = new Uint8Array(0x5000);
+  const words = new DataView(image.buffer);
+  image.set(new TextEncoder().encode('TEST01'));
+  words.setUint32(0x1c, 0xc2339f3d);
+  words.setUint32(0x420, 0x3000);
+  words.setUint32(0x424, 0x4000);
+  words.setUint32(0x428, 12);
+  words.setUint32(0x3000, 0x100);
+  words.setUint32(0x3048, 0x80004000);
+  words.setUint32(0x3090, 8);
+  words.setUint32(0x30e0, 0x80004000);
+  words.setUint32(0x3100, 0x38600001);
+  words.setUint32(0x3104, 0x4e800020);
+  const reads = [];
+  const core = {
+    HEAPU8:new Uint8Array(0x5000), _GetDataSize:() => image.length, _malloc:() => 64, _free() {},
+    _ReadDisc(offset, length, pointer) {
+      reads.push([offset,length]);
+      this.HEAPU8.set(image.subarray(offset, offset + length), pointer);
+      return length;
+    }
+  };
+  const result = await planMountedDisc(core, new AbortController().signal, spawn, 5000);
+  assert.ok(result?.discKey && result.plan.modules.length > 0);
+  assert.equal(reads.filter(([offset, length]) => offset === 0x3000 && length === 0x108).length, 1);
+  assert.ok(reads.every(([_, length]) => length < image.byteLength));
+});
