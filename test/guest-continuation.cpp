@@ -62,6 +62,7 @@ static int RunVerifiedRegion(PowerPC::PowerPCState& state, int target, u32 index
 }
 
 #define DOLPHIN_GUEST_REGION_RFI 1
+#define DOLPHIN_GUEST_REGION_CONTINUE 1
 #define EM_ASM(...) ((void)0)
 #include "guest-continuation.h"
 

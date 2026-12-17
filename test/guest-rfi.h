@@ -4,8 +4,9 @@
 #pragma once
 #include <cstdint>
 
+#include "../compiler/runtime/region-status.h"
+
 namespace guest_rfi {
-constexpr int Completed = 9;
 
 struct Counters {
   std::uint64_t completed{}, slow{}, trapped{}, interpreted{};

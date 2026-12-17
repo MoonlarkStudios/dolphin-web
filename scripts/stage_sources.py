@@ -8,8 +8,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-# These are all the files the patches may change. Only profiling targets
-# compile from the guest subdirectory.
+# These are all the files the patches may change. The regular worker
+# shares the staged interpreter with the probes, without their defines.
 GROUPS = {
     'guest': (
         'wasm-dolphin/core/upstream/dolphin_web_core.cpp',

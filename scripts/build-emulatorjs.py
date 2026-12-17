@@ -109,6 +109,9 @@ functions += ['_GetVideoStats', '_GetCoreStatus', '_DolphinWeb_ResetPressed', '_
               '_DolphinWeb_Ready', '_DolphinWeb_SyncField', '_DolphinWeb_Profile', '_DolphinWeb_Loop',
               '_GetFrame', '_GetCoreTicksHigh', '_GetCoreTicksLow', '_GetLastLoadedCheckpointGeneration',
               '_GetLastLoadedCoreTicksHigh', '_GetLastLoadedCoreTicksLow', '_GetPpcWasmBlockRunCount']
+if not options.guest_profile:
+    # Read only through the separate metadata volume mounted by the engine.
+    functions += ['_GetDataSize', '_ReadDisc']
 methods = (out / 'runtime.txt').read_text().strip().split(',')
 methods += ['HEAP32', 'HEAPF32', 'HEAPU32', 'ccall', 'PThread']
 args += ['-sEXPORT_NAME=EJS_Runtime', '-sENVIRONMENT=web,worker',
@@ -140,8 +143,8 @@ if options.hosts:
             f'OBJDIR={service}', cwd=ra)
         args[args.index(str(probes / audio))] = str(service / audio)
         (folder / 'service.rsp').write_text(shlex.join(args) + '\n')
+stage_sources(root, source, out, 'guest')
 if options.guest_profile:
-    stage_sources(root, source, out, 'guest')
     # Separate links keep peak LTO memory bounded on smaller build hosts.
     targets = ['dolphin_guest_standalone', 'dolphin_guest_linked']
     if options.fast:

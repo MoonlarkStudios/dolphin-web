@@ -17,11 +17,35 @@ if (typeof document !== 'undefined') {
       if (worker && ready) runtime._DolphinWeb_Loop(2);
     };
     if (worker) document.addEventListener('visibilitychange', resetClock);
+
+    // Only the regular worker has the mounted-volume reader and the
+    // CPU-published progress hook. Probe workers own a separate session.
+    let regions;
+    if (worker && runtime._DolphinWeb_RegionTransfers) {
+      runtime.dolphinRegions = () => ({
+        ...(regions?.metrics() ?? {state:retired ? 'closed' : 'preparing'}),
+        chained:retired ? 0 : runtime._DolphinWeb_RegionTransfers()
+      });
+    }
+    async function prepareRegions() {
+      if (!runtime.dolphinRegions) return;
+      try {
+        const data = new URL(globalThis.EJS_pathtodata, document.baseURI);
+        const path = new URL('cores/dolphin-webgpu/mounted-regions.js', data);
+        const {beginMountedRegions} = await import(path.href);
+        if (!retired) regions = beginMountedRegions(runtime);
+      } catch {
+        // Local policy or planner unavailable. Keep playing cached blocks.
+        if (!retired) regions = {metrics:() => ({state:'fallback'})};
+      }
+    }
     // A dead replay worker cannot service the guest. Never wait for a
     // field or a proxy on this terminal path. Only a fresh page can boot.
     runtime.retireDolphin = () => {
       if (retired) return;
       retired = true;
+      regions?.close?.();
+      regions = undefined;
       cancelBoot?.(Error('Dolphin instance retired'));
       ready = play = false;
       document.removeEventListener('visibilitychange', resetClock);
@@ -98,6 +122,8 @@ if (typeof document !== 'undefined') {
           throw Error('Could not start the RetroArch worker');
         }
         ready = true;
+        // Neither planning nor installation may hold up first gameplay.
+        void prepareRegions();
         if (play) resumeMainLoop();
         return result;
       })();
