@@ -85,8 +85,11 @@ async function nativeReplay(env, mask) {
         if (e.code !== 'ENOENT' && e.code !== 'ESRCH') error = e;
       }
     }, 250);
-    const [code] = await once(child, 'close');
-    if (code !== 0 || error || polls < 4) throw error ?? Error('Missing native run or CPU affinity');
+    const [code, signal] = await once(child, 'close');
+    if (error) throw error;
+    if (code !== 0)
+      throw Error(`Native Dolphin stopped (exit ${code}, signal ${signal}, ${polls} affinity samples)`);
+    if (polls < 4) throw Error(`Insufficient native CPU affinity samples (${polls} of 4)`);
     return {target:'desktop', cpusAllowedList:mask, polls, data:desktopProfile(stdout)};
   } finally {
     clearInterval(timer);
