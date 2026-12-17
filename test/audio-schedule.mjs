@@ -1,7 +1,8 @@
 // Playwright only. Observe the linked driver's Web Audio schedule without
 // connecting another output, polling the core or retaining sample buffers.
 export function observeAudioSchedule() {
-  const intervals = [];
+  const schedules = new WeakMap();
+  window.scheduledAudio = context => schedules.get(context) ?? [];
   const byNode = new WeakMap();
   const proto = AudioBufferSourceNode.prototype;
   const {start, stop} = proto;
@@ -14,7 +15,8 @@ export function observeAudioSchedule() {
       const length = Math.min(duration ?? Infinity, this.buffer.duration - offset) / this.playbackRate.value;
       const item = {at, end:at + length, queued:now, signal:this.buffer.getChannelData(0).some(x => Math.abs(x) > 1e-5)};
       byNode.set(this, item);
-      intervals.push(item);
+      if (!schedules.has(this.context)) schedules.set(this.context, []);
+      schedules.get(this.context).push(item);
     }
     return result;
   };
@@ -52,7 +54,7 @@ export function observeAudioSchedule() {
       const to = context.currentTime;
       if (!stateQueries) throw Error('No OpenAL source state queries observed');
       return {from, to, before, after:snapshot(), stateQueries,
-        intervals:intervals.filter(r => r.at < to && r.end > from && r.end > r.at)};
+        intervals:window.scheduledAudio(context).filter(r => r.at < to && r.end > from && r.end > r.at)};
     };
   };
 }

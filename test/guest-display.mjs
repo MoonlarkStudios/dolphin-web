@@ -4,19 +4,19 @@ import {queueSummary} from './display-queue.mjs';
 
 // Match the worker's epoch timestamps to the emulation thread's Chromium
 // trace clock. Use one page mark at either end to check for clock drift.
-export function fieldWindow(marks, start, finish) {
+export function fieldWindow(marks, start, finish, scope = 'display') {
   function stamp(...names) {
     const matched = marks.filter(mark => names.includes(mark.name));
     if (matched.length !== 1 || !Number.isSafeInteger(matched[0].ts))
-      throw Error('Missing or duplicate presentation clock mark');
+      throw Error('Missing or duplicate ' + scope + ' clock mark');
     return matched[0].ts / 1000;
   }
-  const a = stamp('dolphin.display.start'), b = stamp('dolphin.display.finish');
+  const a = stamp('dolphin.' + scope + '.start'), b = stamp('dolphin.' + scope + '.finish');
   const first = stamp('dolphin.break.0', 'dolphin.field.0');
   const last = stamp('dolphin.break.1440', 'dolphin.field.1440');
   const offset = start - a, driftMs = Math.abs(finish - b - offset);
   if (!Number.isFinite(driftMs) || driftMs > 1 || !(a < first && first < last && last < b))
-    throw Error('Guest and presentation clocks disagree');
+    throw Error('Guest and ' + scope + ' clocks disagree');
   return {from:first + offset, to:last + offset, driftMs};
 }
 

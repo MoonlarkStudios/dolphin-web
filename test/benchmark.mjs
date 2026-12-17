@@ -16,6 +16,7 @@ import { parseGuestSymbols } from './guest-cpu.mjs';
 import { beginGuestTrace } from './guest-trace.mjs';
 import {withGuestScheduler} from './guest-scheduler.mjs';
 import {traceDisplay} from './guest-display.mjs';
+import {traceAudio, observeContinuityController, observeContinuityWorklet} from './audio-continuity.mjs';
 import {queueMode, traceQueue} from './display-queue.mjs';
 import {traceMixer} from './audio-mixer.mjs';
 import {traceReserve} from './audio-reserve.mjs';
@@ -78,6 +79,7 @@ if (process.env.BENCH_SCHEDULER !== undefined && (!scheduling || display ||
     !(variant?.returns || variant?.unmatched ? regions === 'diagnostic' :
       regions === 'on' && ['region-fe','region-msr','region-xer','region-rfi','region-continue'].includes(variantName))))
   throw Error('Use BENCH_SCHEDULER=1 with FE, MSR, XER, RFI or continuation timing or return diagnostics without display sampling');
+const continuity = scheduling && regions === 'on' && ['region-rfi','region-continue'].includes(variantName);
 const queue = queueMode(process.env.BENCH_QUEUE, display);
 const split = process.env.BENCH_SPLIT;
 const audioStart = process.env.BENCH_AUDIO_START;
@@ -224,6 +226,7 @@ function directAssets() {
     const replay = traceQueue(source, queue, split);
     return split ? traceValidation(replay) : replay;
   });
+  if (continuity) instrument('devices/audio.js', observeContinuityController);
   if (audioStart) {
     instrument('devices/audio.js', observeController);
     instrument('runtime.js', source => {
@@ -384,7 +387,8 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const finishCpu = symbols && await beginGuestCpu(browser, cdp, symbols, target);
   const trace = traceGuest && await beginGuestTrace(browser);
   const screen = display && await traceDisplay(page, trace);
-  const finishTrace = screen ? screen.finish : trace;
+  const output = continuity && await traceAudio(page, trace, browserHost);
+  const finishTrace = screen?.finish ?? output?.finish ?? trace;
   const readAudio = () => page.evaluate(() => {
     const player = document.querySelector('#view iframe').contentWindow;
     return {...player.audioStartup(), mixer:player.mixerStartup};
@@ -394,6 +398,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
     const bytes = await document.querySelector('#state').files[0].arrayBuffer();
     if (new TextDecoder().decode(new Uint8Array(bytes, 0, 6)) !== window.scene.gameId)
       throw Error('Checkpoint is for another game');
+    window.beginAudioWindow?.();
     await window.scene.restore(bytes);
   });
   if (!guest) await page.waitForTimeout(5000);
@@ -412,6 +417,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const metrics = scheduling ? await withGuestScheduler(browser, capture) : guest ? await capture() :
     await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
+  if (output) metrics.profile.continuity = output.summary();
   if (workerRegions) {
     metrics.profile.presentation = summarizePresentation(metrics.profile.presentation);
     metrics.profile.audio = summarizeAudio(metrics.profile.audio);
@@ -461,8 +467,9 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
 
 async function run(target) {
   // Chromium fetches AudioWorklet modules outside the Playwright route.
-  const transform = audioStart && ((route, body) => route === '/player/devices/audio-worklet-processor.js'
-    ? observeWorklet(body.toString()) : body);
+  const observe = continuity ? observeContinuityWorklet : audioStart && observeWorklet;
+  const transform = observe && ((route, body) => route === '/player/devices/audio-worklet-processor.js'
+    ? observe(body.toString()) : body);
   const server = await (workerRegions ? serveWorkerRegions() : renderers.has(target) ? serveEmulatorJS() :
     serve(0, {direct:target === 'direct', regions:directRegions, transform}));
   let browser, timer;
