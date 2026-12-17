@@ -8,14 +8,15 @@ function(add_guest_worker target directory response)
   target_compile_definitions(${target} PRIVATE DOLPHIN_GUEST_PROFILE)
   target_include_directories(${target} PRIVATE "${RETRO_ROOT}/test")
 endfunction()
-add_guest_worker(dolphin_guest_linked "${guest}" "${frontend}")
+set(guest_frontend "${guest}/frontend.rsp")
+add_guest_worker(dolphin_guest_linked "${guest}" "${guest_frontend}")
 
 # Optional comparisons. Keep the transition counters out of BOTH timed
 # executables. The fork supplies the direct callback arm and its inline hint.
-add_guest_worker(dolphin_guest_direct "${guest}/direct" "${frontend}")
+add_guest_worker(dolphin_guest_direct "${guest}/direct" "${guest_frontend}")
 target_compile_options(dolphin_guest_direct PRIVATE
   -UDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH -DDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH=1)
-add_guest_worker(dolphin_guest_transitions "${guest}/transitions" "${frontend}")
+add_guest_worker(dolphin_guest_transitions "${guest}/transitions" "${guest_frontend}")
 target_compile_definitions(dolphin_guest_transitions PRIVATE DOLPHIN_GUEST_TRANSITIONS)
 
 # Take the switches from the matching direct build, including its guest
