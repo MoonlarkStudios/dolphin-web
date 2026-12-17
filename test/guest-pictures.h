@@ -5,6 +5,11 @@
 #include <atomic>
 #include <vector>
 #include "guest-replay.h"
+#ifdef DOLPHIN_GUEST_REGION_UNMATCHED
+#include "guest-xfb.h"
+#include "Core/HW/GPFifo.h"
+#include "VideoCommon/BPMemory.h"
+#endif
 
 struct DolphinWebHarnessSwapEntry;
 extern "C" {
@@ -40,12 +45,42 @@ static u32 target = 0;
 static std::array<u32, fields + 1> targets{};
 static std::vector<u32> swap_copies;
 
+#ifdef DOLPHIN_GUEST_REGION_UNMATCHED
+static guest_xfb::Trace xfb_trace;
+static guest_xfb::Scanout scan;
+
+// BPStructs triggers after_frame_event inside RunFifo, before the video
+// thread retires this chunk. The other event source, state re-display,
+// precedes the harness enable on our single restore.
+static void copied(Core::System& system) {
+  const auto index = copies.fetch_add(1, std::memory_order_relaxed);
+  if (!DolphinWeb_HarnessSwapsEnabled()) return;
+  const u32 address = bpmem.copyTexDest << 5;
+  auto& memory = system.GetMemory();
+  const auto* base = address < memory.GetRamSizeReal() ? memory.GetRAM() + address : nullptr;
+  xfb_trace.copy(index, base, system.GetFifo().GpuChunksConsumed() + 1);
+}
+#endif
+
 static void scanout(const std::uint8_t* xfb, u32 width, u32 stride, u32 height) {
   if (!enabled) return;
   const bool same = previous.xfb == xfb && previous.width == width &&
                     previous.stride == stride && previous.height == height;
   target = previous.xfb && xfb ? (same ? 2 : 1) : 0;
   previous = {xfb, width, stride, height};
+#ifdef DOLPHIN_GUEST_REGION_UNMATCHED
+  auto& system = Core::System::GetInstance();
+  auto& fifo = system.GetFifo();
+  const auto pending = fifo.GpuCatchUpTargetAndDistance();
+  // The CPU cannot submit while sampling. Bracket the pending byte count
+  // with two reads of the retired chunk count. Allow one extra chunk for
+  // the gap between distance decrement and retirement publication.
+  constexpr u32 size = GPFifo::GATHER_PIPE_SIZE;
+  scan = {};
+  if (system.IsDualCoreMode() && !fifo.UseDeterministicGPUThread() && pending.pending_bytes % size == 0)
+    scan = {DolphinWeb_HarnessViSinceBoot(), xfb, pending.target,
+            fifo.GpuChunksConsumed() + pending.pending_bytes / size + 1};
+#endif
 }
 
 // ViSwap fires this even when the presenter skips a duplicate. The
@@ -54,6 +89,10 @@ static void scanout(const std::uint8_t* xfb, u32 width, u32 stride, u32 height) 
 static void before_present(const PresentInfo& info) {
   if (info.reason == PresentInfo::PresentReason::Immediate || !DolphinWeb_HarnessSwapsEnabled()) return;
   const u32 head = DolphinWeb_HarnessSwapRingHead();
+#ifdef DOLPHIN_GUEST_REGION_UNMATCHED
+  if (head < xfb_trace.capacity)
+    xfb_trace.consumed[head] = Core::System::GetInstance().GetFifo().GpuChunksConsumed();
+#endif
   if (head < swap_copies.size()) swap_copies[head] = copies.load(std::memory_order_relaxed);
 }
 #endif
@@ -62,7 +101,11 @@ static void boot() {
   enabled = EM_ASM_INT({ return globalThis.dolphinPictures === true ? 1 : 0; });
   if (!enabled) return;
   static auto hook = Core::System::GetInstance().GetVideoEvents().after_frame_event.Register(
+#ifdef DOLPHIN_GUEST_REGION_UNMATCHED
+      copied);
+#else
       [](Core::System&) { copies.fetch_add(1, std::memory_order_relaxed); });
+#endif
 #ifdef DOLPHIN_GUEST_REGION_FE
   // Allocate once before installing the hook. Keep the first swap as
   // a baseline, and leave a missing observation distinguishable from 0.
@@ -78,6 +121,9 @@ static void restore() {
   previous = {};
   target = 0;
 #endif
+#ifdef DOLPHIN_GUEST_REGION_UNMATCHED
+  xfb_trace.origin = copies.load(std::memory_order_relaxed);
+#endif
   DolphinWeb_HarnessSwapsEnable(1);
   DolphinWeb_HarnessEnable(1);
 }
@@ -85,6 +131,10 @@ static void restore() {
 static void boundary(unsigned index) {
   if (!enabled) return;
 #ifdef DOLPHIN_GUEST_REGION_FE
+#ifdef DOLPHIN_GUEST_REGION_UNMATCHED
+  xfb_trace.scans[index] = scan;
+  scan = {};
+#endif
   targets[index] = target;
   target = 0;
 #endif
@@ -116,6 +166,14 @@ static void finish() {
      end, DolphinWeb_HarnessSwapRingCapacity());
 #ifdef DOLPHIN_GUEST_REGION_FE
   if (end <= swap_copies.size()) {
+#ifdef DOLPHIN_GUEST_REGION_UNMATCHED
+    if (xfb_trace.finish(swap_copies.data(), end)) {
+      EM_ASM({
+        const t = $0 >>> 2;
+        globalThis.dolphinPictureTrace.xfb = Array.from(HEAPU32.subarray(t, t + $1));
+      }, xfb_trace.rows.data(), sizeof(xfb_trace.rows) / sizeof(u32));
+    }
+#endif
     EM_ASM({
       const t = $0 >>> 2;
       const c = $2 >>> 2;

@@ -30,6 +30,7 @@ test('mixer distinguishes fresh input, rewinds and stale slots across restores',
   t => runFixture(t, 'mixer-provenance', ['-pthread']));
 test('field control drains both slots and fences guest stops before resuming',
   t => runFixture(t, 'field-control', ['-pthread']));
+test('XFB scanouts bracket queued copies across swap boundaries', t => runFixture(t, 'guest-xfb'));
 test('JIT emission counts stay on the guest thread and retain large totals',
   t => runFixture(t, 'guest-emission', ['-pthread']));
 test('block transitions exclude misses and preserve guest thread ownership',
