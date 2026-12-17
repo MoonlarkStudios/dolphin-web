@@ -20,7 +20,7 @@ test('player package covers only declared frontend files and refuses replacement
   const assets = new Map([['/data/loader.js',source]]);
   bundle(out, assets);
   assert.deepEqual(JSON.parse(readFileSync(join(out, 'manifest.json'))), {
-    version:'4.2.3-2', files:{'data/loader.js':'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'}
+    version:'4.2.3-3', files:{'data/loader.js':'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'}
   });
   assert.equal(readFileSync(join(out, 'data/loader.js'), 'utf8'), 'abc');
   assert.throws(() => bundle(out, assets), /EEXIST/);

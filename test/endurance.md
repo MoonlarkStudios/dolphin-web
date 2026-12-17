@@ -1,13 +1,13 @@
 # Continuous EmulatorJS gameplay
 
 Run from a matching checkout with Playwright Chromium installed and an
-immutable regular 4.2.3-2 bundle, such as the directory staged for ROMD.
+immutable regular 4.2.3-3 bundle, such as the directory staged for ROMD.
 Keep media, saves and reports private. Use the raw Dolphin checkpoint from
 the comparison suite. EmulatorJS `.state` exports already contain frontend
 headers and cannot be passed as raw payloads.
 
 ```sh
-export ENDURANCE_BUNDLE=/private/4.2.3-2
+export ENDURANCE_BUNDLE=/private/4.2.3-3
 export GAMECUBE_DISC=/private/disc.iso
 export GAMECUBE_STATE=/private/checkpoint.sav
 export DOLPHIN_LINUX_GPU=1

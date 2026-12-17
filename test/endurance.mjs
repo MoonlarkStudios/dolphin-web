@@ -37,7 +37,7 @@ export function release(directory) {
   }
   const manifest = readFileSync(regularFile('manifest.json'));
   const {version, files} = JSON.parse(manifest);
-  if (version !== '4.2.3-2' || !files?.[core]) throw Error('Expected optimized EmulatorJS 4.2.3-2');
+  if (version !== '4.2.3-3' || !files?.[core]) throw Error('Expected optimized EmulatorJS 4.2.3-3');
   const routes = new Map([['/', 'emulatorjs/index.html'], ['/player.js', 'emulatorjs/player.js']]);
   for (const [name, hash] of Object.entries(files)) {
     const metadata = /^(?:sources\.json|licenses\/[a-z0-9-]+\.txt)$/.test(name);

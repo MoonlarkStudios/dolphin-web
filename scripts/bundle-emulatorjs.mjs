@@ -8,7 +8,7 @@ import {pathToFileURL} from 'node:url';
 import {inspectRetroArch} from './emulatorjs.mjs';
 import {emulatorAssets} from './serve-emulatorjs.mjs';
 
-const version = '4.2.3-2';
+const version = '4.2.3-3';
 
 // Reject links anywhere in the source path, including parent directories.
 // Use the same open file for validation and copying of the release bytes.

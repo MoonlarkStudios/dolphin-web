@@ -13,6 +13,8 @@ namespace dolphin_web
 template <typename Record, typename Op, typename Release = decltype(&std::free)>
 inline void ReplaceCommand(Record& slot, const Record& next, Op bind_group, Release release = std::free)
 {
+  static_assert(sizeof(slot.arg.u[1]) >= sizeof(std::uintptr_t),
+                "Bind-group descriptions require a complete pointer in one command word");
   if (slot.op == static_cast<std::uint32_t>(bind_group))
     release(reinterpret_cast<void*>(static_cast<std::uintptr_t>(slot.arg.u[1])));
   slot = next;
