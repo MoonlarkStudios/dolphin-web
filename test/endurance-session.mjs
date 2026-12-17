@@ -117,6 +117,7 @@ export function startGameplay(windowCount) {
     for (const item of list) if (item.end > to) list[keep++] = item;
     list.length = keep;
   };
+  window.audioRestoreBaseline?.(before.sound);
   prune(before.sound);
   probe('button', () => m.simulateInput(0, 8, 1));
   let lastChange = start, nextSecond = 1;
@@ -145,6 +146,7 @@ export function startGameplay(windowCount) {
     const seconds = (after.at - before.at) / 1000;
     const intervals = window.scheduledAudio(audio);
     const coverage = probe('schedule', () => window.enduranceCoverage({from:before.sound, to:after.sound, intervals}));
+    const trace = index === 0 ? window.finishAudioRestore?.(after.sound) : undefined;
     prune(after.sound);
     const driver = {};
     for (const key of ['submitted','rejected','restarts','resets','suspended'])
@@ -156,6 +158,7 @@ export function startGameplay(windowCount) {
       input:{a:after.a, x:after.x, expectedX:128 + direction * 101},
       video:{samples, changes, longestUnchangedMs:Math.round(Math.max(longest, after.at - lastChange))},
       ...(display && {display:display.finishWindow()}),
+      ...(trace && {trace}),
       audio:{...coverage, driver}
     };
     if (index + 1 === windowCount) {

@@ -16,7 +16,7 @@ function toggle(name, value = '0') {
 }
 
 export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUNDLE:bundle,
-  ENDURANCE_DISPLAY:display,
+  ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace,
   ENDURANCE_SECONDS:duration = '1800', ENDURANCE_SEGMENT_SECONDS:segment = duration}) {
   if (!bundle || !save || !/\.(iso|gcm|rvz)$/i.test(disc ?? ''))
     throw Error('Set ENDURANCE_BUNDLE, GAMECUBE_DISC (ISO/GCM/RVZ) and GAMECUBE_STATE (raw save)');
@@ -26,7 +26,8 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   const segmentSeconds = Number(segment);
   if (!Number.isInteger(segmentSeconds) || segmentSeconds < 30 || segmentSeconds % 30 || seconds % segmentSeconds)
     throw Error('ENDURANCE_SEGMENT_SECONDS must divide ENDURANCE_SECONDS in multiples of 30');
-  return {disc, save, bundle, seconds, segmentSeconds, display:toggle('ENDURANCE_DISPLAY', display)};
+  return {disc, save, bundle, seconds, segmentSeconds, display:toggle('ENDURANCE_DISPLAY', display),
+    audioTrace:toggle('ENDURANCE_AUDIO_TRACE', audioTrace)};
 }
 
 // Only public bundle files and the normal demo entry point go on loopback.
@@ -192,8 +193,10 @@ async function run(browser, url, config, emit, diagnostic) {
       ...(process.platform === 'linux' && rss(processInfo))};
   };
   await page.addInitScript(observeAudioSchedule);
-  // Reduce in the page so CDP never retains or transfers a run's audio trace.
+  // Ordinary playback transfers only aggregate coverage. An explicit restore
+  // trace also transfers bounded timing data from the first window.
   await page.addInitScript({content:'window.enduranceCoverage = ' + audioCoverage.toString()});
+  const audioTrace = config.audioTrace ? await import('./audio-restore.mjs') : undefined;
   if (config.display) await page.addInitScript({
     content:'window.EJS_dolphinDiagnostics = true; window.enduranceDisplay = ' + observeDisplay.toString()
   });
@@ -211,12 +214,12 @@ async function run(browser, url, config, emit, diagnostic) {
   }, null, {timeout:180000, polling:500});
   const playback = (seconds, report, segment) => {
     diagnostic.segment = segment;
-    return playFromSave({page, config, diagnostic, memory, verify}, seconds, report);
+    return playFromSave({page, config, diagnostic, memory, verify, audioTrace}, seconds, report);
   };
   if (!await measurePlayback(config, playback, emit)) process.exitCode = 1;
 }
 
-async function playFromSave({page, config, diagnostic, memory, verify}, seconds, emit) {
+async function playFromSave({page, config, diagnostic, memory, verify, audioTrace}, seconds, emit) {
   verify();
   diagnostic.stage = 'restore';
   delete diagnostic.index;
@@ -226,6 +229,7 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
     document.body.append(Object.assign(document.createElement('input'), {type:'file', hidden:true, id:'save'}));
   });
   await page.locator('#save').setInputFiles(config.save);
+  if (audioTrace) await audioTrace.observeAudioRestore(page);
   await page.evaluate(restoreGame, config.display);
   verify();
   diagnostic.stage = 'baseline';
@@ -236,7 +240,9 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
     verify();
     diagnostic.stage = 'playback';
     diagnostic.index = i + 1;
-    const row = await page.evaluate(index => window.enduranceWindow(index), i);
+    const {trace, ...row} = await page.evaluate(index => window.enduranceWindow(index), i);
+    if (audioTrace && i === 0) row.audio.restore = audioTrace.audioRestoreReport(trace, row.audio);
+    else if (trace !== undefined) throw Error('Unexpected restore audio trace');
     diagnostic.stage = 'memory';
     Object.assign(row.memory, await memory());
     verify();
@@ -260,7 +266,8 @@ async function main() {
   try {
     browser = await chromium.launch(chromiumOptions());
     emit({event:'start', version, manifestSha256, browser:browser.version(), seconds:config.seconds,
-      segmentSeconds:config.segmentSeconds, ...(config.display && {display:true})});
+      segmentSeconds:config.segmentSeconds, ...(config.display && {display:true}),
+      ...(config.audioTrace && {audioTrace:true})});
     // Page timers cannot interrupt a stuck synchronous Wasm call.
     diagnostic.stage = 'boot';
     await Promise.race([run(browser, server.url, config, emit, diagnostic), new Promise((_, reject) => {

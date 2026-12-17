@@ -46,6 +46,8 @@ did not finish.
   gaps, non-silent buffers and OpenAL counters. A buffer spanning a boundary
   contributes to both windows. Gap lengths are clipped at the boundary.
   The schedule cannot establish speaker output or audible quality.
+  Use the separate [restore trace](audio-restore.md) to investigate gaps
+  before and after the first window begins.
 - Memory values are bytes. CDP measures the main isolate and its backing
   storage. Linux renderer RSS includes all renderer processes, including
   shared pages. GPU process RSS measures host memory. Keep these series

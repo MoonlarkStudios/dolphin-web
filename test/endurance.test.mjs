@@ -17,6 +17,9 @@ test('one 30-minute session by default and explicit shorter smoke durations', ()
   assert.equal(options(env).display, false);
   assert.equal(options({...env, ENDURANCE_DISPLAY:'1'}).display, true);
   assert.throws(() => options({...env, ENDURANCE_DISPLAY:'yes'}), /ENDURANCE_DISPLAY/);
+  assert.equal(options(env).audioTrace, false);
+  assert.equal(options({...env, ENDURANCE_AUDIO_TRACE:'1'}).audioTrace, true);
+  assert.throws(() => options({...env, ENDURANCE_AUDIO_TRACE:'yes'}), /ENDURANCE_AUDIO_TRACE/);
   assert.equal(options(env).segmentSeconds, 1800);
   assert.equal(options({...env, ENDURANCE_SECONDS:'60'}).segmentSeconds, 60);
   assert.equal(options({...env, ENDURANCE_SEGMENT_SECONDS:'150'}).segmentSeconds, 150);
@@ -102,7 +105,7 @@ test('Linux RSS stays separate by process group and omits unavailable observatio
   assert.deepEqual(rss(processes, () => { throw Error(); }), {rendererRss:null, gpuRss:null});
 });
 
-function session({display = false, windows = 60, onTick, samplePixels} = {}) {
+function session({display = false, windows = 60, onTick, samplePixels, armAudio} = {}) {
   let clock = 0, x = 128, a = false;
   const schedule = [], heap = {allocations:0, samples:0, frees:0};
   const audio = Object.assign(new EventTarget(), {state:'running', sampleRate:48000});
@@ -164,9 +167,26 @@ function session({display = false, windows = 60, onTick, samplePixels} = {}) {
       return () => observer = undefined;
     };
   }
+  armAudio?.(win, schedule);
   const initial = runInNewContext('(' + startGameplay + ')(' + windows + ')', page);
   return {c, win, stats, initial, schedule, heap, page, audio, observing:() => !!observer};
 }
+
+test('restore trace sees expired buffers before pruning and ends at the first boundary', async () => {
+  const calls = [];
+  const s = session({windows:2, armAudio(win, schedule) {
+    schedule.push({queued:-1, at:-1, end:0, signal:true});
+    win.audioRestoreBaseline = from => calls.push([from, schedule.length]);
+    win.finishAudioRestore = to => {
+      calls.push([to, schedule.length]);
+      return {to};
+    };
+  }});
+  assert.deepEqual((await s.win.enduranceWindow(0)).trace, {to:30});
+  assert.equal((await s.win.enduranceWindow(1)).trace, undefined);
+  assert.deepEqual(calls, [[0,1], [30,30]]);
+  assert.equal(s.schedule.length, 1);
+});
 
 test('display diagnostics distinguish guest scanout, fresh tags, repeats and missing swaps', async () => {
   const captures = [];
@@ -257,6 +277,7 @@ test('continuous 1800 s, alternating SI sticks, real clock rollover and bounded 
   for (let i = 0; i < 60; ++i) {
     const row = await win.enduranceWindow(i);
     assert.equal(row.display, undefined);
+    assert.equal(row.trace, undefined);
     assert.equal(row.wallSeconds, (i + 1) * 30);
     assert.equal(row.input.x, i % 2 ? 27 : 229);
     assert.equal(row.audio.uncoveredMs, 0);
