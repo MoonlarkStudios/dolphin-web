@@ -1,6 +1,6 @@
 # wasm-dolphin/vendor/dolphin/Source/Core/AudioCommon/Mixer.cpp
 # SHA256 7971aa1fefadf8b879c1571090b716d2c35b519c2fb2491dcdc862e51803d6de
-# Direct browser probe only. Observe accepted publications and actual copied windows.
+# Direct and worker mixer probes only. Observe accepted publications and actual copied windows.
 --- a/Mixer.cpp
 +++ b/Mixer.cpp
 @@ -3,4 +3,5 @@

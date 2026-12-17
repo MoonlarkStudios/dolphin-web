@@ -1143,6 +1143,14 @@ runs only when both region and memory counters are active.
 The oracle exercises the uninstrumented path before enabling counters
 and sampling because those requests latch on the test CPU.
 
+The mode 30 chain resolver keeps allocation and full region lookup in
+`RegionChainSlow`. A hit in `RegionChainNext` must match the PC, epoch
+and fragment policy and still pass the live execution guards. This
+separates the expensive stack frame from the common path. The caller
+still invokes a Wasm table entry. In diagnostics, subtract
+`continuation.slowChains` from `regions.chained` for the number of
+successful cached transfers. Refused transfers contribute to neither.
+
 Diagnostic runs count initial and fragment entries, fragment refusals,
 first escapes, additional invocations, second escapes and additional
 entry refusals. Both invocations contribute to
@@ -1234,6 +1242,14 @@ FIFO progress. Neither sample establishes WebGPU completion or proves
 what the guest intended to display. The timed comparison rejects these
 diagnostics.
 
+Mode 29 can also [wait on that earlier sample](test/guest-handoff.h).
+There is at most one offer per scanout interval. Its target stays fixed
+at the initial submission count. Zero budget records natural progress.
+Positive budgets recheck whether the CPU must resume after each pause,
+including for a queued token or an interrupt. The policy limits requested
+time. The OS can wake late, so record actual elapsed time and overshoot
+even when the interrupt prediction never pairs.
+
 ### Restores and audio refill
 
 On an accepted restore, the [browser bridge](emulatorjs/dolphin.c)
@@ -1244,7 +1260,13 @@ window accepts only its current epoch. A paused player can use
 It confirms queue reset, without claiming a hardware fence or a visible
 new picture.
 
-Only the two region worker probes link the optional low-water
+The session's optional `resetEvents` target emits `change` after a
+reset request, a current acknowledgement or shutdown. Subscribe before
+checking the state. On each wake read the active flag and both epochs
+again. Unsubscribe on completion, cancellation or timeout. Hosts can
+poll older packages that lack the event target.
+
+Only worker probes link the optional low-water
 [refill policy](emulatorjs/platform/pacing.h). When less than a field
 is scheduled, it requests enough mixer frames to cover two fields in
 whole OpenAL packets. It includes partial packet credit in the request
@@ -1253,6 +1275,15 @@ player has no switch. The [probe](test/refill.mjs) checks policy
 selection, counts larger pulls and distinguishes time before reset,
 time to the first new packet and uncovered time after reset. Gameplay
 queue lead measures how far ahead Web Audio scheduled each buffer.
+
+The separate [worker service diagnostic](test/worker-service.h) checks
+for fresh queued input during the first 300 admissions. The worker owns
+the outstanding source-frame credit. The browser reconstructs the
+scheduled lead and partial packet without the advance, computes adaptive
+demand once, then fits the unpaid part to available slots. This avoids
+lowering demand in response to the same packet twice. Both arms use a
+dedicated archive. No mixer instrumentation or early grant enters the
+timed worker comparison.
 
 ## How to qualify a replacement
 

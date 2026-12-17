@@ -2,6 +2,202 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5P queue progress and dispatch
+
+**Keep the compiler and audio experiments opt-in.** The combined mode 30
+path used less emulation-thread CPU in 23 of 24 pairs, with a median
+change of −2.01%. The two-core worker still averaged 18.69 ms per field
+on D against a 16.68 ms budget. A short FIFO wait reduced repeats on
+the direct host but cost time in every two-core pair. The
+[ROMD player](https://github.com/MoonlarkStudios/romd/pull/278) uses
+restore notifications with the normal playback configuration.
+
+### Phase 5P method
+
+The [host suite](test/desktop/README.md#compare-direct-and-emulatorjs-region-playback)
+at `f20f5be` ran five private checkpoints in Chromium 145 on Linux with
+hardware WebGPU. Both hosts used the same input, guest clock, planning
+policy and physical cores (`2-3` or `2-5`). A launch covers 300 warmup
+and 1,440 measured fields. Only D has a second pass in reverse order.
+All 60 launches passed and the offline check reproduced the same output.
+These short runs on one machine include scheduling noise.
+
+We discarded an earlier incomplete campaign after a worklet timing
+error. A diagnostic replay found a duplicate timestamp 6.78 s before
+the restore request. The harness records boot duplicates separately,
+invalidates their slots and rejects any duplicate once armed, including
+warmup. No boot duplicates occurred in the completed matrix. The
+worker now starts its native counters before restore to avoid a
+synchronous wait during playback. See the separate profiling pairs below.
+
+The next two tables compare **guarded RFI / bounded continuation with
+cached dispatch** on normal audio (48 launches). CPU and wall are ms
+per field. Change uses unrounded CPU values. P99 is elapsed ms. Slow
+counts fields above 33.37 ms. Fresh counts guest pictures against
+1,440 for A, B and D and 720 for C and E. New canvas submissions per
+second and presenter drops include warmup. Gap columns show total
+uncovered ms from restore request to field zero and during gameplay.
+The worker measures OpenAL scheduling holes. Direct measures unfilled
+worklet frames. All 48 gameplay windows had signal. Maximum absolute
+clock drift was 10.59 ms. Panel and speaker output were
+outside the measurement.
+
+### Phase 5P EmulatorJS worker
+
+| Scene | Cores | CPU | Change | Wall | P99 | Slow | Fresh | New/s | Drops | Warmup gap | Play gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| D 1 | 2 | 14.78 / 14.81 | +0.24% | 18.97 / 18.85 | 32.26 / 30.83 | 11 / 7 | 1434 / 1434 | 43.06 / 44.20 | 40 / 39 | 4522.52 / 3763.59 | 0 / 3.77 |
+| D 1 | 4 | 14.79 / 14.49 | -2.04% | 16.69 / 16.69 | 19.74 / 19.53 | 3 / 1 | 1440 / 1440 | 54.35 / 54.74 | 9 / 10 | 1498.99 / 1375.56 | 0 / 0 |
+| D 2 | 2 | 14.74 / 14.69 | -0.29% | 18.81 / 18.53 | 32.08 / 31.44 | 8 / 8 | 1429 / 1431 | 43.42 / 44.49 | 39 / 41 | 4417.81 / 3867.94 | 10.09 / 6.10 |
+| D 2 | 4 | 14.74 / 14.46 | -1.86% | 16.68 / 16.68 | 19.10 / 19.72 | 1 / 2 | 1440 / 1440 | 54.23 / 55.26 | 11 / 7 | 1532.52 / 1446.02 | 0 / 0 |
+| A | 2 | 9.31 / 9.15 | -1.66% | 16.67 / 16.68 | 25.77 / 25.75 | 1 / 1 | 1440 / 1440 | 50.85 / 51.58 | 19 / 21 | 1992.49 / 1677.35 | 0 / 0 |
+| A | 4 | 9.37 / 9.07 | -3.26% | 16.68 / 16.69 | 20.67 / 20.87 | 0 / 2 | 1440 / 1440 | 57.62 / 57.68 | 8 / 10 | 597.55 / 613.22 | 0 / 0 |
+| B | 2 | 7.37 / 7.18 | -2.59% | 16.69 / 16.68 | 28.40 / 26.59 | 5 / 5 | 1440 / 1440 | 52.79 / 53.47 | 29 / 19 | 1272.67 / 1126.68 | 0 / 0 |
+| B | 4 | 7.29 / 7.16 | -1.76% | 16.69 / 16.68 | 24.48 / 24.61 | 3 / 4 | 1440 / 1440 | 56.13 / 56.61 | 13 / 11 | 581.51 / 491.46 | 0.29 / 0 |
+| C | 2 | 5.31 / 5.21 | -1.78% | 16.69 / 16.69 | 35.96 / 37.45 | 53 / 76 | 720 / 720 | 28.54 / 28.68 | 13 / 12 | 1113.98 / 969.51 | 0 / 0 |
+| C | 4 | 5.33 / 5.28 | -0.79% | 16.69 / 16.69 | 28.30 / 28.56 | 3 / 4 | 720 / 720 | 29.48 / 29.54 | 6 / 9 | 482.90 / 435.66 | 0 / 0 |
+| E | 2 | 10.65 / 10.35 | -2.86% | 16.75 / 16.75 | 29.96 / 29.27 | 5 / 4 | 720 / 720 | 26.18 / 27.54 | 23 / 19 | 2940.95 / 2255.67 | 12.92 / 25.32 |
+| E | 4 | 10.61 / 10.41 | -1.93% | 16.69 / 16.68 | 27.78 / 27.72 | 2 / 1 | 720 / 720 | 28.62 / 28.88 | 13 / 5 | 1154.54 / 994.68 | 0 / 0 |
+
+### Phase 5P direct browser host
+
+| Scene | Cores | CPU | Change | Wall | P99 | Slow | Fresh | New/s | Drops | Warmup gap | Play gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| D 1 | 2 | 15.39 / 14.45 | -6.09% | 18.97 / 18.46 | 30.55 / 29.80 | 5 / 9 | 1434 / 1428 | 43.21 / 45.31 | 43 / 54 | 1690.67 / 1650.67 | 0 / 0 |
+| D 1 | 4 | 14.94 / 14.51 | -2.94% | 16.68 / 16.68 | 19.14 / 19.59 | 0 / 0 | 1440 / 1440 | 53.31 / 54.91 | 56 / 33 | 989.33 / 957.33 | 0 / 0 |
+| D 2 | 2 | 14.83 / 14.54 | -1.97% | 18.80 / 18.38 | 31.39 / 30.87 | 8 / 4 | 1433 / 1436 | 43.52 / 44.72 | 54 / 75 | 1930.67 / 1621.33 | 0 / 0 |
+| D 2 | 4 | 14.90 / 14.32 | -3.83% | 16.68 / 16.68 | 19.94 / 18.96 | 0 / 0 | 1440 / 1440 | 53.72 / 54.45 | 49 / 48 | 1053.33 / 946.67 | 0 / 0 |
+| A | 2 | 9.29 / 9.04 | -2.72% | 16.68 / 16.68 | 24.77 / 24.46 | 0 / 0 | 1440 / 1440 | 49.97 / 51.28 | 65 / 65 | 1245.33 / 1149.33 | 0 / 0 |
+| A | 4 | 9.27 / 9.07 | -2.17% | 16.68 / 16.68 | 20.75 / 20.19 | 0 / 0 | 1440 / 1440 | 57.46 / 57.77 | 20 / 24 | 690.67 / 648.00 | 0 / 0 |
+| B | 2 | 7.27 / 7.24 | -0.42% | 16.68 / 16.67 | 25.18 / 27.63 | 5 / 5 | 1440 / 1440 | 52.77 / 52.84 | 75 / 74 | 944.00 / 794.67 | 0 / 0 |
+| B | 4 | 7.19 / 7.14 | -0.79% | 16.68 / 16.68 | 22.97 / 23.86 | 3 / 3 | 1440 / 1440 | 56.29 / 55.86 | 41 / 61 | 616.00 / 520.00 | 0 / 0 |
+| C | 2 | 5.33 / 5.19 | -2.58% | 16.68 / 16.68 | 36.16 / 35.39 | 63 / 46 | 720 / 720 | 28.64 / 28.94 | 41 / 33 | 840.00 / 829.33 | 0 / 0 |
+| C | 4 | 5.34 / 5.31 | -0.50% | 16.68 / 16.68 | 28.20 / 28.52 | 1 / 1 | 720 / 720 | 29.56 / 29.56 | 60 / 54 | 530.67 / 534.67 | 0 / 0 |
+| E | 2 | 10.67 / 10.33 | -3.13% | 16.74 / 16.71 | 29.00 / 27.78 | 4 / 3 | 720 / 720 | 28.12 / 28.74 | 33 / 43 | 696.00 / 549.33 | 0 / 0 |
+| E | 4 | 10.68 / 10.35 | -3.03% | 16.68 / 16.68 | 28.32 / 27.48 | 1 / 1 | 720 / 720 | 29.63 / 29.71 | 22 / 18 | 306.67 / 266.67 | 0 / 0 |
+
+### Indirect dispatch
+
+A mode 30 [cache hit](emulatorjs/patches/CachedInterpreter.cpp.patch) can now return without
+reserving a stack frame for allocation or full lookup. Live state
+checks remain. The outer Wasm call is still indirect. The timings
+include bounded continuation and direct fragment entry, so they cannot
+isolate the cache change. The linked helper grew from 1,235 to 1,488
+bytes. The two separate D diagnostics counted the following successful
+chain transfers. A hit is a success that bypassed the slow resolver.
+
+| Cores | Total | Hits | Slow | Hit rate | Second escapes / additional calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2 | 320,627,300 | 319,984,116 | 643,184 | 99.80% | 4,257,274 / 23,825,710 |
+| 4 | 320,108,487 | 319,461,691 | 646,796 | 99.80% | 4,278,941 / 23,743,724 |
+
+Across the two narrow D passes, the worker averaged 18.89 / 18.69 ms
+with 17 / 15 repeats in 2,880 fields. Direct averaged 18.88 / 18.43 ms
+with 13 / 16 repeats. All other normal-audio pairs reached the fresh
+picture target. The block cache miss handler consumed at most 0.28%
+of elapsed time on D. B had the largest median share at 1.40%. These
+figures exclude subsequent asynchronous compilation and execution.
+
+### Waiting for the software FIFO
+
+The separate [mode 29 replay](test/guest-handoff.h) offered the video
+thread time to retire a fixed backlog eight guest half-lines before VI.
+The baseline observed the queue without waiting. The treatment allowed
+250 µs in requests up to 50 µs. We reversed the order in the second
+and third two-core pairs.
+
+| D pass | Cores | Repeats, control / wait | Wall ms per field, control / wait |
+| --- | ---: | ---: | ---: |
+| 1 | 2 | 7 / 1 | 18.983 / 19.601 |
+| 2 | 2 | 4 / 2 | 19.084 / 19.315 |
+| 3 | 2 | 6 / 3 | 19.104 / 19.534 |
+| 4 | 2 | 5 / 2 | 19.059 / 19.386 |
+| 1 | 4 | 0 / 0 | 16.684 / 16.686 |
+
+On two cores repeats fell from 22 to 8 in 5,760 fields per arm.
+Slow fields rose from 22 to 26. In 25 attempted waits, 16 advanced
+the FIFO, 12 timed out and 13 were interrupted. None reached the
+target by VI. Requests totaled 2.16 ms, with 14.31 ms elapsed and a
+1.78 ms maximum wait. The observed wall penalty across the runs was
+much larger than the waits themselves. The set of eligible intervals
+also changed from 39 to 25. No four-core interval qualified. This is
+evidence about software queue progress only. It cannot establish GPU
+completion or explain the full difference in elapsed time.
+
+### Worker audio after restore
+
+The 12 extra guarded RFI launches pair **normal / low-water** refill
+with their existing controls. Boosts counts larger pulls in the
+treatment. First is the delay from reset to the first packet. Startup
+is all uncovered time from reset to field zero. Gameplay and Longest
+are total and maximum gameplay gaps. Lead P95 measures how far ahead
+the worker scheduled buffers. Wall is per field. Times are ms. Missed
+counts pictures below target.
+
+| Scene | Cores | Boosts | First | Startup | Gameplay | Longest | Lead P95 | Wall | Missed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| D 1 | 2 | 96 | 0.00 / 0.00 | 4410.49 / 4226.68 | 0.00 / 1.31 | 0.00 / 1.31 | 43.32 / 43.32 | 18.97 / 18.91 | 6 / 9 |
+| D 1 | 4 | 30 | 10.67 / 0.00 | 1442.90 / 1478.82 | 0.00 / 0.00 | 0.00 / 0.00 | 42.59 / 44.19 | 16.69 / 16.69 | 0 / 0 |
+| D 2 | 2 | 102 | 0.00 / 0.00 | 4328.42 / 4177.63 | 10.09 / 18.58 | 10.09 / 16.62 | 43.39 / 43.54 | 18.81 / 18.61 | 11 / 10 |
+| D 2 | 4 | 36 | 0.00 / 0.00 | 1475.48 / 1404.95 | 0.00 / 0.00 | 0.00 / 0.00 | 43.17 / 42.81 | 16.68 / 16.69 | 0 / 0 |
+| A | 2 | 56 | 0.00 / 10.67 | 1901.79 / 1694.55 | 0.00 / 0.00 | 0.00 / 0.00 | 43.10 / 43.17 | 16.67 / 16.68 | 0 / 0 |
+| A | 4 | 10 | 0.00 / 0.00 | 550.02 / 585.00 | 0.00 / 0.00 | 0.00 / 0.00 | 43.25 / 42.23 | 16.68 / 16.68 | 0 / 0 |
+| B | 2 | 34 | 10.67 / 0.00 | 1203.23 / 1274.27 | 0.00 / 0.00 | 0.00 / 0.00 | 44.12 / 44.41 | 16.69 / 16.69 | 0 / 0 |
+| B | 4 | 9 | 0.00 / 0.00 | 523.54 / 529.05 | 0.29 / 0.00 | 0.29 / 0.00 | 42.38 / 43.10 | 16.69 / 16.68 | 0 / 0 |
+| C | 2 | 12 | 0.00 / 0.00 | 1036.70 / 1043.74 | 0.00 / 0.00 | 0.00 / 0.00 | 42.45 / 42.59 | 16.69 / 16.68 | 0 / 0 |
+| C | 4 | 1 | 0.00 / 0.00 | 423.98 / 440.45 | 0.00 / 0.00 | 0.00 / 0.00 | 42.52 / 41.07 | 16.69 / 16.69 | 0 / 0 |
+| E | 2 | 46 | 0.00 / 0.00 | 2871.66 / 2733.21 | 12.92 / 31.06 | 12.92 / 16.33 | 43.39 / 44.19 | 16.75 / 16.74 | 0 / 0 |
+| E | 4 | 4 | 0.00 / 0.00 | 1096.85 / 1074.72 | 0.00 / 0.00 | 0.00 / 0.00 | 43.17 / 42.59 | 16.69 / 16.69 | 0 / 0 |
+
+Across the six two-core comparisons, low-water refill reduced startup
+gaps from 15.75 s to 15.15 s in total. Gameplay gaps grew from 23.01
+to 50.95 ms, with two versus five gaps over 1 ms. Four-core startup
+totals differed by less than 1 ms. Neither arm had a four-core gameplay
+gap over 1 ms.
+
+Eight further worker replays used normal audio. The paired entries below
+show **late / early** native profiling. First gap is the first uncovered
+interval of at least 50 ms. Profile overlap counts time in a synchronous
+native profiling call during that interval. Empty ticks count scheduler
+callbacks with an empty queue. Times are ms.
+
+| Scene | Cores | First gap | Profile overlap | Empty ticks | Startup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| D | 2 | 2151.84 / 1575.84 | 2151.84 / 0 | 0 / 63 | 5094.53 / 4373.70 |
+| D | 4 | 989.17 / 903.84 | 0 / 0 | 40 / 36 | 1520.83 / 1425.34 |
+| E | 2 | 743.84 / 477.17 | 714.67 / 0 | 1 / 19 | 3154.21 / 2566.17 |
+| E | 4 | 423.84 / 348.23 | 423.84 / 0 | 0 / 13 | 1348.14 / 1167.60 |
+
+Starting counters before restore avoids blocking the browser thread
+on the first worker tick. In all four early runs the first gap still
+had zero OpenAL offset polls and zero buffer submissions despite
+scheduler callbacks. The producer can still run out of work to submit.
+
+### Can the worker supply audio while waiting?
+
+A dedicated [service probe](test/desktop/README.md#diagnose-worker-audio-during-admission-waits)
+at `4dd0106` ran eight more launches on the same saves and masks. Each
+pair shows **observe / allow one early packet**. Delayed counts admissions
+with at least two pending polls among the first 300. Peak is the longest
+wait in ms. The next two columns count new input windows published
+during that wait. Startup and gameplay are uncovered schedule time in ms.
+
+| Scene | Cores | Delayed | Peak | DMA | Stream | Startup | Gameplay |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| D | 2 | 207 / 205 | 1625 / 1528 | 4 / 4 | 6 / 7 | 4485.59 / 4141.50 | 0 / 9.58 |
+| D | 4 | 81 / 82 | 984 / 980 | 4 / 4 | 7 / 7 | 1494.86 / 1468.44 | 0 / 0 |
+| E | 2 | 76 / 73 | 1234 / 1130 | 4 / 4 | 7 / 6 | 2929.27 / 2648.89 | 23.37 / 37.73 |
+| E | 4 | 43 / 39 | 657 / 717 | 4 / 5 | 6 / 6 | 1094.31 / 1127.11 | 0 / 4.50 |
+
+None of 806 delayed admissions had eligible fresh windows on both
+queues at a sampled opportunity. **No packet was advanced.** Differences
+between arms therefore cannot be credited to early delivery. The
+conservative test excludes the newest publication, pre-restore overlap
+and previously read windows. It cannot describe samples already inside
+the interpolator. The longest wait occurred at zero-based admission 2
+on D and 3 on E in every pair. Profile those admissions before increasing
+the refill size or relaxing the freshness rule.
+
 ## Phase 5O dispatch and refill
 
 **Keep both experiments opt-in.** Direct fragment entry with bounded

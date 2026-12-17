@@ -671,6 +671,13 @@ or consumed buffer can contain repeated or silent samples. Neither
 measurement verifies speaker output. The [worker harness](../worker-regions.mjs) installs the same Rust
 policy and planner as the direct host for these experiments only.
 
+The direct probe arms before the first restore clock sample. It records
+duplicate boot timestamps separately and invalidates their slots. Any
+overlap with the replay, duplicate after arming, malformed quantum or
+missing coverage fails the run. The worker starts native profiling
+before loading the checkpoint. Timed worker results must report
+`profile.nativeProfileBeforeLoad`.
+
 Collect copy and return evidence in separate processes. For example, run
 the following on D for each CPU mask, repeating the narrow allocation.
 Set `REPORT` to a fresh path prefix for each pass. A diagnostic run cannot
@@ -693,6 +700,34 @@ writes and `guest.thread.xfb` for FIFO copies. The first match after the swap
 (`after`) and the first copy to the next selected buffer (`next`) answer
 different questions. See the [copy classifications](../../ARCHITECTURE.md#repeated-pictures).
 Mode 30 reports `guest.regions.continuation` only with diagnostic counters.
+
+To measure queue progress, repeat the mode 29 command above with
+`BENCH_PRE_VI_US=0` and `BENCH_PRE_VI_US=250`. Write separate reports.
+Reverse the order on alternate pairs. The budget accepts integers from
+0 to 500 µs. Read `guest.thread.deadline.handoff` alongside the repeat
+count. Check offers, interruptions, progress by VI and actual overshoot
+even if fewer pictures repeat. See the
+[FIFO experiment](../../BENCHMARK.md#waiting-for-the-software-fifo).
+
+#### Trace worker scheduling after restore
+
+Repeat this diagnostic with `BENCH_LATE_PROFILE=1` for the old profiling
+order. Use a different output file and keep these runs outside the
+timed suite. Compare the same scene and affinity on both passes.
+
+```sh
+GAMECUBE_DISC="$INPUTS/D.iso" GAMECUBE_STATE="$INPUTS/D.sav" \
+  DOLPHIN_LINUX_GPU=1 BENCH_PROFILE=guest BENCH_TRACE=1 BENCH_HOLD_A=1 \
+  BENCH_PICTURES=1 BENCH_CONTROL=sync-idle BENCH_VARIANT=region-rfi \
+  BENCH_REGIONS=on BENCH_SCHEDULER=1 BENCH_REFILL=normal BENCH_REFILL_TRACE=1 \
+  taskset -c 2,3 node test/benchmark.mjs emulatorjs-worker > "$OUT/early.json"
+```
+
+Read `profile.continuity.refill.trace.startup.first` for the first gap
+of at least 50 ms. Compare empty timer callbacks, offset polls, buffer
+submissions and animation frames. The synchronous call overlaps in
+`fences` can explain an unresponsive window. Do not add those durations
+to the scheduler categories. Check actual uncovered time as well.
 
 #### Diagnose worker audio during admission waits
 
