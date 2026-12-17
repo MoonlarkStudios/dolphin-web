@@ -69,10 +69,32 @@ not establish a cause.
 
 A successful run requires positive guest and compiler progress, matching
 SI input, changing pictures and non-silent scheduled audio in every window.
-An ended match can leave a static screen. The runner records that failure
-and continues the remaining windows so the memory and audio data survive.
+An ended match can leave a static screen. A window with no changes fails
+and the remaining windows still run so the memory and audio data survive.
+One small change per window can pass even on a mostly idle screen. Compare
+the change counts and compiled work across windows before drawing conclusions.
 A lost runtime, new timeline or suspended audio aborts the run. Inspect the
 actual gaps and speed even on a passing run.
+
+## Repeat a short scene
+
+If the scene ends early, keep the original continuous report. Exercise
+the busy part separately with the same package, browser and worker.
+
+```sh
+ENDURANCE_SECONDS=1800 ENDURANCE_SEGMENT_SECONDS=150 node test/endurance.mjs > /private/replays.jsonl
+```
+
+This example restores the same checkpoint twelve times. Each segment
+starts a new 150-second measurement after both restore acknowledgements.
+The segment duration must be a positive multiple of 30 and divide the
+total duration exactly. Each segment applies the same checks as continuous
+play. A failed segment fails the run. A thrown error aborts it immediately.
+
+Read `segment` reports and the final `replay-summary`. The `measured` field
+sums the separate playback intervals and excludes time spent restoring.
+There is no continuous `summary` for this mode. Keep the results separate
+when reporting speed, memory and audio gaps.
 
 Run the deterministic checks without local media with
 `node --test test/endurance.test.mjs`.

@@ -48,8 +48,9 @@ export function startGameplay(windowCount) {
   const generation = checkpoint();
   const audio = c.AL.currentCtx.audioCtx;
   let interrupted = false;
-  audio.addEventListener('statechange', () => interrupted = true);
-  document.addEventListener('visibilitychange', () => interrupted = true);
+  const interrupt = () => interrupted = true;
+  audio.addEventListener('statechange', interrupt);
+  document.addEventListener('visibilitychange', interrupt);
   const surface = new OffscreenCanvas(80, 60);
   const ctx = surface.getContext('2d', {willReadFrequently:true});
   let previous;
@@ -150,7 +151,12 @@ export function startGameplay(windowCount) {
       video:{samples, changes, longestUnchangedMs:Math.round(Math.max(longest, after.at - lastChange))},
       audio:{...coverage, driver}
     };
-    if (index + 1 === windowCount) probe('free', () => c._free(ptr));
+    if (index + 1 === windowCount) {
+      probe('free', () => c._free(ptr));
+      audio.removeEventListener('statechange', interrupt);
+      document.removeEventListener('visibilitychange', interrupt);
+      delete window.enduranceWindow;
+    }
     before = after;
     return result;
   };

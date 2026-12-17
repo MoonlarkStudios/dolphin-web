@@ -1111,11 +1111,12 @@ slot lists even when they share a JS realm.
 
 ### Bounded continuation
 
-Phase 5M mode 30 (`region-continue`) adds a [bounded continuation](test/guest-continuation.h)
+Phase 5M mode 30 (`region-continue`) adds a [bounded continuation](compiler/runtime/region-continuation.h)
 to mode 28's dispatcher. Both modes share generated guest code, compiler
 identity and layout. The [regular EmulatorJS WebGPU worker](emulatorjs/README.md#automatic-compilation-on-the-webgpu-worker)
 now uses this path automatically when region compilation succeeds. The
-comparison builds still select it explicitly. It runs only after status 3
+[comparison builds](test/guest-continuation.h) still select it explicitly.
+It runs only after status 3
 has escaped every compiled caller. A return that matches a higher caller,
 a completed `rfi` (9) or a synchronous trap (2) cannot take this path.
 

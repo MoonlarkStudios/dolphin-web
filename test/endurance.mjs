@@ -10,13 +10,16 @@ import {restoreGame, startGameplay} from './endurance-session.mjs';
 
 const core = 'data/cores/dolphin-thread-wasm.data';
 export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUNDLE:bundle,
-  ENDURANCE_SECONDS:duration = '1800'}) {
+  ENDURANCE_SECONDS:duration = '1800', ENDURANCE_SEGMENT_SECONDS:segment = duration}) {
   if (!bundle || !save || !/\.(iso|gcm|rvz)$/i.test(disc ?? ''))
     throw Error('Set ENDURANCE_BUNDLE, GAMECUBE_DISC (ISO/GCM/RVZ) and GAMECUBE_STATE (raw save)');
   const seconds = Number(duration);
   if (!Number.isInteger(seconds) || seconds < 30 || seconds > 86400 || seconds % 30)
     throw Error('ENDURANCE_SECONDS must be a multiple of 30 between 30 and 86400');
-  return {disc, save, bundle, seconds};
+  const segmentSeconds = Number(segment);
+  if (!Number.isInteger(segmentSeconds) || segmentSeconds < 30 || segmentSeconds % 30 || seconds % segmentSeconds)
+    throw Error('ENDURANCE_SEGMENT_SECONDS must divide ENDURANCE_SECONDS in multiples of 30');
+  return {disc, save, bundle, seconds, segmentSeconds};
 }
 
 // Only public bundle files and the normal demo entry point go on loopback.
@@ -136,7 +139,24 @@ export function observeFailures(page, events) {
   });
 }
 
-async function run(browser, url, {disc, save, seconds}, emit, diagnostic) {
+// Keep the original continuous report distinct from a series of shorter
+// timelines. A failed segment still fails the entire experiment.
+export async function measurePlayback({seconds, segmentSeconds}, play, emit) {
+  const segments = seconds / segmentSeconds;
+  let measured = 0;
+  const failedSegments = [];
+  for (let segment = 1; segment <= segments; ++segment) {
+    const report = segments === 1 ? emit : row => emit({...row, segment});
+    const summary = await play(segmentSeconds, report, segment);
+    measured += summary.seconds;
+    if (summary.failures.length || summary.seconds < segmentSeconds) failedSegments.push(segment);
+    report({event:segments === 1 ? 'summary' : 'segment', ...summary});
+  }
+  if (segments > 1) emit({event:'replay-summary', segments, segmentSeconds, measured, failedSegments});
+  return failedSegments.length === 0;
+}
+
+async function run(browser, url, config, emit, diagnostic) {
   await requireHardware(browser, true);
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   let error, archives = 0;
@@ -169,7 +189,7 @@ async function run(browser, url, {disc, save, seconds}, emit, diagnostic) {
   await page.addInitScript({content:'window.enduranceCoverage = ' + audioCoverage.toString()});
   await page.goto(url);
   await page.selectOption('#renderer', 'webgpu-worker');
-  await page.locator('footer input[type=file]').setInputFiles(disc);
+  await page.locator('footer input[type=file]').setInputFiles(config.disc);
   await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
     null, {timeout:90000});
   if (await page.locator('output').textContent() !== 'Running') throw Error('Worker startup failed');
@@ -179,8 +199,17 @@ async function run(browser, url, {disc, save, seconds}, emit, diagnostic) {
     const state = window.EJS_emulator?.Module?.dolphinRegions?.()?.state;
     return (state && state !== 'preparing') || window.EJS_emulator?.failedToStart;
   }, null, {timeout:180000, polling:500});
+  const playback = (seconds, report, segment) => {
+    diagnostic.segment = segment;
+    return playFromSave({page, save:config.save, diagnostic, memory, verify}, seconds, report);
+  };
+  if (!await measurePlayback(config, playback, emit)) process.exitCode = 1;
+}
+
+async function playFromSave({page, save, diagnostic, memory, verify}, seconds, emit) {
   verify();
   diagnostic.stage = 'restore';
+  delete diagnostic.index;
   await page.evaluate(() => {
     if (window.EJS_emulator?.Module?.dolphinRegions?.()?.state !== 'ready')
       throw Error('Compiler preparation failed');
@@ -204,9 +233,7 @@ async function run(browser, url, {disc, save, seconds}, emit, diagnostic) {
     windows.push(row);
     emit({event:'window', index:i + 1, ...row});
   }
-  const summary = summarize(windows);
-  emit({event:'summary', ...summary});
-  if (summary.failures.length || summary.seconds < seconds) process.exitCode = 1;
+  return summarize(windows);
 }
 
 async function main() {
@@ -222,7 +249,8 @@ async function main() {
   let browser, timer;
   try {
     browser = await chromium.launch(chromiumOptions());
-    emit({event:'start', version, manifestSha256, browser:browser.version(), seconds:config.seconds});
+    emit({event:'start', version, manifestSha256, browser:browser.version(), seconds:config.seconds,
+      segmentSeconds:config.segmentSeconds});
     // Page timers cannot interrupt a stuck synchronous Wasm call.
     diagnostic.stage = 'boot';
     await Promise.race([run(browser, server.url, config, emit, diagnostic), new Promise((_, reject) => {

@@ -5,18 +5,52 @@ import {runInNewContext} from 'node:vm';
 import {mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {EventEmitter} from 'node:events';
-import {options, release, rss, summarize, failureSignal, observeFailures} from './endurance.mjs';
+import {EventEmitter, getEventListeners} from 'node:events';
+import {options, release, rss, summarize, failureSignal, observeFailures, measurePlayback} from './endurance.mjs';
 import {startGameplay} from './endurance-session.mjs';
 import {audioCoverage} from './audio-schedule.mjs';
 
 test('one 30-minute session by default and explicit shorter smoke durations', () => {
   const env = {GAMECUBE_DISC:'local.iso', GAMECUBE_STATE:'save', ENDURANCE_BUNDLE:'package'};
   assert.equal(options(env).seconds, 1800);
+  assert.equal(options(env).segmentSeconds, 1800);
+  assert.equal(options({...env, ENDURANCE_SECONDS:'60'}).segmentSeconds, 60);
+  assert.equal(options({...env, ENDURANCE_SEGMENT_SECONDS:'150'}).segmentSeconds, 150);
   assert.equal(options({...env, ENDURANCE_SECONDS:'60'}).seconds, 60);
   for (const seconds of ['0','29','31','-60','abc','Infinity','86430'])
     assert.throws(() => options({...env, ENDURANCE_SECONDS:seconds}), /multiple/);
+  for (const seconds of ['0','15','210','-60','abc','Infinity','3600'])
+    assert.throws(() => options({...env, ENDURANCE_SEGMENT_SECONDS:seconds}), /divide/);
   assert.throws(() => options({...env, GAMECUBE_STATE:''}), /GAMECUBE_STATE/);
+});
+
+test('repeated restores keep independent clocks and cannot qualify as one continuous run', async () => {
+  const results = [];
+  const emit = row => results.push(row);
+  const play = async (seconds, report) => {
+    report({event:'restored'});
+    return {seconds, failures:[]};
+  };
+  assert.equal(await measurePlayback({seconds:1800, segmentSeconds:1800}, play, emit), true);
+  assert.deepEqual(results.splice(0), [{event:'restored'}, {event:'summary', seconds:1800, failures:[]}]);
+  const config = {seconds:1800, segmentSeconds:150};
+  assert.equal(await measurePlayback(config, play, emit), true);
+  assert.deepEqual(results.at(-1), {event:'replay-summary', segments:12, segmentSeconds:150,
+    measured:1800, failedSegments:[]});
+  assert.deepEqual(results.filter(x => x.event === 'restored').map(x => x.segment),
+    Array.from({length:12}, (_, i) => i + 1));
+  assert.equal(results.filter(x => x.event === 'segment' && x.seconds === 150).length, 12);
+  assert.equal(results.some(x => x.event === 'summary'), false);
+  let count = 0;
+  const incomplete = async seconds => {
+    ++count;
+    return {seconds:count === 2 ? seconds - 1 : seconds, failures:count === 5 ? ['display'] : []};
+  };
+  assert.equal(await measurePlayback(config, incomplete, emit), false);
+  assert.deepEqual(results.at(-1).failedSegments, [2,5]);
+  let attempts = 0;
+  await assert.rejects(measurePlayback(config, async () => { ++attempts; throw Error('lost'); }, emit), /lost/);
+  assert.equal(attempts, 1);
 });
 
 test('only verified release entries and the local demo are served', t => {
@@ -67,8 +101,8 @@ test('Linux RSS stays separate by process group and omits unavailable observatio
 function session() {
   let clock = 0, x = 128, a = false;
   const schedule = [], heap = {allocations:0, samples:0, frees:0};
-  const audio = {state:'running', sampleRate:48000, get currentTime() { return clock / 1000; },
-    addEventListener() {}};
+  const audio = Object.assign(new EventTarget(), {state:'running', sampleRate:48000});
+  Object.defineProperty(audio, 'currentTime', {get:() => clock / 1000});
   const stats = {direct:true, active:true, epoch:1, appliedEpoch:1};
   const c = {AL:{currentCtx:{audioCtx:audio}}, presentation:{stats},
     _DolphinWeb_SyncField:() => 1, _GetLastLoadedCheckpointGeneration:() => 2,
@@ -97,7 +131,7 @@ function session() {
   }};
   const win = {EJS_emulator:{Module:c, gameManager, started:true, canvas:{isConnected:true}},
     enduranceCoverage:audioCoverage, scheduledAudio:() => schedule};
-  const page = {window:win, document:{addEventListener() {}}, performance:{now:() => clock},
+  const page = {window:win, document:new EventTarget(), performance:{now:() => clock},
     getComputedStyle:() => ({visibility:'visible'}),
     OffscreenCanvas:class {
       getContext() {
@@ -112,8 +146,27 @@ function session() {
     }
   };
   const initial = runInNewContext('(' + startGameplay + ')(60)', page);
-  return {c, win, stats, initial, schedule, heap};
+  return {c, win, stats, initial, schedule, heap, page, audio};
 }
+
+test('a second timeline on the same page owns only its own timers and listeners', async () => {
+  const {win, page, audio, stats, heap} = session();
+  for (let i = 0; i < 60; ++i) await win.enduranceWindow(i);
+  assert.equal(getEventListeners(page.document, 'visibilitychange').length, 0);
+  assert.equal(getEventListeners(audio, 'statechange').length, 0);
+  stats.epoch = stats.appliedEpoch = 2;
+  const initial = runInNewContext('(' + startGameplay + ')(1)', page);
+  assert.equal(initial.epoch, 2);
+  assert.equal(getEventListeners(audio, 'statechange').length, 1);
+  assert.equal(getEventListeners(page.document, 'visibilitychange').length, 1);
+  const row = await win.enduranceWindow(0);
+  assert.equal(row.wallSeconds, 30);
+  assert.equal(row.video.changes, 29);
+  assert.equal(row.audio.uncoveredMs, 0);
+  assert.equal(heap.frees, 2);
+  assert.equal(getEventListeners(audio, 'statechange').length, 0);
+  assert.equal(getEventListeners(page.document, 'visibilitychange').length, 0);
+});
 
 test('continuous 1800 s, alternating SI sticks, real clock rollover and bounded audio retention', async () => {
   const {initial, win, schedule, heap} = session();
@@ -128,6 +181,7 @@ test('continuous 1800 s, alternating SI sticks, real clock rollover and bounded 
     rows.push({...row, memory:{...row.memory, jsUsed:i}});
   }
   const result = summarize(rows);
+  assert.equal(win.enduranceWindow, undefined);
   assert.deepEqual(result.failures, []);
   assert.equal(result.changedSamples, 1799);
   assert.equal(result.seconds, 1800);
@@ -149,6 +203,8 @@ test('continuous 1800 s, alternating SI sticks, real clock rollover and bounded 
 test('another restore, suspended sound or lost compiler readiness invalidates the session', async () => {
   for (const disturb of [
     ({stats}) => ++stats.epoch,
+    ({page}) => page.document.dispatchEvent(new Event('visibilitychange')),
+    ({audio}) => audio.dispatchEvent(new Event('statechange')),
     ({c}) => c._GetLastLoadedCheckpointGeneration = () => 3,
     ({c}) => c.AL.currentCtx.audioCtx.state = 'suspended',
     ({c}) => c.dolphinRegions = () => ({state:'fallback'})
