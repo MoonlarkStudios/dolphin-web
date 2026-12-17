@@ -14,7 +14,10 @@ function fakeWorker(policy) {
   const AL = {currentCtx:ctx, getSourceParam, scheduleContextAudio, QUEUE_INTERVAL:25};
   const stats = {lowWater:false, boosts:0, resets:0};
   const presentation = {stats:{epoch:0}, reset() { this.stats.epoch = this.stats.appliedEpoch = 1; }};
+  function loop(cmd, wait) { wait(); return cmd + 1; }
+  function guarded(wait) { return core._DolphinWeb_Loop(0, wait); }
   const core = {AL, presentation, UTF8ToString:v => v,
+    _DolphinWeb_Loop:loop, _DolphinWeb_Profile:guarded, _GetLastLoadedCheckpointGeneration:guarded,
     _DolphinWeb_AudioStats:() => JSON.stringify(stats),
     _DolphinGuestRefill(v) { stats.lowWater = !!v; return 1; }};
   const window = {EJS_emulator:{Module:core}, scheduledAudio:() => [{}]};
@@ -25,6 +28,10 @@ function fakeWorker(policy) {
   runInNewContext('(' + observeRefillTrace + ')()', scope);
   return {
     start:() => presentation.reset(),
+    time(at) { clock.currentTime = at; },
+    generation(wait) { assert.equal(core._GetLastLoadedCheckpointGeneration(wait), 1); },
+    profile(wait) { assert.equal(core._DolphinWeb_Profile(wait), 1); },
+    loop(cmd, wait) { assert.equal(core._DolphinWeb_Loop(cmd, wait), cmd + 1); },
     timer(at, queued = false) {
       clock.currentTime = at;
       source.bufQueue[0].id = queued ? 1 : 0;
@@ -37,7 +44,11 @@ function fakeWorker(policy) {
       if (submit) AL.getSourceParam('alGetSourcei', 1, 0x1010);
     },
     end() {
+      this.profile(() => {}); // The final profile fence can complete in the same quantum.
       const result = window.finishRefill();
+      assert.equal(core._DolphinWeb_Loop, loop);
+      assert.equal(core._DolphinWeb_Profile, guarded);
+      assert.equal(core._GetLastLoadedCheckpointGeneration, guarded);
       assert.equal(AL.getSourceParam, getSourceParam);
       assert.equal(AL.scheduleContextAudio, scheduleContextAudio);
       assert.equal(next, null);
@@ -47,6 +58,7 @@ function fakeWorker(policy) {
 }
 
 const gameplay = {seconds:1, uncoveredMs:0};
+const noFences = {count:0, generationMs:0, profileMs:0, otherMs:0};
 function replay(policy) {
   const w = fakeWorker(policy);
   w.poll(0, true); // Pre-reset calls at the same clock value must be excluded.
@@ -79,7 +91,8 @@ test('extra worker diagnostics separate empty turns, polling, backlog and missed
     assert.equal(row.startupGapMs, 210);
     assert.deepEqual(row.trace.startup, {
       durationMs:1000, polls:3, submissions:2, frames:1, timers:6, emptyTimers:4,
-      sustained:1, first:{offsetMs:10, durationMs:210, frames:1, timers:6, emptyTimers:4,
+      sustained:1, fences:noFences, first:{offsetMs:10, durationMs:210, frames:1, timers:6,
+        emptyTimers:4, fences:noFences,
         polls:1, submissions:0},
       emptyNoPollMs:10, emptyWithPollMs:25, pendingMs:25, lateTimerMs:45, otherMs:105
     });
@@ -89,8 +102,33 @@ test('extra worker diagnostics separate empty turns, polling, backlog and missed
   }
 });
 
+test('fences are clipped to holes across reset, scheduled audio and field boundaries', () => {
+  const w = fakeWorker('normal');
+  w.generation(() => {
+    w.time(.1);
+    w.start();
+    w.time(.16);
+  });
+  w.loop(2, () => w.time(.2)); // Clock reset, not a wait.
+  w.profile(() => w.time(.8));
+  w.loop(0, () => w.time(1.1));
+  w.frame(1.2);
+  w.timer(1.25);
+  w.poll(1.3, true);
+  const sample = w.end();
+  const intervals = [{at:.1, end:.11, queued:.1}, {at:.4, end:.5, queued:.4},
+    {at:1.1, end:2, queued:1.1}];
+  const row = refillSummary({refill:sample, intervals:[{}, ...intervals]}, 0, 1, 2);
+  assert.deepEqual(row.trace.startup.first.fences, {count:2, generationMs:50, profileMs:200, otherMs:0});
+  assert.deepEqual(row.trace.startup.fences, {count:3, generationMs:50, profileMs:500, otherMs:200});
+  assert.deepEqual(row.trace.gameplay.fences, {...noFences, count:1, otherMs:100});
+  checkRefillTrace(row, {...gameplay, uncoveredMs:100}, true);
+  sample.events.fences[1].at = .14;
+  assert.throws(() => summarizeRefillTrace(sample.events, intervals, .1, 1, 2), /trace/);
+});
+
 test('gap attribution partitions across the measurement boundary, preserving tails', () => {
-  const events = {polls:[.2,1.1], submissions:[.2,1.1], frames:[.2,1.2],
+  const events = {polls:[.2,1.1], submissions:[.2,1.1], frames:[.2,1.2], fences:[],
     timers:[{at:1.2, remaining:1, scheduled:1, polls:2, submissions:2}]};
   const intervals = [{at:.2, end:.8}, {at:1.1, end:1.995}];
   const trace = summarizeRefillTrace(events, intervals, 0, 1, 2);
@@ -110,7 +148,8 @@ test('offline checks reject incomplete, inconsistent and unexpected worker trace
   checkRefillTrace(undefined, gameplay, false);
   assert.throws(() => checkRefillTrace({}, gameplay, true), /trace/);
   for (const mutate of [s => ++s.otherMs, s => s.pendingMs = -1, s => s.first = null,
-    s => s.first.timers++, s => s.first.offsetMs = 999, s => s.emptyTimers = 0]) {
+    s => s.first.timers++, s => s.first.offsetMs = 999, s => s.emptyTimers = 0,
+    s => s.fences.profileMs = 300, s => s.first.fences.count++, s => s.fences = null]) {
     const row = replay('normal');
     mutate(row.trace.startup);
     assert.throws(() => checkRefillTrace(row, gameplay, true), /trace/);

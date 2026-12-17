@@ -3,23 +3,50 @@
 // run on the browser thread and use its existing OpenAL context clock.
 // Nothing here reads PCM, polls the core or schedules another audio node.
 export function observeRefillTrace() {
-  const {AL, presentation} = window.EJS_emulator.Module;
+  const core = window.EJS_emulator.Module;
+  const {AL, presentation} = core;
   const ctx = AL.currentCtx, clock = ctx.audioCtx;
   const sources = Object.values(ctx.sources);
   const {getSourceParam, scheduleContextAudio} = AL;
   const {reset} = presentation, {finishRefill} = window;
-  if (typeof finishRefill !== 'function' || typeof getSourceParam !== 'function' ||
+  if (typeof finishRefill !== 'function' || typeof core._DolphinWeb_Loop !== 'function' ||
+      typeof getSourceParam !== 'function' ||
       typeof scheduleContextAudio !== 'function' || AL.QUEUE_INTERVAL !== 25 ||
       sources.length !== 1 || !Array.isArray(sources[0].bufQueue) || !Array.isArray(sources[0].audioQueue))
     throw Error('Unexpected OpenAL refill trace interface');
 
   const [source] = sources;
-  const events = {polls:[], submissions:[], frames:[], timers:[]};
+  const events = {polls:[], submissions:[], frames:[], timers:[], fences:[]};
   let active = false, failed = false, animation;
   function append(list, value) {
     if (list.length >= 131072) failed = true;
     else list.push(value);
   }
+  // startup.js fences synchronous exports before they touch worker state.
+  // Measure the existing wait, including a proxy reset inside that wait.
+  // Never initiate a fence or infer a wait from a missed timer alone.
+  const loop = core._DolphinWeb_Loop;
+  let caller = 'otherMs';
+  const tag = (key, kind) => {
+    const original = core[key];
+    if (typeof original !== 'function') throw Error('Missing worker fence caller');
+    core[key] = function() {
+      const previous = caller;
+      caller = kind;
+      try { return original.apply(this, arguments); }
+      finally { caller = previous; }
+    };
+    return () => { core[key] = original; };
+  };
+  const untagGeneration = tag('_GetLastLoadedCheckpointGeneration', 'generationMs');
+  const untagProfile = tag('_DolphinWeb_Profile', 'profileMs');
+  core._DolphinWeb_Loop = function(command) {
+    if (command !== 0) return loop.apply(this, arguments);
+    const at = clock.currentTime;
+    const result = loop.apply(this, arguments);
+    if (active) append(events.fences, {at, end:clock.currentTime, caller});
+    return result;
+  };
   // SEC_OFFSET is read by Browser_AudioDemand and al_write. Its absence
   // means no such poll reached the browser, not where the worker stopped.
   // The pinned driver queries SOURCE_STATE after each packet submission.
@@ -55,10 +82,14 @@ export function observeRefillTrace() {
   window.finishRefill = () => {
     active = false;
     cancelAnimationFrame(animation);
+    core._DolphinWeb_Loop = loop;
+    untagProfile();
+    untagGeneration();
     AL.getSourceParam = getSourceParam;
     AL.scheduleContextAudio = scheduleContextAudio;
     const refill = finishRefill();
-    if (failed || AL.currentCtx !== ctx || ctx.sources[source.id] !== source)
+    if (failed || AL.currentCtx !== ctx || ctx.sources[source.id] !== source ||
+        !events.fences.some(f => f.caller === 'profileMs'))
       throw Error('Incomplete OpenAL refill trace');
     return {...refill, events};
   };
@@ -89,6 +120,27 @@ function holes(intervals, start, end) {
 }
 
 const activity = ['polls','submissions','frames','timers'];
+const callers = ['generationMs','profileMs','otherMs'];
+
+// This dimension overlaps the scheduler bins. Count a blocking call once
+// even when it spans multiple gaps. Exclude portions with scheduled audio.
+function fenceOverlap(fences, gaps) {
+  const result = {count:0, generationMs:0, profileMs:0, otherMs:0};
+  let i = 0;
+  for (const {at, end, caller} of fences) {
+    while (i < gaps.length && gaps[i][1] <= at) ++i;
+    let overlap = 0;
+    for (let j = i; j < gaps.length && gaps[j][0] < end; ++j) {
+      const [a,b] = gaps[j];
+      overlap += Math.min(end, b) - Math.max(at, a);
+    }
+    if (overlap > 0) ++result.count;
+    result[caller] += overlap * 1000;
+  }
+  for (const key of callers) result[key] = round(result[key]);
+  return result;
+}
+
 function counts(events, from, to) {
   const times = list => list.filter(t => t >= from && t < to).length;
   const timers = events.timers.filter(t => t.at >= from && t.at < to);
@@ -111,7 +163,7 @@ function windowSummary(events, intervals, from, to) {
     if (durationMs >= thresholdMs) {
       ++sustained;
       first ??= {offsetMs:round((start - from) * 1000), durationMs:round(durationMs),
-        ...counts(events, start, end)};
+        ...counts(events, start, end), fences:fenceOverlap(events.fences, [[start,end]])};
     }
     while (i < events.timers.length && events.timers[i].at <= start) ++i;
     let last;
@@ -130,12 +182,15 @@ function windowSummary(events, intervals, from, to) {
     lateTimer += Math.max(0, (end - (last?.at ?? start)) * 1000 - thresholdMs);
   }
   return {...counts(events, from, to), durationMs:round((to - from) * 1000), first, sustained,
+    fences:fenceOverlap(events.fences, gaps),
     emptyNoPollMs:round(emptyNoPoll), emptyWithPollMs:round(emptyWithPoll), pendingMs:round(pending),
     lateTimerMs:round(lateTimer), otherMs:round(uncovered - emptyNoPoll - emptyWithPoll - pending - lateTimer)};
 }
 
 export function summarizeRefillTrace(events, intervals, start, from, to) {
-  const {timers, polls, submissions} = events;
+  const {timers, polls, submissions, fences} = events;
+  requireTrace(Array.isArray(fences) && fences.every(({at,end,caller}, i) =>
+    valid(at) && valid(end) && at <= end && (!i || at >= fences[i-1].end) && callers.includes(caller)));
   for (const key of activity) {
     const times = key === 'timers' ? timers.map(t => t.at) : events[key];
     requireTrace(times.length && times.every((t,i) => valid(t) && t >= (i ? times[i-1] : start)));
@@ -157,6 +212,11 @@ export function checkRefillTrace(refill, gameplay, expected = false) {
   const trace = refill?.trace;
   if (!expected) return requireTrace(trace === undefined);
   requireTrace(trace && gameplay);
+  function checkFences(fences, gap) {
+    requireTrace(fences && count(fences.count) && callers.every(k => valid(fences[k])) &&
+      callers.reduce((ms,k) => ms + fences[k], 0) <= gap + .021 &&
+      (fences.count || callers.every(k => !fences[k])));
+  }
   for (const key of ['startup','gameplay']) {
     const s = trace[key];
     const gap = key === 'startup' ? refill.startupGapMs : gameplay.uncoveredMs;
@@ -165,6 +225,7 @@ export function checkRefillTrace(refill, gameplay, expected = false) {
       gap <= s.durationMs && Math.abs(bins.reduce((a,b) => a + b) - gap) <= .031 &&
       count(s.sustained) && s.sustained * thresholdMs <= gap && (s.sustained > 0) === (s.first !== null));
     const fields = [...activity, 'emptyTimers'];
+    checkFences(s.fences, gap);
     requireTrace(fields.every(k => count(s[k])) && s.emptyTimers <= s.timers &&
       (!s.emptyNoPollMs && !s.emptyWithPollMs || s.emptyTimers >= 2) &&
       (!s.pendingMs || s.timers - s.emptyTimers >= 2));
@@ -173,6 +234,8 @@ export function checkRefillTrace(refill, gameplay, expected = false) {
       requireTrace(f && valid(f.offsetMs) && valid(f.durationMs) && f.durationMs >= thresholdMs &&
         f.durationMs <= gap && f.durationMs + f.offsetMs <= s.durationMs + .011 &&
         fields.every(k => count(f[k]) && f[k] <= s[k]) && f.emptyTimers <= f.timers);
+      checkFences(f.fences, f.durationMs);
+      requireTrace(f.fences.count <= s.fences.count && callers.every(k => f.fences[k] <= s.fences[k]));
     }
   }
   requireTrace(activity.every(k => trace.gameplay[k] > 0) &&
