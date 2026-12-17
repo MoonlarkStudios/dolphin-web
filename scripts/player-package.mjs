@@ -7,6 +7,14 @@ import {dirname, join, resolve} from 'node:path';
 
 export const version = '4.2.3-4';
 export const core = 'data/cores/dolphin-thread-wasm.data';
+// A pair of equally incomplete builds must not qualify as a release.
+export const requiredRuntime = Object.freeze([
+  core, 'disc.js', 'data/loader.js', 'data/src/emulator.js', 'data/src/GameManager.js',
+  'data/compression/extract7z.js', 'data/cores/reports/dolphin.json',
+  ...['host.js', 'replay.js', 'relaxed-madd-probe.js', 'mounted-regions.js', 'region-volume.js',
+    'region-planner.js', 'regions.js', 'region-queue.js', 'region-session.js', 'region-policy.wasm']
+    .map(file => 'data/cores/dolphin-webgpu/' + file)
+]);
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export function fileKind(name) {
@@ -50,5 +58,7 @@ export function verifyPackage(directory) {
   }
   if (!Object.hasOwn(files, 'sources.json') || !Object.keys(files).some(name => name.startsWith('licenses/')))
     throw Error('Missing release provenance or license notices');
+  for (const name of requiredRuntime)
+    if (!routes.has('/' + name)) throw Error('Missing runtime asset ' + name);
   return {routes, version, manifestSha256:digest(manifest)};
 }

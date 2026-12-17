@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {test} from 'node:test';
-import {version as releaseVersion} from '../scripts/player-package.mjs';
+import {requiredRuntime, version as releaseVersion} from '../scripts/player-package.mjs';
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 import {mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync} from 'node:fs';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {EventEmitter, getEventListeners} from 'node:events';
 import {options, release, rss, summarize, failureSignal, observeFailures, measurePlayback} from './endurance.mjs';
@@ -92,8 +92,18 @@ test('only verified release entries and the local demo are served', t => {
   symlinkSync(join(dir, 'private.iso'), join(dir, 'data/file.js'));
   publish(releaseVersion, {'data/file.js':files[core]});
   assert.throws(() => release(dir), /symlinks/);
-  publish(releaseVersion, {'sources.json':files[core], 'licenses/libretro.txt':files[core]});
-  assert.deepEqual([...release(dir).routes.keys()], ['/', '/player.js', '/' + core]);
+  const metadata = {'sources.json':files[core], 'licenses/libretro.txt':files[core]};
+  for (const name of requiredRuntime) {
+    mkdirSync(dirname(join(dir, name)), {recursive:true});
+    writeFileSync(join(dir, name), 'abc');
+    files[name] = files[core];
+  }
+  for (const name of ['data/loader.js', 'data/cores/dolphin-webgpu/region-policy.wasm']) {
+    publish(releaseVersion, {...metadata, [name]:undefined});
+    assert.throws(() => release(dir), /Missing runtime asset/);
+  }
+  publish(releaseVersion, metadata);
+  assert.deepEqual([...release(dir).routes.keys()], ['/', '/player.js', ...requiredRuntime.map(name => '/' + name)]);
   symlinkSync(dir, join(dir, 'link'));
   assert.throws(() => release(join(dir, 'link') + '/'), /release directory/);
   writeFileSync(join(dir, core), 'different');

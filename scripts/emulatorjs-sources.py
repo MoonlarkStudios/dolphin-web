@@ -105,6 +105,7 @@ def main():
     header = notice(Path('vendor/libretro-common/include/libretro.h'))
     licenses['libretro-common'] = header.split('*/', 1)[0] + '*/\n'
     crates, licenses['naga-dependencies'] = crate_notices(source, config)
+    compiler = tomllib.loads(regular(Path('compiler/rust-toolchain.toml')).read_text())['toolchain']
     components = {
         'dolphin-web': {'source': 'https://github.com/MoonlarkStudios/dolphin-web', **integration,
                         'includes': ['Libretro adapter', 'browser platform', 'region compiler and Rust policy']},
@@ -125,7 +126,8 @@ def main():
     index = {'components': components, 'licenses': sorted('licenses/' + name + '.txt' for name in licenses),
              'build': {'instructions': ['libretro/README.md', 'emulatorjs/README.md'],
                        'requires': ['Linux x86-64', 'Node.js >=22', 'npm', 'Git', 'GNU Make', 'Python >=3.11',
-                                    '7-Zip', 'Rust >=1.85 with wasm32-unknown-unknown', 'pinned upstream build'],
+                                    '7-Zip', f"Rust {compiler['channel']} with wasm32-unknown-unknown",
+                                    'pinned upstream build'],
                        'commands': ['npm ci', 'npm run fetch:emulatorjs', 'npm run check:upstream',
                                     'npm run build:emulatorjs', 'npm run bundle:emulatorjs']}}
     print(json.dumps({'index': index, 'licenses': licenses}, sort_keys=True))

@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {inspectRetroArch} from './emulatorjs.mjs';
 import {emulatorAssets} from './serve-emulatorjs.mjs';
 import {verifiedOutputs} from './player-build.mjs';
-import {core, digest, fileKind, readAsset, regularFile, version} from './player-package.mjs';
+import {core, digest, fileKind, readAsset, regularFile, verifyPackage, version} from './player-package.mjs';
 
 // Emit an immutable local directory. A missing manifest means that staging
 // was interrupted. Never recurse into a build directory with private inputs.
@@ -59,5 +59,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     assets.set('/licenses/' + name + '.txt', Buffer.from(text));
   const out = process.argv[2] || 'emulatorjs-build/' + version;
   bundle(out, assets);
-  console.log('Staged ' + assets.size + ' Dolphin assets in ' + out);
+  const {manifestSha256} = verifyPackage(out);
+  console.log('Staged', assets.size, 'Dolphin assets in', out, 'with manifest SHA-256', manifestSha256);
 }
