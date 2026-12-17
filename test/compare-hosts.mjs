@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {browserVariants} from '../scripts/browser-engine.mjs';
 import {checkContinuity} from './audio-continuity.mjs';
+import {checkRefill} from './refill.mjs';
 import {checkCpu, compilerProbes} from './compare-msr.mjs';
 import {checkClock, checkReplay} from './compare-playback.mjs';
 import {checkInstalledReplay, comparePlans} from './compare-regions.mjs';
@@ -36,12 +37,26 @@ function workerEvidence(row, cadence, variant) {
   if (cadence !== 'half') checkPictures(row, cadence === 'full');
 }
 
+// Keep the original compiler comparison on normal audio. Pair each worker
+// RFI control with one refill trial. Reverse the pair at the other affinity
+// and on the closing stress pass so the whole opening sequence reverses.
+export function refillTrials(affinity) {
+  return hostTrials(affinity).flatMap(trial => {
+    if (trial.target === 'direct') return [trial];
+    const normal = {...trial, refill:'normal'};
+    if (trial.arm !== 'rfi') return [normal];
+    const low = {...trial, refill:'low', file:trial.file.replace('.json', '-low.json')};
+    const order = trial.scene.charCodeAt(0) + trial.pass + Number(trial.cpus === affinity[0]);
+    return order % 2 ? [normal, low] : [low, normal];
+  });
+}
+
 export function hostComparison() {
   // The same scene must give the same controls, clock samples and region
   // plan across all hosts, compilers and masks. Preparation time may vary.
   const scenes = new Map();
   let browser;
-  return ({scene, arm, target, pass, cpus, cadence}, row) => {
+  return ({scene, arm, target, pass, cpus, cadence, refill}, row) => {
     const {guest:g, preparation:p, profile} = row;
     const variant = compilerProbes.get(arm);
     const direct = target === 'direct';
@@ -62,6 +77,7 @@ export function hostComparison() {
     comparePlans(ref.preparation.prepared, p.prepared);
     checkCpu(g.thread);
     checkContinuity(profile.continuity, direct, g.wallMs);
+    checkRefill(profile.continuity.refill, refill, profile.continuity.warmup);
     if (direct) {
       checkReplay(row, ref.direct ?? row, cadence, variant);
       checkScheduler(g.thread, cpus, {requirePairs:true});

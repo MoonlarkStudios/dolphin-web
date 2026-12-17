@@ -5,7 +5,7 @@ import {mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {emulatorDemoRoutes} from '../scripts/serve-emulatorjs.mjs';
-import {hostComparison, hostTrials} from './compare-hosts.mjs';
+import {hostComparison, hostTrials, refillTrials} from './compare-hosts.mjs';
 import {fixtures, frozenBuild, playbackEnv, snapshot} from './playback-suite.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -21,8 +21,8 @@ function build() {
 
 // Persist only relative trial labels, hashes and aggregated results. Keep
 // each private output directory separate, including failed attempts.
-function run(out, folder, affinity) {
-  const trials = hostTrials(affinity);
+function run(out, folder, affinity, schedule) {
+  const trials = schedule(affinity);
   const sources = fixtures(folder);
   const inputs = hash(JSON.stringify([...sources.values()].map(verify => verify().map(snapshot))));
   const manifest = {affinity, inputs, build:build(), reports:[]};
@@ -31,6 +31,7 @@ function run(out, folder, affinity) {
     const {scene, target, arm, cpus, file} = trial;
     const source = sources.get(scene);
     const env = {...playbackEnv(process.env, arm, ...source()), BENCH_SCHEDULER:'1'};
+    if (trial.refill) env.BENCH_REFILL = trial.refill;
     const child = spawnSync('taskset', ['-c', cpus, process.execPath, 'test/benchmark.mjs',target],
       {env, stdio:['ignore','pipe','inherit'], timeout:600000});
     if (child.error || child.status !== 0) throw Error('Playback failed for ' + file, {cause:child.error});
@@ -43,12 +44,12 @@ function run(out, folder, affinity) {
   // Do not stop sampling on an unfavorable result. Publish a comparison
   // only if the complete, pre-selected matrix passes the offline checks.
   save(join(out, 'suite.json'), JSON.stringify(manifest));
-  return checkHosts(out);
+  return checkHosts(out, schedule);
 }
 
-export function checkHosts(out) {
+export function checkHosts(out, schedule = hostTrials) {
   const {affinity, inputs, build, reports} = JSON.parse(readFileSync(join(out, 'suite.json')));
-  const trials = hostTrials(affinity);
+  const trials = schedule(affinity);
   if (!digest(inputs) || !digest(build) || !Array.isArray(reports) || reports.length !== trials.length ||
       readdirSync(out).length !== trials.length + 1 || new Set(reports.map(r => r[1])).size !== trials.length)
     throw Error('Missing, additional or reused host reports');
@@ -64,8 +65,10 @@ export function checkHosts(out) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [cmd, out, ...args] = process.argv.slice(2);
-  if (cmd === 'check' && out && !args.length) console.log(JSON.stringify(checkHosts(out)));
-  else if (cmd === 'run' && out && args.length === 3)
-    console.log(JSON.stringify(run(out, args[0], args.slice(1))));
-  else throw Error('Use run OUT INPUTS TWO_CPUS FOUR_CPUS or check OUT');
+  const schedule = cmd?.endsWith('-refill') ? refillTrials : hostTrials;
+  if (['check', 'check-refill'].includes(cmd) && out && !args.length)
+    console.log(JSON.stringify(checkHosts(out, schedule)));
+  else if (['run', 'run-refill'].includes(cmd) && out && args.length === 3)
+    console.log(JSON.stringify(run(out, args[0], args.slice(1), schedule)));
+  else throw Error('Use run[-refill] OUT INPUTS TWO_CPUS FOUR_CPUS or check[-refill] OUT');
 }

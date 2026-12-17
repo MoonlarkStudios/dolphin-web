@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {audioCoverage} from './audio-schedule.mjs';
+import {refillSummary} from './refill.mjs';
 import {fieldWindow} from './guest-display.mjs';
 
 // Only in the Playwright audio worklet. One word per 128-frame quantum
@@ -83,7 +84,7 @@ export function installAudioWindow(direct) {
       if (direct && Atomics.load(trace.quanta, 0) === -1) throw Error('Invalid worklet timing');
       return {start, finish, clocks, ...(direct ?
         {first, quanta:Array.from(trace.quanta.slice(first, last))} :
-        {intervals:window.scheduledAudio(context)})};
+        {intervals:window.scheduledAudio(context), refill:window.finishRefill?.()})};
     };
   };
 }
@@ -130,7 +131,8 @@ export function continuitySummary(sample, window, direct) {
   const wallMs = window.to - window.from;
   const result = {source:direct ? 'worklet' : 'openal',
     driftMs:Math.abs(1000 * (to - from) - wallMs),
-    warmup:summarize(begin, from), gameplay:summarize(from, to)};
+    warmup:summarize(begin, from), gameplay:summarize(from, to),
+    ...(sample.refill && {refill:refillSummary(sample, begin, from, to)})};
   checkContinuity(result, direct, wallMs);
   return result;
 }

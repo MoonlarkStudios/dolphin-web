@@ -9,6 +9,7 @@ import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { measureCanvas } from './measure-canvas.mjs';
 import {observeWorkerOutput, prepareWorkerRegions, serveWorkerRegions} from './worker-regions.mjs';
 import { observeAudioSchedule, summarizeAudio } from './audio-schedule.mjs';
+import {observeRefill} from './refill.mjs';
 import { measureSegments, segmentCount, summarizeStability } from './stability.mjs';
 import { guestAssets, guestControls, guestVariant, dispatchVariants, compareGuest, measureGuest } from './guest.mjs';
 import { beginGuestCpu, directEntry, supportsGuestCpu } from './guest-worker.mjs';
@@ -80,6 +81,9 @@ if (process.env.BENCH_SCHEDULER !== undefined && (!scheduling || display ||
       regions === 'on' && ['region-fe','region-msr','region-xer','region-rfi','region-continue'].includes(variantName))))
   throw Error('Use BENCH_SCHEDULER=1 with FE, MSR, XER, RFI or continuation timing or return diagnostics without display sampling');
 const continuity = scheduling && regions === 'on' && ['region-rfi','region-continue'].includes(variantName);
+const refill = process.env.BENCH_REFILL;
+if (refill !== undefined && (!workerRegions || !continuity || !['normal','low'].includes(refill)))
+  throw Error('Use BENCH_REFILL=normal|low only with the paired worker timing probes');
 const queue = queueMode(process.env.BENCH_QUEUE, display);
 const split = process.env.BENCH_SPLIT;
 const audioStart = process.env.BENCH_AUDIO_START;
@@ -387,6 +391,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const finishCpu = symbols && await beginGuestCpu(browser, cdp, symbols, target);
   const trace = traceGuest && await beginGuestTrace(browser);
   const screen = display && await traceDisplay(page, trace);
+  if (refill) await page.evaluate(observeRefill, refill);
   const output = continuity && await traceAudio(page, trace, browserHost);
   const finishTrace = screen?.finish ?? output?.finish ?? trace;
   const readAudio = () => page.evaluate(() => {
