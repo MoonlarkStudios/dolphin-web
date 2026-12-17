@@ -639,6 +639,27 @@ identities. Keep the reports private. The offline command verifies the
 recorded sequence, report digests, task affinities, controller replay,
 compiler plans, clock samples and picture counts again.
 
+To isolate the worker audio policy, use the following pair of commands
+in place of the final two commands above. Keep the machine awake while
+testing. A system suspend can invalidate the audio clock comparison.
+
+```sh
+node test/host-suite.mjs run-refill "$OUT/refill" "$INPUTS" 2-3 2-5
+node test/host-suite.mjs check-refill "$OUT/refill"
+```
+
+This keeps the 48 compiler trials on normal audio and adds 12 fresh
+worker launches on guarded RFI, each beside its normal control. Across
+affinities and stress passes the refill pair reverses order. Check
+`continuity.refill.policy` and `boosts` before attributing a difference
+to the new policy. A zero count means no larger pull occurred.
+`resetMs` runs from the restore request to the queue reset. `firstMs`
+is the delay from reset to the first scheduled packet. `startupGapMs`
+counts all missing time from reset to field zero, including that delay.
+`leadP50Ms` and `leadP95Ms` use packets overlapping measured gameplay.
+These figures cover scheduling only. Include the gameplay gaps and
+queue lead when evaluating the latency cost.
+
 Elapsed and emulation-thread times cover the same 1,440 fields after
 300 warmup fields. Presentation and the original audio totals include
 warmup. Use `continuity.warmup` for the interval from the restore request

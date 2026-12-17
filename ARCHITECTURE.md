@@ -1130,14 +1130,22 @@ start another continuation. Control returns to the CPU loop even if the
 second entry declines to execute a floating-point block. A first call
 that made progress still counts as having run.
 
-Mode 30 inlines the shared helper at both call sites. The target is still
-an indirect call into the verified module. A second lookup for memory
-accounting runs only when both region and memory counters are active.
+Mode 30 inlines the shared helper at both call sites. With fragment
+handles enabled, the initial call can enter the verified code fragment
+directly. This skips the module's PC dispatch and tail call. The outer
+Wasm call is still indirect. The 8,192 existing PC lookup slots each
+gain a 32-bit handle in this mode. Resolve a handle only after checking
+the PC, owner, code and mode. Missing fragments use the module entry.
+Slot replacement clears the cached target and dropping or installing
+a region invalidates the cache. An invalidation that preserves a mapping
+still needs reverification. The memory accounting lookup on continuation
+runs only when both region and memory counters are active.
 The oracle exercises the uninstrumented path before enabling counters
 and sampling because those requests latch on the test CPU.
 
-Diagnostic runs count first escapes, additional invocations, second
-escapes and additional entry refusals. Both invocations contribute to
+Diagnostic runs count initial and fragment entries, fragment refusals,
+first escapes, additional invocations, second escapes and additional
+entry refusals. Both invocations contribute to
 the region call count. The [validator](test/guest-regions.mjs) checks
 those totals and rejects diagnostic counters in timed reports. Separate
 timing runs measure the effect on elapsed time.
@@ -1199,6 +1207,35 @@ events relative to the last VI edge, using callback order for equal
 guest ticks. An interrupt cause can precede entry to the guest handler.
 Register writes include rewrites. A field with no write and the same
 selected base provides no reason to present a different buffer.
+
+Mode 29 also marks the first interrupt-bearing token request after one
+or more observed framebuffer copies. It carries that marker through
+the PE's existing synchronization to the CPU latch, MMIO reads and
+acknowledgement. At VI it samples queued and latched work without
+waiting. Read runs record one additional event on the first reread.
+The tag describes order only. Token requests can coalesce, a later
+value can replace a latched one, and an interrupt need not signal
+completion of the preceding copy.
+
+### Restores and audio refill
+
+On an accepted restore, the [browser bridge](emulatorjs/dolphin.c)
+clears OpenAL and increments the presentation epoch. The [replay worker](emulatorjs/gpu-worker.js)
+acknowledges after clearing queued pictures and resetting cadence. The
+window accepts only its current epoch. A paused player can use
+`appliedEpoch` without waiting for a swap or enabling frame diagnostics.
+It confirms queue reset, without claiming a hardware fence or a visible
+new picture.
+
+Only the two region worker probes link the optional low-water
+[refill policy](emulatorjs/platform/pacing.h). When less than a field
+is scheduled, it requests enough mixer frames to cover two fields in
+whole OpenAL packets. It includes partial packet credit in the request
+and retains the adaptive target and free-space checks. The regular
+player has no switch. The [probe](test/refill.mjs) checks policy
+selection, counts larger pulls and distinguishes time before reset,
+time to the first new packet and uncovered time after reset. Gameplay
+queue lead measures how far ahead Web Audio scheduled each buffer.
 
 ## How to qualify a replacement
 
