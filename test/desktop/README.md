@@ -640,10 +640,14 @@ recorded sequence, report digests, task affinities, controller replay,
 compiler plans, clock samples and picture counts again.
 
 Elapsed and emulation-thread times cover the same 1,440 fields after
-300 warmup fields. The presentation and audio observers include warmup.
-Report the direct audio worklet's underrun count separately from uncovered
-milliseconds on RetroArch's OpenAL schedule. Neither measures speaker
-output. The [worker harness](../worker-regions.mjs) installs the same Rust
+300 warmup fields. Presentation and the original audio totals include
+warmup. Use `continuity.warmup` for the interval from the restore request
+to field zero and `continuity.gameplay` for the measured fields. The
+[audio probe](../audio-continuity.mjs) aligns each context clock to the
+same Chromium field markers. It counts missing worklet frames in the
+direct player and holes in the OpenAL schedule in the worker. A queued
+or consumed buffer can contain repeated or silent samples. Neither
+measurement verifies speaker output. The [worker harness](../worker-regions.mjs) installs the same Rust
 policy and planner as the direct host for these experiments only.
 
 Collect copy and return evidence in separate processes. For example, run
@@ -663,7 +667,8 @@ provide timings.
 )
 ```
 
-Mode 29 reports `guest.thread.xfb`. The first match after the swap
+Mode 29 reports `guest.thread.vi` for guest interrupts and framebuffer
+writes and `guest.thread.xfb` for FIFO copies. The first match after the swap
 (`after`) and the first copy to the next selected buffer (`next`) answer
 different questions. See the [copy classifications](../../ARCHITECTURE.md#repeated-pictures).
 Mode 30 reports `guest.regions.continuation` only with diagnostic counters.

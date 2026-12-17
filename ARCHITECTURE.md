@@ -1130,6 +1130,12 @@ start another continuation. Control returns to the CPU loop even if the
 second entry declines to execute a floating-point block. A first call
 that made progress still counts as having run.
 
+Mode 30 inlines the shared helper at both call sites. The target is still
+an indirect call into the verified module. A second lookup for memory
+accounting runs only when both region and memory counters are active.
+The oracle exercises the uninstrumented path before enabling counters
+and sampling because those requests latch on the test CPU.
+
 Diagnostic runs count first escapes, additional invocations, second
 escapes and additional entry refusals. Both invocations contribute to
 the region call count. The [validator](test/guest-regions.mjs) checks
@@ -1177,10 +1183,22 @@ the remaining intervals. Matching a base cannot establish pixel changes.
   submission bound (`later`) or the unresolved interval (`uncertain`).
   No matching copy in the search window is `missing`.
 
-These observations describe FIFO order, not a GPU completion fence.
-A ready copy for a different base does not mean the guest has requested
-that base for the current field. Trace VI writes and interrupt timing
-before changing how long the presenter waits.
+FIFO order alone cannot establish GPU completion or guest buffer selection.
+In mode 29 the [CPU trace](test/guest-vi.h) records VI interrupt edges
+and writes to either half of the left XFB registers. For pixel engine
+tokens and draw finishes it separates CPU delivery, masking, rising
+interrupt causes and guest acknowledgement. Polling-only token counts
+are a lower bound because a token rewriting the same value can share a
+callback with a finish. Only the diagnostic target links the two
+instrumented source files.
+
+The [reader](test/guest-vi.mjs) joins these events to the scanout IDs,
+including the first interval after warmup. It groups intervals ending
+in a fresh or repeated picture and the neighbors of repeats. It orders
+events relative to the last VI edge, using callback order for equal
+guest ticks. An interrupt cause can precede entry to the guest handler.
+Register writes include rewrites. A field with no write and the same
+selected base provides no reason to present a different buffer.
 
 ## How to qualify a replacement
 
