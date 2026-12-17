@@ -4,6 +4,18 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     if(NOT TARGET dolphin_web_core)
       return()
     endif()
+    # Replace one implementation in the shared backend. Retain its original
+    # compile options and link dependencies in every frontend and probe.
+    get_target_property(webgpu_sources videowebgpu SOURCES)
+    if(NOT "WebGPUCommandStream.cpp" IN_LIST webgpu_sources)
+      message(FATAL_ERROR "Review the pinned WebGPU command stream target")
+    endif()
+    set(stream "${RETRO_ROOT}/emulatorjs-build/guest/WebGPUCommandStream.cpp")
+    list(REMOVE_ITEM webgpu_sources "WebGPUCommandStream.cpp")
+    set_property(TARGET videowebgpu PROPERTY SOURCES ${webgpu_sources} "${stream}")
+    set_source_files_properties("${stream}" TARGET_DIRECTORY videowebgpu PROPERTIES
+      INCLUDE_DIRECTORIES "${RETRO_ROOT}/platform"
+      COMPILE_OPTIONS "-ffile-prefix-map=${RETRO_ROOT}=dolphin-web")
     get_target_property(standalone_options dolphin_web_core LINK_OPTIONS)
     target_sources(dolphin_web_core PRIVATE
       "${RETRO_ROOT}/engine/dolphin.cpp"

@@ -26,6 +26,8 @@ test('C frontend drives real engine commands against a fake guest', async t => {
 });
 
 test('adapter handles late control and both GameCube gates', t => runFixture(t, 'adapter'));
+test('WebGPU command slots retain descriptors until consumed, including across wrap',
+  t => runFixture(t, 'webgpu-command-slot'));
 test('mixer distinguishes fresh input, rewinds and stale slots across restores',
   t => runFixture(t, 'mixer-provenance', ['-pthread']));
 test('worker audio advances only fresh input between admission slices',

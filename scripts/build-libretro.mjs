@@ -28,10 +28,11 @@ if (build < 0 || args[build + 1] !== config.buildDir) throw Error('Unexpected CM
 args[build + 1] = tree;
 args.push('-DDOLPHIN_WASM_OUTPUT_DIR=' + output,
   '-DRETRO_ROOT=' + root, '-DCMAKE_PROJECT_INCLUDE=' + resolve('libretro/target.cmake'));
+// The command stream is shared by all locally linked hosts.
+run('python3', ['-B', 'scripts/stage_sources.py', 'guest']);
 run(resolve(em, 'emcmake'), [cmake, ...args]);
 if (browser) {
   const probe = dispatch || mode === '--browser-probe';
-  if (probe) run('python3', ['-B', 'scripts/stage_sources.py', 'guest']);
   // Link one LTO executable at a time. Keep the ordinary player out of the experiment.
   const hashes = new Set();
   const manifests = {};
