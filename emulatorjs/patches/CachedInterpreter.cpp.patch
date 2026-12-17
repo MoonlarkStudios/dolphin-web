@@ -710,7 +710,7 @@
 
 +#ifdef DOLPHIN_GUEST_REGION_CONTINUE
 +int RegionChainNext(int state_ptr);
-+int RunVerifiedRegion(PowerPC::PowerPCState& ppc_state, int handle, u32 index);
++[[gnu::always_inline]] inline int RunVerifiedRegion(PowerPC::PowerPCState&, int handle, u32 index);
 +#include "guest-continuation.h"
 +bool TryRunRegion(PowerPC::PowerPCState& ppc_state, const CPU::State* cpu)
 +#else
@@ -728,8 +728,8 @@
 +  return code != 1;
 +}
 +
-+// Keep per-invocation accounting and call-depth reset identical on both entries.
-+int RunVerifiedRegion(PowerPC::PowerPCState& ppc_state, int handle, u32 index)
++// Keep one body for both entries without a wrapper call on every first dispatch.
++inline int RunVerifiedRegion(PowerPC::PowerPCState& ppc_state, int handle, u32 index)
 +{
 +  using RegionFunction = int (*)(int);
 +  const auto run = reinterpret_cast<RegionFunction>(static_cast<std::uintptr_t>(handle));

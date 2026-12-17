@@ -25,7 +25,7 @@ export function checkContinuation({baseline, core, mask, modes, pc, state, compa
   // One candidate dispatch equals one or two control invocations. Compare
   // with the interpreter as well, including NPC and every charged cycle.
   function dispatch(words, steps, end, {at = outer, budget = 1000, resume = false,
-    missed = false, stops = 0, escapes = 1, prepare} = {}) {
+    missed = false, stops = 0, escapes = 1, sampleEvery = 0, prepare} = {}) {
     compare(words, steps, () => {
       baseline.loadState(words, at);
       baseline.setDowncount(budget);
@@ -34,8 +34,9 @@ export function checkContinuation({baseline, core, mask, modes, pc, state, compa
         assert.equal(baseline.pc(), (words[5] & ~3) >>> 0);
         assert.equal(baseline.dispatchRegion(), Number(!missed));
       }
-      core.regionStats(0);
-      m._DolphinWeb_RegionCallStats(1);
+      const profiling = sampleEvery !== null;
+      if (profiling) core.regionStats(sampleEvery);
+      m._DolphinWeb_RegionCallStats(Number(profiling));
       try {
         m._DolphinWeb_RegionCallDepthForTest(9); // never inherit an old stack
         assert.equal(core.dispatchRegion(), 1);
@@ -45,8 +46,15 @@ export function checkContinuation({baseline, core, mask, modes, pc, state, compa
         assert.equal(m._DolphinWeb_RegionCallDepthForTest(-1), 0);
         const ptr = m._DolphinWeb_RegionCallStats(-1) >>> 0;
         const calls = new Uint32Array(m.HEAPU8.buffer, ptr, 6);
-        assert.equal(calls[3], escapes);
+        assert.equal(calls[3], profiling ? escapes : 0);
         const stats = core.regionStats();
+        if (!profiling) {
+          assert.equal(stats.regionCalls, 0);
+          assert.equal(stats.regionCycles, 0);
+          return;
+        }
+        assert.equal(stats.sampleEvery, sampleEvery);
+        assert.ok(Number.isFinite(stats.regionTimeMs) && stats.regionTimeMs >= 0);
         assert.equal(stats.regionCalls, 1 + Number(resume));
         assert.equal(stats.regionNotEntry, Number(missed));
         assert.equal(stats.regionStops, stops);
@@ -55,6 +63,15 @@ export function checkContinuation({baseline, core, mask, modes, pc, state, compa
         m._DolphinWeb_RegionCallStats(0);
       }
     }, budget, at, prepare);
+  }
+
+  // A stats request latches for the lifetime of the test CPU. First
+  // exercise the uninstrumented path used by paced gameplay, then clock
+  // both invocations, before switching to the usual counter-only checks.
+  for (const sampleEvery of [null, 1]) {
+    dispatch(returning(landing), 7, absent, {resume:true, sampleEvery});
+    dispatch(returning(loop), 8, loop, {resume:true, escapes:2, sampleEvery});
+    dispatch(returning(absent), 5, absent, {sampleEvery});
   }
 
   for (const fe of [0, ...modes]) {

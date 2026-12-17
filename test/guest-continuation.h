@@ -13,7 +13,7 @@ static struct {
 // Only an outer status 3 reaches here. Call RunVerifiedRegion directly,
 // never TryRunRegion, so a second escape cannot recurse. Normal dispatch
 // owns the next step after any refusal, including a lazy-FPU entry miss.
-inline void resume(PowerPC::PowerPCState& state, const CPU::State* cpu) {
+[[gnu::always_inline]] inline void resume(PowerPC::PowerPCState& state, const CPU::State* cpu) {
   if (s_region_stats_on) ++counts.escaped;
   if (!cpu || *cpu != CPU::State::Running || state.downcount <= 0 ||
       state.Exceptions || state.pagetable_update_pending || s_ppc_block_profile_enabled ||
@@ -24,8 +24,9 @@ inline void resume(PowerPC::PowerPCState& state, const CPU::State* cpu) {
   // chaining switches and epoch, and selects the fragment when enabled.
   const int handle = RegionChainNext(static_cast<int>(reinterpret_cast<std::uintptr_t>(&state)));
   if (!handle) return;
-  // Only memory profiling needs the destination's per-region rates.
-  const u32 index = s_mem_stats_on ? FindRegionIndex(state.pc) : NO_REGION;
+  // Memory estimates are charged only inside region accounting. Do not
+  // repeat the chain lookup when either counter is disabled.
+  const u32 index = s_region_stats_on && s_mem_stats_on ? FindRegionIndex(state.pc) : NO_REGION;
   const int code = RunVerifiedRegion(state, handle, index);
   if (s_region_stats_on) {
     ++counts.resumed;

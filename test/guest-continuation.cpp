@@ -43,7 +43,7 @@ static u32 FindRegionIndex(u32 pc) {
 
 static int RunVerifiedRegion(PowerPC::PowerPCState& state, int target, u32 index) {
   assert(&state == &guest && target == handle && handle);
-  assert(index == (s_mem_stats_on ? 17u : NO_REGION));
+  assert(index == (s_region_stats_on && s_mem_stats_on ? 17u : NO_REGION));
   ++runs;
   return result;
 }
@@ -91,10 +91,13 @@ int main() {
   s_mem_stats_on = true;
   resume(guest, &cpu);
   assert(rates == 1 && runs == 6);
-  s_mem_stats_on = s_region_stats_on = false;
+  s_region_stats_on = false;
+  resume(guest, &cpu); // memory tracking alone does not consume the rates
+  assert(rates == 1 && runs == 7);
+  s_mem_stats_on = false;
   result = 3;
   resume(guest, &cpu); // timed path still executes once with no diagnostics
-  assert(lookups == 8 && rates == 1 && runs == 7);
+  assert(lookups == 9 && rates == 1 && runs == 8);
   assert(counts.escaped == 16 && counts.resumed == 6 && counts.escaped_again == 1);
   report();
 }
