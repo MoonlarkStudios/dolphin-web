@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { archiveCore } from './core-archive.mjs';
 import { copyFileSync, readFileSync, writeFileSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { inspectRetroArch } from './emulatorjs.mjs';
@@ -21,7 +21,6 @@ const root = resolve('emulatorjs-build', guest ? 'guest' : '.');
 const archive = 'dolphin-thread-wasm.data';
 
 async function packageCore(out, serviceProbe) {
-  const files = ['dolphin_libretro.js', 'dolphin_libretro.wasm', 'core.json', 'build.json', 'license.txt'];
   copyFileSync('emulatorjs/core.json', resolve(out,'core.json'));
   copyFileSync('vendor/ejs-build/build.json', resolve(out,'build.json'));
   copyFileSync(resolve(process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin', 'LICENSE'), resolve(out,'license.txt'));
@@ -29,13 +28,13 @@ async function packageCore(out, serviceProbe) {
   const temp = mkdtempSync(resolve(out,'archive-'));
   try {
     const staged = resolve(temp, archive);
-    execFileSync('7z', ['a','-t7z','-mx=1',staged, ...files], {cwd:out,stdio:'inherit'});
+    const buildStart = archiveCore(out, staged);
     await inspectRetroArch(staged, out, serviceProbe, !guest);
     renameSync(staged,resolve(out,archive));
+    writeFileSync(resolve(out,'report.json'), JSON.stringify({...core, buildStart}));
   } finally {
     rmSync(temp, {recursive:true, force:true});
   }
-  writeFileSync(resolve(out,'report.json'),JSON.stringify({...core,buildStart:Date.now()}));
 }
 
 const folders = dispatch ? ['', 'direct/', 'transitions/'] : [''];
