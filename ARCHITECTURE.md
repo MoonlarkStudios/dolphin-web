@@ -1152,8 +1152,35 @@ copy activity between swaps and the CPU and wall times two fields back.
 Pairs cross period boundaries, never the ends of a replay. Six duplicate
 counts and a gap histogram distinguish clustering from an expected
 half-rate cadence. A copied buffer may differ from the displayed buffer.
-To establish ordering, a future probe must correlate the copy destination
-with the selected scanout target and its completion time.
+
+Mode 29 additionally [records copy destinations](test/guest-xfb.h) on
+the video thread. A fixed array associates each copy with the FIFO chunk
+being decoded. At each VI the CPU samples the selected framebuffer base,
+the consumed count on either side of the pending distance read and a
+one-chunk allowance for the publication gap. Classification happens after
+capture, through the last published swap. Addresses stay in the process.
+Overflow or out-of-order records invalidate the sample.
+
+The [report](test/guest-xfb.mjs) separates fresh and repeated swaps. For
+each group, `matched` counts intervals with a copy to the selected base,
+`otherOnly` counts copies exclusively to other bases and `noCopy` counts
+the remaining intervals. Matching a base cannot establish pixel changes.
+
+- `after` looks for the first later copy to the current base before the
+  trace ends. Reuse several fields later is normal with double buffering.
+- `next` considers a change in the selected base. It searches from the
+  prior swap through the following swap. A copy already processed by
+  the current swap is `bySwap`. An unchanged base and the final field
+  are recorded separately.
+- For either search, a copy processed after the current swap can belong
+  to work already submitted at the VI (`queued`), work beyond the upper
+  submission bound (`later`) or the unresolved interval (`uncertain`).
+  No matching copy in the search window is `missing`.
+
+These observations describe FIFO order, not a GPU completion fence.
+A ready copy for a different base does not mean the guest has requested
+that base for the current field. Trace VI writes and interrupt timing
+before changing how long the presenter waits.
 
 ## How to qualify a replacement
 

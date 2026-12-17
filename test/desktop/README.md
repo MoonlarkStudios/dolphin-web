@@ -603,6 +603,71 @@ GAMECUBE_DISC="$INPUTS/D.iso" GAMECUBE_STATE="$INPUTS/D.sav" \
   BENCH_REGIONS=diagnostic taskset -c 2,3 node test/benchmark.mjs direct > "$OUT-transition.json"
 ```
 
+### Compare direct and EmulatorJS region playback
+
+Follow the [Linux scheduler prerequisites](#trace-runnable-waits-and-picture-repeats),
+[EmulatorJS build](../../emulatorjs/README.md#build-and-play) and
+[direct compiler setup](../../compiler/README.md). Use the same five
+private disc and save pairs for both hosts. Set `INPUTS` to the directory
+containing `A.iso`, `A.sav` through `E.iso`, `E.sav`. Select the cadence
+before the test. A and B must deliver 240 fresh pictures per period, C
+and E deliver 120, and D is a full-rate scene where repeats are measured.
+Use a fresh private output directory and replace the nested masks below
+with two and four physical cores on the test machine.
+
+```sh
+npm run build:direct-regions
+npm run build:browser-dispatch -- region-continue region-rfi region-unmatched region-xer
+npm run build:guest-hosts
+npm run test:region-continue
+npm run test:region-unmatched
+npm run test:region-rfi
+node test/guest-oracle.mjs --direct region-continue region-unmatched region-rfi region-xer
+npm run check:upgrade
+export DOLPHIN_LINUX_GPU=1
+node test/host-suite.mjs run "$OUT/matrix" "$INPUTS" 2-3 2-5
+node test/host-suite.mjs check "$OUT/matrix"
+```
+
+The [runner](../host-suite.mjs) compares guarded RFI (28) with a single
+checked continuation (30). Each of the 24 scheduled trials runs once
+per frontend in a fresh browser. Host order alternates, and the second
+D pass reverses the complete opening sequence. Allow about an hour.
+Avoid other workloads or rebuilds until the suite exits. It fingerprints
+both build manifests, frontend assets, the test scripts and input file
+identities. Keep the reports private. The offline command verifies the
+recorded sequence, report digests, task affinities, controller replay,
+compiler plans, clock samples and picture counts again.
+
+Elapsed and emulation-thread times cover the same 1,440 fields after
+300 warmup fields. The presentation and audio observers include warmup.
+Report the direct audio worklet's underrun count separately from uncovered
+milliseconds on RetroArch's OpenAL schedule. Neither measures speaker
+output. The [worker harness](../worker-regions.mjs) installs the same Rust
+policy and planner as the direct host for these experiments only.
+
+Collect copy and return evidence in separate processes. For example, run
+the following on D for each CPU mask, repeating the narrow allocation.
+Set `REPORT` to a fresh path prefix for each pass. A diagnostic run cannot
+provide timings.
+
+```sh
+(
+  export GAMECUBE_DISC="$INPUTS/D.iso" GAMECUBE_STATE="$INPUTS/D.sav"
+  export BENCH_PROFILE=guest BENCH_TRACE=1 BENCH_PICTURES=1 BENCH_HOLD_A=1
+  export BENCH_CONTROL=sync-idle BENCH_REGIONS=diagnostic
+  BENCH_VARIANT=region-unmatched BENCH_SCHEDULER=1 taskset -c "$MASK" \
+    node test/benchmark.mjs direct > "$REPORT-xfb.json"
+  BENCH_VARIANT=region-continue taskset -c "$MASK" \
+    node test/benchmark.mjs direct > "$REPORT-returns.json"
+)
+```
+
+Mode 29 reports `guest.thread.xfb`. The first match after the swap
+(`after`) and the first copy to the next selected buffer (`next`) answer
+different questions. See the [copy classifications](../../ARCHITECTURE.md#repeated-pictures).
+Mode 30 reports `guest.regions.continuation` only with diagnostic counters.
+
 ### Trace unmatched returns and repeated pictures
 
 Follow the [scheduler prerequisites](#trace-runnable-waits-and-picture-repeats).
