@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import assert from 'node:assert/strict';
 
-export function checkContinuation({baseline, core, mask, modes, pc, state, compare, pair, makeRng, randomState}) {
+export function checkContinuation({baseline, core, mask, modes, pc, state, compare, pair, compile, install,
+  makeRng, randomState}) {
   const m = core.module;
   const outer = pc + 0x10000, middle = outer + 0x100, leaf = middle + 0x100;
   const landing = outer + 0x1000, absent = landing + 0x100, lazy = landing + 0x200;
@@ -15,6 +16,8 @@ export function checkContinuation({baseline, core, mask, modes, pc, state, compa
   pair(loop, [0x48000101, addi, 0x480003f8]);
   pair(loop + 0x100, [mtlr5, blr]); // a second escape, back to loop
   pair(terminal, [0x4c000064]); // rfi
+  const collide = landing + 8192 * 4; // same RegionLookupSlot as landing
+  pair(collide, [0x38630003, 0x480000fc]);
 
   function returning(target, fe = 0x900, pending = 0) {
     const words = state(fe, {pending});
@@ -69,6 +72,10 @@ export function checkContinuation({baseline, core, mask, modes, pc, state, compa
   // exercise the uninstrumented path used by paced gameplay, then clock
   // both invocations, before switching to the usual counter-only checks.
   for (const sampleEvery of [null, 1]) {
+    // Hot hits and two owners of the same direct-mapped slot. If the
+    // first entry uses another PC's fragment, r3 and the next PC differ.
+    for (const at of [landing, landing, collide, collide, landing])
+      dispatch(state(0), 2, at + 0x100, {at, escapes:0, sampleEvery});
     dispatch(returning(landing), 7, absent, {resume:true, sampleEvery});
     dispatch(returning(loop), 8, loop, {resume:true, escapes:2, sampleEvery});
     dispatch(returning(absent), 5, absent, {sampleEvery});
@@ -111,6 +118,13 @@ export function checkContinuation({baseline, core, mask, modes, pc, state, compa
   const noFp = returning(lazy);
   noFp[37] &= ~0x2000;
   dispatch(noFp, 5, lazy, {resume:true, missed:true});
+  // Refusal by the very first invocation must fall back to the block
+  // path with the complete guest state and budget untouched.
+  compare(noFp, 0, () => {
+    core.regionStats(0);
+    assert.equal(core.dispatchRegion(), 0);
+    assert.equal(core.regionStats().regionNotEntry, 1);
+  }, 1000, lazy);
 
   // Exercise the redispatch switch, the slow lookup and module entry.
   try {
@@ -176,5 +190,26 @@ export function checkContinuation({baseline, core, mask, modes, pc, state, compa
     cpu.invalidate(landing, 4);
   }
   dispatch(returning(landing), 5, landing);
+  // Verification must drop the old module, including its real fragment
+  // slot. Keep the candidate's table isolated from the control engine.
+  const free = () => globalThis._dolphinFreeTableSlots?.length ?? 0;
+  const before = free();
   assert.equal(core.dispatchRegion(), 0);
+  assert.ok(free() > before);
+  const released = free();
+
+  // Reuse freed slots with different code and the same entry PC. The
+  // module dispatcher remains an exact fallback even with a warm slot.
+  install(compile([0x38630002, 0x480000fc], landing, core, true));
+  assert.ok(free() < released);
+  try {
+    for (const bits of [mask, mask & ~(1 << 16), mask])
+      compare(state(0), 2, () => {
+        m._SetCachedInterpreterDisableMask(bits);
+        assert.equal(core.dispatchRegion(), 1);
+        assert.equal(core.state()[3], 2);
+      }, 1000, landing);
+  } finally {
+    m._SetCachedInterpreterDisableMask(mask);
+  }
 }
