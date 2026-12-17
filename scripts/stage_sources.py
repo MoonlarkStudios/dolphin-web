@@ -15,6 +15,8 @@ GROUPS = {
         'wasm-dolphin/core/upstream/dolphin_web_core.cpp',
         'wasm-dolphin/core/upstream/dolphin_web_discio.cpp',
         'wasm-dolphin/vendor/dolphin/Source/Core/AudioCommon/Mixer.cpp',
+        'wasm-dolphin/vendor/dolphin/Source/Core/Core/HW/VideoInterface.cpp',
+        'wasm-dolphin/vendor/dolphin/Source/Core/VideoCommon/PixelEngine.cpp',
         'wasm-dolphin/vendor/dolphin/Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreter.cpp',
     ),
     'native': (

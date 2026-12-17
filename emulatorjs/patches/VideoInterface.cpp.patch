@@ -1,0 +1,47 @@
+# wasm-dolphin/vendor/dolphin/Source/Core/Core/HW/VideoInterface.cpp
+# SHA256 4478fafdaa12f4b2d17865db1096d2171c4552f08d47eea59c09911684dd4ca5
+# Observe CPU events in the direct unmatched diagnostic only.
+--- a/VideoInterface.cpp
++++ b/VideoInterface.cpp
+@@ -3,4 +3,5 @@
+
+ #include "Core/HW/VideoInterface.h"
++#include "guest-vi.h"
+
+ #include <algorithm>
+@@ -292,4 +293,16 @@
+   }
+
++  // The low halves are normally direct u16 stores. Keep the existing
++  // reads and 32-bit write splitting. Trace both halves, including rewrites.
++  for (const auto& reg : directly_mapped_vars)
++  {
++    if (reg.addr == VI_FB_LEFT_TOP_LO || reg.addr == VI_FB_LEFT_BOTTOM_LO)
++      mmio->Register(base | reg.addr, MMIO::DirectRead<u16>(reg.ptr),
++                     MMIO::ComplexWrite<u16>([reg](Core::System& system, u32, u16 val) {
++                       *reg.ptr = val;
++                       guest_vi::trace.record(guest_vi::XfbWrite, system.GetCoreTiming().GetTicks());
++                     }));
++  }
++
+   // XFB related MMIOs that require special handling on writes.
+   mmio->Register(base | VI_FB_LEFT_TOP_HI, MMIO::DirectRead<u16>(&m_xfb_info_top.Hi),
+@@ -299,4 +312,5 @@
+                    if (vi.m_xfb_info_top.CLRPOFF)
+                      vi.m_xfb_info_top.POFF = 0;
++                   guest_vi::trace.record(guest_vi::XfbWrite, system.GetCoreTiming().GetTicks());
+                  }));
+   mmio->Register(base | VI_FB_LEFT_BOTTOM_HI, MMIO::DirectRead<u16>(&m_xfb_info_bottom.Hi),
+@@ -306,4 +320,5 @@
+                    if (vi.m_xfb_info_bottom.CLRPOFF)
+                      vi.m_xfb_info_bottom.POFF = 0;
++                   guest_vi::trace.record(guest_vi::XfbWrite, system.GetCoreTiming().GetTicks());
+                  }));
+   mmio->Register(base | VI_FB_RIGHT_TOP_HI, MMIO::DirectRead<u16>(&m_xfb_3d_info_top.Hi),
+@@ -448,4 +463,6 @@
+       (m_interrupt_register[3].IR_INT && m_interrupt_register[3].IR_MASK))
+   {
++    if (!(m_system.GetProcessorInterface().GetCause() & ProcessorInterface::INT_CAUSE_VI))
++      guest_vi::trace.record(guest_vi::ViInterrupt, m_system.GetCoreTiming().GetTicks());
+     m_system.GetProcessorInterface().SetInterrupt(ProcessorInterface::INT_CAUSE_VI, true);
+   }

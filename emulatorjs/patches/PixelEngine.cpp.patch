@@ -1,0 +1,29 @@
+# wasm-dolphin/vendor/dolphin/Source/Core/VideoCommon/PixelEngine.cpp
+# SHA256 de328492784c81134afa57d69cb92a8a6c540738952038d4e3bc642be68d51d7
+# Observe CPU events in the direct unmatched diagnostic only.
+--- a/PixelEngine.cpp
++++ b/PixelEngine.cpp
+@@ -3,4 +3,5 @@
+
+ #include "VideoCommon/PixelEngine.h"
++#include "guest-vi.h"
+ #include "VideoCommon/WasmGpuSyncDiag.h"
+
+@@ -134,5 +135,9 @@
+
+                    if (tmpCtrl.pe_finish)
++                   {
++                     if (pe.m_signal_finish_interrupt)
++                       guest_vi::trace.record(guest_vi::FinishAck, system.GetCoreTiming().GetTicks());
+                      pe.m_signal_finish_interrupt = false;
++                   }
+
+                    pe.m_control.pe_token_enable = tmpCtrl.pe_token_enable.Value();
+@@ -169,4 +174,7 @@
+
+   // check if there is a finish-interrupt
++  if (m_signal_finish_interrupt && m_control.pe_finish_enable &&
++      !(processor_interface.GetCause() & INT_CAUSE_PE_FINISH))
++    guest_vi::trace.record(guest_vi::FinishInterrupt, m_system.GetCoreTiming().GetTicks());
+   processor_interface.SetInterrupt(INT_CAUSE_PE_FINISH,
+                                    m_signal_finish_interrupt && m_control.pe_finish_enable);

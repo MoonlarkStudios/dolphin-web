@@ -46,6 +46,10 @@ add_msr_probe(region-returns DOLPHIN_GUEST_REGION_XER=1 DOLPHIN_GUEST_REGION_RET
 add_msr_probe(region-rfi DOLPHIN_GUEST_REGION_XER=1 DOLPHIN_GUEST_REGION_RFI=1)
 add_msr_probe(region-continue DOLPHIN_GUEST_REGION_XER=1 DOLPHIN_GUEST_REGION_RFI=1 DOLPHIN_GUEST_REGION_CONTINUE=1)
 add_msr_probe(region-unmatched DOLPHIN_GUEST_REGION_XER=1 DOLPHIN_GUEST_REGION_RFI=1 DOLPHIN_GUEST_REGION_UNMATCHED=1)
+# Keep the interrupt and MMIO probes out of all timed binaries.
+set(vi_probe "${guest}/VideoInterface.cpp" "${guest}/PixelEngine.cpp")
+set_source_files_properties(${vi_probe} PROPERTIES GENERATED TRUE)
+target_sources(dolphin_browser_region-unmatched PRIVATE ${vi_probe})
 add_dispatch_probe(region-audio DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=1
   DOLPHIN_GUEST_REGION_FE=1 DOLPHIN_GUEST_MIXER=1)
 # Only the provenance probe substitutes the instrumented mixer for the archive member.

@@ -7,6 +7,7 @@
 #include "guest-replay.h"
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
 #include "guest-xfb.h"
+#include "guest-vi.h"
 #include "Core/HW/GPFifo.h"
 #include "VideoCommon/BPMemory.h"
 #endif
@@ -70,6 +71,7 @@ static void scanout(const std::uint8_t* xfb, u32 width, u32 stride, u32 height) 
   previous = {xfb, width, stride, height};
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
   auto& system = Core::System::GetInstance();
+  guest_vi::trace.scanout(DolphinWeb_HarnessViSinceBoot(), system.GetCoreTiming().GetTicks());
   auto& fifo = system.GetFifo();
   const auto pending = fifo.GpuCatchUpTargetAndDistance();
   // The CPU cannot submit while sampling. Bracket the pending byte count
@@ -123,6 +125,7 @@ static void restore() {
 #endif
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
   xfb_trace.origin = copies.load(std::memory_order_relaxed);
+  guest_vi::trace.restore();
 #endif
   DolphinWeb_HarnessSwapsEnable(1);
   DolphinWeb_HarnessEnable(1);
@@ -133,6 +136,7 @@ static void boundary(unsigned index) {
 #ifdef DOLPHIN_GUEST_REGION_FE
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
   xfb_trace.scans[index] = scan;
+  if (index == 0) guest_vi::trace.begin();
   scan = {};
 #endif
   targets[index] = target;
@@ -172,6 +176,11 @@ static void finish() {
         const t = $0 >>> 2;
         globalThis.dolphinPictureTrace.xfb = Array.from(HEAPU32.subarray(t, t + $1));
       }, xfb_trace.rows.data(), sizeof(xfb_trace.rows) / sizeof(u32));
+      const auto& vi = guest_vi::trace;
+      EM_ASM({
+        const t = $0 >>> 2;
+        globalThis.dolphinPictureTrace.vi = Array.from(HEAPU32.subarray(t, t + $1));
+      }, vi.entries.data() + vi.start, vi.words());
     }
 #endif
     EM_ASM({
