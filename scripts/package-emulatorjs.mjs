@@ -3,7 +3,7 @@ import { copyFileSync, readFileSync, writeFileSync, mkdtempSync, renameSync, rmS
 import { resolve } from 'node:path';
 import { inspectRetroArch } from './emulatorjs.mjs';
 import { createHash } from 'node:crypto';
-import { standaloneFiles, standaloneVariants } from './guest-variants.mjs';
+import { standaloneFiles, standaloneVariants, workerRegions } from './guest-variants.mjs';
 
 const guest = process.argv.includes('--guest-profile');
 const dispatch = process.argv.includes('--dispatch');
@@ -36,6 +36,10 @@ async function packageCore(out) {
 }
 
 const folders = dispatch ? ['', 'direct/', 'transitions/'] : [''];
+if (process.argv.includes('--hosts')) {
+  if (!guest) throw Error('--hosts requires --guest-profile');
+  folders.push(...workerRegions.map(name => name + '/'));
+}
 for (const folder of folders) await packageCore(resolve(root, folder));
 if (guest) {
   // The guest runner reads the linker's map locally. Never ship it to the browser.

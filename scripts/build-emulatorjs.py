@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--guest-profile', action='store_true', help='Build isolated guest-timed test binaries')
+parser.add_argument('--hosts', action='store_true', help='Compare region builds in the RetroArch worker')
 parser.add_argument('--dispatch', action='store_true', help='Include the guest dispatch experiments')
 parser.add_argument('--fast', action='store_true', help='Include the standalone block exit experiment')
 parser.add_argument('--codegen', action='store_true', help='Include the byte swap and FP helper experiments')
@@ -18,7 +19,7 @@ parser.add_argument('--regions', action='store_true', help='Instrument the stand
 parser.add_argument('--fetch', action='store_true', help='Fetch missing pinned EmulatorJS sources and exit')
 parser.add_argument('--check', action='store_true', help='Verify the pinned checkouts and integration patches')
 options = parser.parse_args()
-for group in ['dispatch', 'fast', 'codegen', 'guard', 'regions']:
+for group in ['hosts', 'dispatch', 'fast', 'codegen', 'guard', 'regions']:
     if getattr(options, group) and not options.guest_profile:
         parser.error(f'--{group} requires --guest-profile')
 
@@ -128,6 +129,8 @@ if options.guest_profile:
         targets.extend(['dolphin_guest_guard', 'dolphin_guest_fallback'])
     if options.regions:
         targets.append('dolphin_guest_regions')
+    if options.hosts:
+        targets.extend(['dolphin_guest_region-rfi', 'dolphin_guest_region-continue'])
     if options.dispatch:
         targets.extend(['dolphin_guest_direct', 'dolphin_guest_transitions'])
     for target in targets:

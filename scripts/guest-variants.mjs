@@ -9,6 +9,9 @@ export const standaloneVariants = new Map([
   ['regions', {mode:20, build:'regions'}]
 ].map(([name, variant]) => [name, {...variant, folder:name + '/', linked:false}]));
 
+// Only these region probes may replace the RetroArch worker in a replay.
+export const workerRegions = ['region-rfi', 'region-continue'];
+
 const wasm = 'dolphin-core-upstream.wasm';
 export const standaloneFiles = ['dolphin-core-upstream.js', wasm, 'dolphin-core-upstream.js.symbols'];
 

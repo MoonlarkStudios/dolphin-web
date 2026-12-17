@@ -23,6 +23,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # properties while CMake still owns paths, quoting and link dependencies.
     include("${RETRO_ROOT}/emulatorjs/target.cmake")
     include("${RETRO_ROOT}/browser/target.cmake")
+    # Only these paired probes share the direct host's region settings.
+    add_retroarch_probe(region-rfi)
+    add_retroarch_probe(region-continue)
   endfunction()
   cmake_language(DEFER CALL enable_retro)
 endif()

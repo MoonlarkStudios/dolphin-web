@@ -46,7 +46,8 @@ inline void field(unsigned index, unsigned last) {
 inline void resuming() {
   const int index = pending.exchange(-1);
   if (index < 0) return;
-#ifdef DOLPHIN_BROWSER_CLOCK
+// RetroArch does not run the direct worker's admission timer.
+#if defined(DOLPHIN_BROWSER_CLOCK) && !defined(DOLPHIN_GUEST_RETROARCH)
   EM_ASM({ performance.mark('dolphin.resume.' + $0 + '.' + $1); }, index, turn);
 #else
   EM_ASM({ performance.mark('dolphin.resume.' + $0); }, index);
