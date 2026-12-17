@@ -131,21 +131,14 @@ reuse while the caller still uses a result. These guarantees apply to
 the job's byte buffers only. The [host contract](audit/memory.md#proposed-handoff)
 covers queues, stale work, installation and retirement separately.
 
-From `compiler/`, use Rust 1.93.0 with rustfmt, Clippy and the
-`wasm32-unknown-unknown` target, plus Node.js 22 or later.
-The [workspace lints](Cargo.toml) cover both crates. Run the native and
-Wasm checks together so that target-specific code gets exercised.
+From the repository root, run the same [checks](check.sh) as CI. Use
+Node.js 22 or later and rustup. The [compiler toolchain](rust-toolchain.toml)
+pins Rust 1.93.0, rustfmt, Clippy and the Wasm target for this workspace.
+The upstream shader compiler has its own separate nightly toolchain.
+Both crates inherit the [workspace lints](Cargo.toml).
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --locked --offline --all-targets -- -D warnings
-cargo clippy --workspace --locked --offline --target wasm32-unknown-unknown --lib --example workspace_probe -- -D warnings
-cargo test --workspace --locked --offline
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline
-cargo build --locked --offline --release --target wasm32-unknown-unknown --example workspace_probe
-node tests/wasm.mjs
-cargo build --locked --offline --release --target wasm32-unknown-unknown -p region-policy
-node tests/region-policy.mjs
+npm run check:compiler
 ```
 
 The [native tests](tests/workspace.rs) cover exact fits, oversized
