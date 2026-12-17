@@ -2,6 +2,65 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5Q native comparison
+
+**All five scenes reached the native playback rate on four cores.**
+The EmulatorJS worker spent 3.32–5.05 times the native CPU time on the
+emulation thread per guest second. At two cores D fell to 89.79% and
+90.30% of real time. C illustrates a different limitation. It delivered
+all 720 expected new pictures at two cores, yet 59 fields took more than
+twice the target interval. Native recorded zero such fields across the
+isolated campaign.
+
+### Method
+
+The [paired runner](test/desktop/README.md#pair-native-and-emulatorjs-worker-playback)
+at `83fe533` replayed the same verified disc, state and controller sequence
+in native JIT64/Vulkan and the instrumented EmulatorJS WebGPU worker
+(mode 30, normal refill). The native Release NoGUI build uses Dolphin
+`e22551eae` with the measurement patch. The browser uses Chromium 145
+on Linux. Hardware was a Ryzen 9 9900X and RTX 5080. Each process used
+two or four physical cores, masks `2-3` and `2-5`. There were no concurrent
+builds or test suites. We alternated the first player, repeated D in
+reverse order and verified all 24 captures again offline.
+
+Each row measures 1,440 fields after 300 warmup fields, about 24 guest
+seconds. Both players pace to real time. Speed is guest time divided by
+wall time, rounded to 0.01%. CPU is emulation-thread milliseconds per
+guest second. It excludes other threads and GPU time. The ratio divides
+unrounded browser cost by native cost. The native rate rounds to 100.00%
+and its p99 field time to 16.7 ms in every row. These measurements cannot
+establish uncapped speed, input latency or CPU cost for the whole process.
+
+| Scene | Cores | Browser speed | CPU native / browser | Ratio | Browser p99 ms | Fresh native / browser |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 2 | 100.05% | 106.7 / 554.4 | 5.20× | 25.8 | 1440 / 1440 |
+| A | 4 | 99.96% | 112.5 / 552.8 | 4.91× | 20.6 | 1440 / 1440 |
+| B | 2 | 100.04% | 100.0 / 440.5 | 4.41× | 27.5 | 1440 / 1440 |
+| B | 4 | 99.97% | 107.3 / 426.5 | 3.97× | 24.4 | 1440 / 1440 |
+| C | 2 | 100.04% | 91.7 / 317.4 | 3.46× | 37.0 | 720 / 720 |
+| C | 4 | 100.03% | 94.8 / 315.1 | 3.32× | 28.1 | 720 / 720 |
+| D first | 2 | 89.79% | 162.3 / 866.1 | 5.34× | 30.6 | 1440 / 1429 |
+| D repeat | 2 | 90.30% | 152.1 / 863.7 | 5.68× | 29.4 | 1440 / 1431 |
+| D first | 4 | 99.96% | 176.8 / 871.4 | 4.93× | 19.8 | 1440 / 1440 |
+| D repeat | 4 | 100.04% | 187.3 / 866.4 | 4.63× | 19.6 | 1440 / 1440 |
+| E | 2 | 99.67% | 111.3 / 618.5 | 5.56× | 28.9 | 720 / 720 |
+| E | 4 | 100.00% | 123.6 / 624.2 | 5.05× | 27.7 | 720 / 720 |
+
+C and E normally update at half the field rate. Fresh counts measure
+guest picture submissions. They do not measure physical display delivery.
+The median CPU ratio across scenes, averaging D's ratios first, was
+5.20× on two cores and 4.78× on four. D consumed about 865 ms of CPU
+per guest second at either setting, but only the two-core runs lost
+substantial wall time. Profile scheduling and waits alongside compiler
+cost before assigning the slowdown to a particular subsystem.
+
+An earlier 24-launch campaign passed the same replay checks with other
+validation work running. D ranged from 76.33–88.67% on two cores and
+95.72–99.95% on four. The other four scenes reached 99.80–100.03%.
+This earlier build and mixed load are confounded. Keep those results
+separate from the isolated comparison.
+
 ## Phase 5P queue progress and dispatch
 
 **Keep the compiler and audio experiments opt-in.** The combined mode 30
