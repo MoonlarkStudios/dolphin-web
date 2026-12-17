@@ -9,7 +9,14 @@
 +#include "guest-vi.h"
  #include "VideoCommon/WasmGpuSyncDiag.h"
 
-@@ -134,5 +135,9 @@
+@@ -131,8 +132,16 @@
+
+                    if (tmpCtrl.pe_token)
++                   {
++                     if (pe.m_signal_token_interrupt)
++                       guest_vi::trace.record(guest_vi::TokenAck, system.GetCoreTiming().GetTicks());
+                      pe.m_signal_token_interrupt = false;
++                   }
 
                     if (tmpCtrl.pe_finish)
 +                   {
@@ -19,7 +26,14 @@
 +                   }
 
                     pe.m_control.pe_token_enable = tmpCtrl.pe_token_enable.Value();
-@@ -169,4 +174,7 @@
+@@ -165,8 +174,14 @@
+
+   // check if there is a token-interrupt
++  if (m_signal_token_interrupt && m_control.pe_token_enable &&
++      !(processor_interface.GetCause() & INT_CAUSE_PE_TOKEN))
++    guest_vi::trace.record(guest_vi::TokenInterrupt, m_system.GetCoreTiming().GetTicks());
+   processor_interface.SetInterrupt(INT_CAUSE_PE_TOKEN,
+                                    m_signal_token_interrupt && m_control.pe_token_enable);
 
    // check if there is a finish-interrupt
 +  if (m_signal_finish_interrupt && m_control.pe_finish_enable &&
@@ -27,3 +41,25 @@
 +    guest_vi::trace.record(guest_vi::FinishInterrupt, m_system.GetCoreTiming().GetTicks());
    processor_interface.SetInterrupt(INT_CAUSE_PE_FINISH,
                                     m_signal_finish_interrupt && m_control.pe_finish_enable);
+@@ -185,4 +200,9 @@
+   m_event_raised = false;
+
++  // This callback can coalesce both requests. A non-interrupting
++  // token that rewrites the same value alongside a finish is invisible.
++  const auto ticks = m_system.GetCoreTiming().GetTicks();
++  if (!m_token_interrupt_pending && (!m_finish_interrupt_pending || m_token != m_token_pending))
++    guest_vi::trace.record(guest_vi::PollingToken, ticks);
+   m_token = m_token_pending;
+
+@@ -191,4 +211,5 @@
+     m_token_interrupt_pending = false;
+     m_signal_token_interrupt = true;
++    guest_vi::trace.deliver(true, m_control.pe_token_enable, ticks);
+     DolphinWeb::GpuSyncDiag::Count(DolphinWeb::GpuSyncDiag::s_counters.pe_token_signalled);
+     UpdateInterrupts();
+@@ -199,4 +220,5 @@
+     m_finish_interrupt_pending = false;
+     m_signal_finish_interrupt = true;
++    guest_vi::trace.deliver(false, m_control.pe_finish_enable, ticks);
+     DolphinWeb::GpuSyncDiag::Count(DolphinWeb::GpuSyncDiag::s_counters.pe_finish_signalled);
+     UpdateInterrupts();

@@ -179,8 +179,9 @@ static void finish() {
       const auto& vi = guest_vi::trace;
       EM_ASM({
         const t = $0 >>> 2;
+        globalThis.dolphinPictureTrace.viKinds = $2;
         globalThis.dolphinPictureTrace.vi = Array.from(HEAPU32.subarray(t, t + $1));
-      }, vi.entries.data() + vi.start, vi.words());
+      }, vi.entries.data() + vi.start, vi.words(), unsigned(guest_vi::EventCount));
     }
 #endif
     EM_ASM({

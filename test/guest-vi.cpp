@@ -22,6 +22,24 @@ int main() {
   assert((trace.entries[4] == Trace::Entry{43, XfbWrite, 14}));
   assert((trace.entries[5] == Trace::Entry{43, Scan, 20}));
 
+  trace.restore();
+  trace.scanout(1, t);
+  // A burst may exceed the per-field average without losing any events.
+  trace.deliver(false, false, t + 1);
+  trace.deliver(true, true, t + 2);
+  trace.record(TokenInterrupt, t + 2);
+  trace.record(TokenAck, t + 3);
+  for (unsigned i = 0; i < 200; ++i) trace.deliver(true, false, t + 4);
+  trace.scanout(2, t + 5);
+  assert(trace.words() == 406 * 3);
+  assert((trace.entries[0] == Trace::Entry{2, FinishDelivery, 1}));
+  assert((trace.entries[1] == Trace::Entry{2, FinishMasked, 1}));
+  assert((trace.entries[2] == Trace::Entry{2, TokenDelivery, 2}));
+  assert((trace.entries[3] == Trace::Entry{2, TokenInterrupt, 2}));
+  assert((trace.entries[4] == Trace::Entry{2, TokenAck, 3}));
+  assert((trace.entries[403] == Trace::Entry{2, TokenDelivery, 4}));
+  assert((trace.entries[404] == Trace::Entry{2, TokenMasked, 4}));
+
   // Never publish a partial trace on overflow or a clock reset.
   trace.used = Trace::capacity;
   trace.record(XfbWrite, t + 42);

@@ -10,11 +10,16 @@ namespace guest_vi {
 using Word = std::uint32_t;
 using Tick = std::uint64_t;
 
-enum Event : Word { Scan, ViInterrupt, FinishInterrupt, FinishAck, XfbWrite };
+enum Event : Word {
+  Scan, ViInterrupt, FinishInterrupt, FinishAck, XfbWrite, TokenInterrupt, TokenAck,
+  TokenDelivery, FinishDelivery, TokenMasked, FinishMasked, PollingToken, EventCount
+};
 
 struct Trace {
   static constexpr Word fields = guest_replay::periods * guest_replay::period;
-  static constexpr Word capacity = 24 * (fields + guest_replay::warmup);
+  // Allow bursts of completion tokens. One global bound for the complete
+  // replay (under 3 MiB) rather than a limit on any individual field.
+  static constexpr Word capacity = 128 * (fields + guest_replay::warmup);
   using Entry = std::array<Word, 3>;
   std::array<Entry, capacity> entries{};
   Tick previous{};
@@ -33,6 +38,13 @@ struct Trace {
       return;
     }
     entries[used++] = {vi + 1, event, Word(ticks - previous)};
+  }
+
+  // Count the CPU-side latch even when the PE control register masks
+  // the interrupt or the PI cause is still high from an earlier request.
+  void deliver(bool token, bool enabled, Tick ticks) {
+    record(token ? TokenDelivery : FinishDelivery, ticks);
+    if (!enabled) record(token ? TokenMasked : FinishMasked, ticks);
   }
 
   void scanout(Word id, Tick ticks) {
