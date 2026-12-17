@@ -431,7 +431,7 @@ test('host comparisons require aligned gameplay audio and exclude interrupt prob
       r => delete r.profile.continuity, r => r.profile.continuity.gameplay.seconds++,
       r => r.profile.continuity.gameplay.nonSilent = 0, r => r.profile.continuity.warmup = null,
       r => r.profile.continuity.source = trial.target === 'direct' ? 'openal' : 'worklet',
-      r => r.guest.thread.vi = {}
+      r => r.guest.thread.vi = {}, r => r.guest.thread.deadline = {}
     ]) {
       const sample = structuredClone(row);
       corrupt(sample);

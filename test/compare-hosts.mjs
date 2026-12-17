@@ -65,7 +65,7 @@ export function hostComparison() {
         row.holdA !== true || row.control !== 'sync-idle' || g.dispatch !== browserVariants.get(variant).mode ||
         g.speed !== 0 || g.syncOnIdle !== true || p?.mode !== 'on' || g.fields !== 1440 ||
         profile.display !== undefined || profile.startup !== undefined ||
-        g.thread.xfb !== undefined || g.thread.vi !== undefined ||
+        g.thread.xfb !== undefined || g.thread.vi !== undefined || g.thread.deadline !== undefined ||
         g.periods.length !== 6 || !Number.isSafeInteger(g.newPresents) || g.newPresents > g.fields ||
         g.periods.some(group => !Number.isSafeInteger(group.newPresents) || group.newPresents <= 0 ||
           group.newPresents > 240 || (cadence === 'half' && group.newPresents !== 120)) ||

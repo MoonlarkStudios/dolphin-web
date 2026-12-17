@@ -1217,6 +1217,23 @@ The tag describes order only. Token requests can coalesce, a later
 value can replace a latched one, and an interrupt need not signal
 completion of the preceding copy.
 
+The [FIFO diagnostic](test/guest-deadline.h) samples retired chunks
+on either side of a pending-byte read at the VI interrupt and a nominal
+eight guest half-lines earlier. Each callback must be less than a half-line
+late to pair the samples. The earlier sample is a candidate only if work
+is pending, the previous output has had no tagged acknowledgement and
+there is no queued or latched marker. The bounds leave the chunk that
+could be decoding unresolved. This inference assumes uninterrupted FIFO
+progress. A guest rewriting the FIFO registers could reuse an ordinal.
+
+The [reader](test/guest-deadline.mjs) pairs queued candidates with their
+own VI observations. It treats the next changed base after a held base
+as a hypothesis, keeps shared requests separate and counts fields.
+Adjacent fields may refer to the same copy. Retirement measures software
+FIFO progress. Neither sample establishes WebGPU completion or proves
+what the guest intended to display. The timed comparison rejects these
+diagnostics.
+
 ### Restores and audio refill
 
 On an accepted restore, the [browser bridge](emulatorjs/dolphin.c)
