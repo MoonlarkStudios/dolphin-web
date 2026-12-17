@@ -3,7 +3,11 @@
 // mean the CPU has entered the handler. A write is one 16-bit left XFB
 // MMIO write, including a rewrite of the existing value.
 const scan = 0, interrupt = 1;
-const signals = ['finish', 'ack', 'write'];
+// Delivery counts the CPU callback latching a pending request. Masked is
+// its subset with PE interrupts disabled. Polling tokens are a lower bound
+// because the callback can coalesce a same-value token with a finish.
+const signals = ['finish', 'ack', 'write', 'token', 'tokenAck',
+  'tokenDelivery', 'finishDelivery', 'tokenMasked', 'finishMasked', 'pollingToken'];
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const word = n => (n >>> 0) === n;
 const partitions = ['absent', 'withoutVi', 'before', 'both', 'after'];
@@ -16,16 +20,23 @@ function check(valid) {
 // Each interval starts immediately after the prior CPU scanout and ends
 // at this output. Check IDs against the independently aligned swap ring.
 // Ticks are relative to the prior output, not the VI end callback.
-function read({vi, boundaries}, intervals) {
+function read({vi, viKinds, boundaries}, intervals) {
+  // Older binaries cannot distinguish masked delivery from no delivery.
+  check(viKinds === signals.length + 2);
   check(Array.isArray(vi) && vi.length % 3 === 0 && vi.every(word));
   const rows = [];
   let events = [];
   for (let i = 0; i < vi.length; i += 3) {
     const id = vi[i], kind = vi[i + 1], ticks = vi[i + 2];
-    check(id === boundaries[(rows.length + 1) * 5] && kind <= 4 &&
+    check(id === boundaries[(rows.length + 1) * 5] && kind < viKinds &&
       (!events.length || ticks >= events.at(-1).ticks));
     if (kind !== scan) {
-      events.push({kind, ticks, order:i});
+      const name = signals[kind - 2];
+      if (name === 'tokenMasked' || name === 'finishMasked') {
+        const previous = events.at(-1);
+        check(previous?.ticks === ticks && previous.name === name.replace('Masked', 'Delivery'));
+      }
+      events.push({kind, name, ticks, order:i});
       continue;
     }
     const picture = intervals[rows.length]?.picture;
@@ -59,9 +70,9 @@ function add(group, {picture, events, ticks}) {
     group.viLeadTicks += ticks - edge.ticks;
     if (edges.length > 1) ++group.multipleVi;
   }
-  for (const [i, name] of signals.entries()) {
+  for (const name of signals) {
     const stats = group[name];
-    const matches = events.filter(e => e.kind === i + 2);
+    const matches = events.filter(e => e.name === name);
     if (!matches.length) {
       ++stats.absent;
       if (name === 'write' && picture.sameTarget) ++group.sameWithoutWrite;
@@ -116,6 +127,13 @@ export function validateVi({vi, pictures, repeatContext}) {
         (s.absent < fields || !(s.events || s.firstTicks)) &&
         s.beforeTicks <= ticks - viLeadTicks && s.afterTicks <= viLeadTicks &&
         (s.before || s.both || !s.beforeTicks) && (s.after || s.both || !s.afterTicks));
+    }
+    for (const source of ['token', 'finish']) {
+      const delivery = group[source + 'Delivery'], masked = group[source + 'Masked'];
+      check(masked.events <= delivery.events && masked.absent >= delivery.absent &&
+        masked.withoutVi <= delivery.withoutVi && masked.both <= delivery.both &&
+        masked.before + masked.both <= delivery.before + delivery.both &&
+        masked.after + masked.both <= delivery.after + delivery.both);
     }
   }
   return vi;
