@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {audioCoverage} from './audio-schedule.mjs';
+import {summarizeRefillTrace} from './refill-trace.mjs';
 
 // Playwright only. Browser_ClearAudio runs synchronously before reset.
 // Exclude all sources queued before the reset, even if clocks coincide.
@@ -35,14 +36,16 @@ export function refillSummary({refill, intervals}, begin, from, to) {
   const {start, index, policy, boosts} = refill;
   if (!(begin <= start && start < from) || !Number.isSafeInteger(index) || index < 0)
     throw Error('Invalid worker refill boundary');
-  const fresh = intervals.slice(index).filter(r => r.end > r.at && r.at < from);
+  const after = intervals.slice(index);
+  const fresh = after.filter(r => r.end > r.at && r.at < from);
   if (!fresh.length || fresh.some(r => r.queued < start)) throw Error('Missing post-restore refill');
   const first = Math.min(...fresh.map(r => r.at));
   const startup = audioCoverage({from:start, to:from, intervals:fresh});
-  const lead = audioCoverage({from, to, intervals:intervals.slice(index)});
+  const lead = audioCoverage({from, to, intervals:after});
   const round = n => Math.round(n * 100) / 100;
   return {policy, boosts, resetMs:round(1000 * (start - begin)), firstMs:round(1000 * (first - start)),
-    startupGapMs:startup.uncoveredMs, leadP50Ms:lead.leadP50Ms, leadP95Ms:lead.leadP95Ms};
+    startupGapMs:startup.uncoveredMs, leadP50Ms:lead.leadP50Ms, leadP95Ms:lead.leadP95Ms,
+    ...(refill.events && {trace:summarizeRefillTrace(refill.events, after, start, from, to)})};
 }
 
 export function checkRefill(result, expected, warmup) {
