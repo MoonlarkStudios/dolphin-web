@@ -49,6 +49,9 @@ export function release(directory) {
       throw Error('Bundle checksum mismatch');
     if (!metadata) routes.set('/' + name, path);
   }
+  if (!Object.hasOwn(files, 'sources.json') ||
+      !Object.keys(files).some(name => name.startsWith('licenses/')))
+    throw Error('Missing release provenance or license notices');
   return {routes, version, manifestSha256:createHash('sha256').update(manifest).digest('hex')};
 }
 

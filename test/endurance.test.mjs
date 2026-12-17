@@ -35,6 +35,10 @@ test('only verified release entries and the local demo are served', t => {
   mkdirSync(join(dir, 'licenses'));
   writeFileSync(join(dir, 'licenses/libretro.txt'), 'abc');
   writeFileSync(join(dir, 'sources.json'), 'abc');
+  for (const entry of ['sources.json', 'licenses/libretro.txt']) {
+    publish('4.2.3-2', {[entry]:files[core]});
+    assert.throws(() => release(dir), /provenance/);
+  }
   publish('4.2.3-2', {'sources.json':'wrong'});
   assert.throws(() => release(dir), /checksum/);
   publish('4.2.3-2', {'licenses/../data/loader.txt':files[core]});
