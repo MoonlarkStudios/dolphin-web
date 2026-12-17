@@ -379,7 +379,8 @@ test('unmatched plan shape and byte counts follow RFI even where the XER plan di
 test('continuation diagnostics survive replay validation with both counters required', () => {
   const row = capture('D','continue','','2-3');
   diagnostic(row, 'rfi');
-  row.guest.regions.continuation = {escaped:2, resumed:1, escapedAgain:0, notEntry:0};
+  row.guest.regions.continuation = {initial:9, fragments:9, fragmentNotEntry:1,
+    escaped:2, resumed:1, escapedAgain:0, notEntry:0};
   checkReplay(row, row, 'stress', row.variant, 'diagnostic');
   delete row.guest.regions.continuation;
   assert.throws(() => checkReplay(row, row, 'stress', row.variant, 'diagnostic'), /continuation/);

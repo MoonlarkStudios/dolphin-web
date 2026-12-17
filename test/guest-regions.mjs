@@ -129,14 +129,18 @@ function checkUnmatched(r) {
 
 function checkContinuation(r) {
   const c = r.continuation;
-  const keys = ['escaped','resumed','escapedAgain','notEntry'];
+  const keys = ['initial','fragments','fragmentNotEntry','escaped','resumed','escapedAgain','notEntry'];
   if (!c || Array.isArray(c) || Object.keys(c).length !== keys.length ||
       !keys.every(k => Object.hasOwn(c, k) && count(c[k])))
     throw Error('Invalid continuation counters');
   // Each escaped first call may start at most one more invocation. A
   // second escape always returns to dispatch, even with budget remaining.
-  if (c.resumed > Math.min(c.escaped, r.chained) || c.escapedAgain + c.notEntry > c.resumed ||
-      c.notEntry > r.notEntry || c.escaped + c.resumed > r.calls ||
+  const initialMisses = r.notEntry - c.notEntry;
+  if (c.initial !== r.calls - c.resumed || c.fragments > c.initial ||
+      c.fragmentNotEntry > Math.min(c.fragments, initialMisses) ||
+      initialMisses - c.fragmentNotEntry > c.initial - c.fragments ||
+      c.resumed > Math.min(c.escaped, r.chained) || c.escapedAgain + c.notEntry > c.resumed ||
+      c.escaped > c.initial - initialMisses ||
       c.escaped + c.escapedAgain > r.calls - r.notEntry - r.stops - r.rfi.completed)
     throw Error('Inconsistent continuation counters');
 }
