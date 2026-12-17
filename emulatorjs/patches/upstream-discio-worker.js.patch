@@ -10,6 +10,27 @@
 +
  async function handleWorkerMessage(event) {
    const data = event.data ?? {};
+@@ -11866,5 +11866,5 @@
+         if (kk === 1) byB[bb] = rr;
+       }
+-      vpDiagBgTexByBinding.set(id, byB);
++      (vpDiagBgTexByBinding ??= new Map()).set(id, byB);
+     }
+   }
+@@ -12390,5 +12390,5 @@
+ // cannot, since every entry carries it.
+ const vpDiagRtDraws = new Map();   // texId -> cumulative draws into it
+-const vpDiagBgTexByBinding = new Map();  // bgId -> {binding: texId}
++let vpDiagBgTexByBinding;  // bgId -> {binding: texId}, only for viewport diagnostics
+ const vpDiagFsTexBinding = new Map();    // fsId -> texture binding it samples
+ const vpDiagFsSource = new Map();        // fsId -> translated WGSL
+@@ -12605,5 +12605,5 @@
+   const layTex = vpDiagPipeVtx.get(pipelineId);
+   const wantB = layTex ? vpDiagFsTexBinding.get(layTex.fsId) : undefined;
+-  const byB = vpDiagBgTexByBinding.get(self._wgCurBg1);
++  const byB = vpDiagBgTexByBinding?.get(self._wgCurBg1);
+   const texId = (byB && wantB !== undefined && byB[wantB] !== undefined)
+     ? byB[wantB]
 @@ -13687,5 +13687,6 @@
    // Same queue: the copy runs before any later pass renders into f.tex.
    wgpuVsync.shown(f);
@@ -26,3 +47,10 @@
 +            presentLibretro(presentFrameTag, presentFrameTagEpoch);
            } else {
              if (streamCapture.active && !hardwareInputMarkerApplied) streamCapture.offerCanvas(renderCanvas, api?.getFrame?.() ?? 0);
+@@ -16635,5 +16635,5 @@
+             }
+             m.delete(id);
+-            if (tag === 3) webGpuObjects.bindGroupSamplingMasks.delete(id);
++            if (tag === 3) retireBindGroupMetadata(id);
+           }
+           break;

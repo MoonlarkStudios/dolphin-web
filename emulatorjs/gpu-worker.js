@@ -77,6 +77,17 @@ self.onmessage = async ({data}) => {
   }
 };
 
+// The presenter copies the source texture ID when the group is bound.
+// Once DESTROY retires the group, only those copies and historical texture
+// counters are needed. Diagnostics may have stopped since its creation.
+function retireBindGroupMetadata(id) {
+  webGpuObjects.bindGroupSamplingMasks.delete(id);
+  delete self._wgBgTex?.[id];
+  delete self._wgBgAll?.[id];
+  vpDiagBgTexByBinding?.delete(id);
+  if (self._wgCurBg1 === id) self._wgCurBg1 = undefined;
+}
+
 // The renderer has already presented when this hook runs. Normal direct
 // playback does not allocate, timestamp or send a message for every swap.
 function reportPresentation(kind) {
