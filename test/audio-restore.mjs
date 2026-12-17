@@ -5,9 +5,51 @@ import {checkRefillTrace, observeRefillTrace, summarizeRefillTrace} from './refi
 // Installed only on an explicit endurance diagnostic. Leave the release
 // refill policy unchanged. The player already fences on generation and
 // field reads, and reports a presentation reset after Browser_ClearAudio.
-export async function observeAudioRestore(page) {
+export async function observeAudioRestore(page, mode) {
   await page.evaluate(armRestore);
   await page.evaluate(observeRefillTrace, 'release');
+  if (mode === 'passive') await page.evaluate(armPassivePrefix);
+}
+
+// Capture the same acknowledgement that releases ROMD's listener gain.
+// The browser records the audio clock in the event handler, even if a
+// timer wakes late. Keep native reads out of the entire prefix.
+function armPassivePrefix() {
+  const {AL, presentation} = window.EJS_emulator.Module;
+  const {resetEvents, stats} = presentation;
+  const clock = AL.currentCtx.audioCtx;
+  const epoch = stats.epoch + 1;
+  let ack, interrupted = false;
+  function changed() {
+    if (stats.epoch === epoch && stats.appliedEpoch === epoch) ack ??= clock.currentTime;
+  }
+  const interrupt = () => interrupted = true;
+  resetEvents.addEventListener('change', changed);
+  document.addEventListener('visibilitychange', interrupt);
+  clock.addEventListener('statechange', interrupt);
+  window.waitForAudioPrefix = async deadline => {
+    try {
+      for (;;) {
+        const left = deadline - performance.now();
+        if (interrupted || document.hidden || !stats.active || stats.epoch > epoch ||
+            clock.state !== 'running' || AL.currentCtx.audioCtx !== clock || left <= 0)
+          throw Error('Passive audio observation interrupted');
+        const end = clock.currentTime;
+        if (ack !== undefined && end >= ack + 5) {
+          const {finishAudioRestore} = window;
+          window.finishAudioRestore = to => ({...finishAudioRestore(to), prefix:{ack, end}});
+          return;
+        }
+        const wait = ack === undefined ? 25 : Math.ceil((ack + 5 - end) * 1000);
+        await new Promise(resolve => setTimeout(resolve, Math.min(left, wait)));
+      }
+    } finally {
+      delete window.waitForAudioPrefix;
+      resetEvents.removeEventListener('change', changed);
+      document.removeEventListener('visibilitychange', interrupt);
+      clock.removeEventListener('statechange', interrupt);
+    }
+  };
 }
 
 // Runs in the page. Never touch PCM, the native worker or a private file.
@@ -57,8 +99,9 @@ const ms = seconds => Math.round(seconds * 100000) / 100;
 
 // Reduce timing metadata on the test host. Only these aggregates enter the
 // report. The first 30-second coverage must reproduce the normal window.
-export function audioRestoreReport(sample, audio) {
-  const {start, from, to, events, intervals} = sample ?? {};
+export function audioRestoreReport(sample, audio, mode) {
+  const {start, from, to, events, intervals, prefix} = sample ?? {};
+  if ((mode === 'passive') !== Boolean(prefix)) throw Error('Unexpected passive audio mode');
   if (!(0 <= start && start < from && from + 5 < to) || !events ||
       !Array.isArray(intervals) || !intervals.length || intervals.some(item => item.queued < start))
     throw Error('Missing restore audio timing');
@@ -81,6 +124,16 @@ export function audioRestoreReport(sample, audio) {
     firstSecondGapMs:gap(from, from + 1),
     nextFourSecondsGapMs:gap(from + 1, from + 5),
     remainingGapMs:gap(from + 5, to),
-    ...trace
+    ...trace, ...(prefix && {passive:passiveReport(sample)})
   };
+}
+
+function passiveReport({start, from, events, intervals, prefix:{ack, end}}) {
+  if (!(start <= ack && ack + 5 <= end && end <= from) ||
+      events.fences.some(fence => fence.at < end && fence.end > ack))
+    throw Error('Invalid passive audio interval or overlapping worker fence');
+  const coverage = audioCoverage({from:ack, to:end, intervals});
+  const {gameplay} = summarizeRefillTrace(events, intervals, start, ack, end);
+  return {ackMs:ms(ack - start), uncoveredMs:coverage.uncoveredMs, worstGapMs:coverage.worstGapMs,
+    gapsOver1Ms:coverage.gapsOver1Ms, nonSilent:coverage.nonSilent, ...gameplay};
 }

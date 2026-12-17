@@ -24,8 +24,10 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   const segmentSeconds = Number(segment);
   if (!Number.isInteger(segmentSeconds) || segmentSeconds < 30 || segmentSeconds % 30 || seconds % segmentSeconds)
     throw Error('ENDURANCE_SEGMENT_SECONDS must divide ENDURANCE_SECONDS in multiples of 30');
+  if (audioTrace !== undefined && !['0','1','passive'].includes(audioTrace))
+    throw Error('ENDURANCE_AUDIO_TRACE must be 0, 1 or passive');
   return {disc, save, bundle, seconds, segmentSeconds, display:toggle('ENDURANCE_DISPLAY', display),
-    audioTrace:toggle('ENDURANCE_AUDIO_TRACE', audioTrace)};
+    audioTrace:audioTrace === 'passive' ? audioTrace : audioTrace === '1'};
 }
 
 // Only public bundle files and the normal demo entry point go on loopback.
@@ -200,7 +202,7 @@ async function playFromSave({page, config, diagnostic, memory, verify, audioTrac
     document.body.append(Object.assign(document.createElement('input'), {type:'file', hidden:true, id:'save'}));
   });
   await page.locator('#save').setInputFiles(config.save);
-  if (audioTrace) await audioTrace.observeAudioRestore(page);
+  if (audioTrace) await audioTrace.observeAudioRestore(page, config.audioTrace);
   await page.evaluate(restoreGame, config.display);
   verify();
   diagnostic.stage = 'baseline';
@@ -212,7 +214,7 @@ async function playFromSave({page, config, diagnostic, memory, verify, audioTrac
     diagnostic.stage = 'playback';
     diagnostic.index = i + 1;
     const {trace, ...row} = await page.evaluate(index => window.enduranceWindow(index), i);
-    if (audioTrace && i === 0) row.audio.restore = audioTrace.audioRestoreReport(trace, row.audio);
+    if (audioTrace && i === 0) row.audio.restore = audioTrace.audioRestoreReport(trace, row.audio, config.audioTrace);
     else if (trace !== undefined) throw Error('Unexpected restore audio trace');
     diagnostic.stage = 'memory';
     Object.assign(row.memory, await memory());
@@ -238,11 +240,12 @@ async function main() {
     browser = await chromium.launch(chromiumOptions());
     emit({event:'start', version, manifestSha256, browser:browser.version(), seconds:config.seconds,
       segmentSeconds:config.segmentSeconds, ...(config.display && {display:true}),
-      ...(config.audioTrace && {audioTrace:true})});
+      ...(config.audioTrace && {audioTrace:config.audioTrace})});
+    const prefixSeconds = config.audioTrace === 'passive' ? 5 * (config.seconds / config.segmentSeconds) : 0;
     // Page timers cannot interrupt a stuck synchronous Wasm call.
     diagnostic.stage = 'boot';
     await Promise.race([run(browser, server.url, config, emit, diagnostic), new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Error('Endurance deadline exceeded')), (config.seconds + 360) * 1000);
+      timer = setTimeout(() => reject(Error('Endurance deadline exceeded')), (config.seconds + prefixSeconds + 360) * 1000);
     })]);
   } catch (error) {
     // The worker exception may arrive after a fence has thrown "unwind".

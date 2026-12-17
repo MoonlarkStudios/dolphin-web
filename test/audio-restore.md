@@ -49,3 +49,29 @@ the first window and sends event timestamps to the local runner at the
 window boundary. That overhead can affect subsequent windows. Use the
 ordinary run for sustained speed. This test measures the audio schedule
 and cannot establish listener gain, speaker output or perceived quality.
+
+## Separate browser waits from producer stalls
+
+Run a third comparison using the same exports as above.
+
+```sh
+ENDURANCE_AUDIO_TRACE=passive node test/endurance.mjs > /private/passive.jsonl
+```
+
+Reading the checkpoint generation waits for the worker. During that wait
+the browser can service proxied calls but its usual timers may stop.
+`passive` records the Web Audio clock on the matching presentation
+acknowledgement event, the signal used by ROMD to restore listener gain.
+The harness then leaves the player alone for at least five audio seconds.
+It checks the original generation change and runs the full playback test
+afterwards. A missing acknowledgement, interrupted clock or overlapping
+worker fence invalidates the measurement.
+
+Read `audio.restore.passive`. The `ackMs` offset starts at reset.
+`durationMs` measures the observed interval after acknowledgement and
+includes any timer delay at its end. Compare `uncoveredMs`, `worstGapMs`,
+`emptyNoPollMs` and `lateTimerMs` with the original trace. This interval is
+part of `startup`. Never add the two. The normal input sequence starts
+later in the restored scene, and earlier inputs can remain held between
+segments. Use this diagnostic to locate stalls. Compare gameplay speed
+with ordinary runs. An overlapping wait alone cannot establish what caused a gap.

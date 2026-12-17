@@ -25,6 +25,9 @@ export async function restoreGame(display = false) {
   const previous = c._GetLastLoadedCheckpointGeneration();
   e.gameManager.loadState(data);
   const deadline = performance.now() + 30000;
+  // A generation read drains the worker. On request, defer all such
+  // reads until the passive audio sample has finished.
+  if (window.waitForAudioPrefix) await window.waitForAudioPrefix(deadline);
   while (stats.appliedEpoch !== epoch || c._GetLastLoadedCheckpointGeneration() === previous) {
     if (performance.now() > deadline) throw Error('Save restore was not acknowledged');
     await new Promise(resolve => setTimeout(resolve, 50));
