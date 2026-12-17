@@ -2,6 +2,7 @@
 import {browserVariants} from '../scripts/browser-engine.mjs';
 import {checkContinuity} from './audio-continuity.mjs';
 import {checkRefill} from './refill.mjs';
+import {checkRefillTrace} from './refill-trace.mjs';
 import {checkCpu, compilerProbes} from './compare-msr.mjs';
 import {checkClock, checkReplay} from './compare-playback.mjs';
 import {checkInstalledReplay, comparePlans} from './compare-regions.mjs';
@@ -78,6 +79,7 @@ export function hostComparison() {
     checkCpu(g.thread);
     checkContinuity(profile.continuity, direct, g.wallMs);
     checkRefill(profile.continuity.refill, refill, profile.continuity.warmup);
+    checkRefillTrace(profile.continuity.refill, profile.continuity.gameplay);
     if (direct) {
       checkReplay(row, ref.direct ?? row, cadence, variant);
       checkScheduler(g.thread, cpus, {requirePairs:true});

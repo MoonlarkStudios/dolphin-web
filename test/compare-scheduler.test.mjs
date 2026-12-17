@@ -423,6 +423,16 @@ test('host trials retain both masks and compilers, reverse the stress order and 
   }
 });
 
+test('timed worker comparisons reject scheduler tracing even on a valid refill report', () => {
+  const trial = {...hostTrials(schedule.affinity).find(t => t.target === 'emulatorjs-worker'), refill:'normal'};
+  const row = hostRow(trial);
+  row.profile.continuity.refill = {policy:'normal', boosts:0, resetMs:20, firstMs:0,
+    startupGapMs:20, leadP50Ms:30, leadP95Ms:40};
+  hostComparison()(trial, row);
+  row.profile.continuity.refill.trace = {};
+  assert.throws(() => hostComparison()(trial, row), /refill trace/);
+});
+
 test('host comparisons require aligned gameplay audio and exclude interrupt probes', () => {
   for (const trial of hostTrials(schedule.affinity).slice(0,2)) {
     const row = hostRow(trial);

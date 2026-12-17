@@ -10,6 +10,8 @@ import { measureCanvas } from './measure-canvas.mjs';
 import {observeWorkerOutput, prepareWorkerRegions, serveWorkerRegions} from './worker-regions.mjs';
 import { observeAudioSchedule, summarizeAudio } from './audio-schedule.mjs';
 import {observeRefill} from './refill.mjs';
+import {checkRefillTrace, observeRefillTrace} from './refill-trace.mjs';
+import {preViBudget} from './guest-deadline.mjs';
 import { measureSegments, segmentCount, summarizeStability } from './stability.mjs';
 import { guestAssets, guestControls, guestVariant, dispatchVariants, compareGuest, measureGuest } from './guest.mjs';
 import { beginGuestCpu, directEntry, supportsGuestCpu } from './guest-worker.mjs';
@@ -81,9 +83,13 @@ if (process.env.BENCH_SCHEDULER !== undefined && (!scheduling || display ||
       regions === 'on' && ['region-fe','region-msr','region-xer','region-rfi','region-continue'].includes(variantName))))
   throw Error('Use BENCH_SCHEDULER=1 with FE, MSR, XER, RFI or continuation timing or return diagnostics without display sampling');
 const continuity = scheduling && regions === 'on' && ['region-rfi','region-continue'].includes(variantName);
+const preViUs = preViBudget(process.env.BENCH_PRE_VI_US, {variant, scheduling});
 const refill = process.env.BENCH_REFILL;
 if (refill !== undefined && (!workerRegions || !continuity || !['normal','low'].includes(refill)))
   throw Error('Use BENCH_REFILL=normal|low only with the paired worker timing probes');
+const refillTrace = process.env.BENCH_REFILL_TRACE;
+if (refillTrace !== undefined && (refillTrace !== '1' || !refill))
+  throw Error('Use BENCH_REFILL_TRACE=1 only with an explicit worker refill policy');
 const queue = queueMode(process.env.BENCH_QUEUE, display);
 const split = process.env.BENCH_SPLIT;
 const audioStart = process.env.BENCH_AUDIO_START;
@@ -215,6 +221,7 @@ function directAssets() {
   const setup = 'globalThis.dolphinGuestTrace=' + traceGuest + ';globalThis.dolphinRecovery=' + recovery +
     ';globalThis.dolphinRegionDiagnostic=' + (regions === 'diagnostic') +
     ';globalThis.dolphinPictures=' + pictures + ';globalThis.dolphinSyncBudgetUs=' + syncBudgetUs +
+    (variant?.unmatched ? ';globalThis.dolphinPreViUs=' + preViUs : '') +
     ';globalThis.dolphinJoinPolicy=' + joinPolicyCode(joinPolicy) + ';\n';
   const body = Buffer.concat([Buffer.from(setup), js]);
   const script = {body, headers, contentType:'text/javascript'};
@@ -392,6 +399,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const trace = traceGuest && await beginGuestTrace(browser);
   const screen = display && await traceDisplay(page, trace);
   if (refill) await page.evaluate(observeRefill, refill);
+  if (refillTrace) await page.evaluate(observeRefillTrace);
   const output = continuity && await traceAudio(page, trace, browserHost);
   const finishTrace = screen?.finish ?? output?.finish ?? trace;
   const readAudio = () => page.evaluate(() => {
@@ -418,11 +426,15 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   if (workerRegions) await page.evaluate(observeWorkerOutput);
   const capture = scheduler => measureGuest(page, result.promise, guestControls.get(control),
     {linked:linked || browserHost, finishTrace, finishCpu, variant, pacing:control, joinPolicy, regions,
-      expectedRecovery:browserHost ? recovery : undefined, pictures, syncBudgetUs, scheduler});
+      expectedRecovery:browserHost ? recovery : undefined, pictures, syncBudgetUs, preViUs, scheduler});
   const metrics = scheduling ? await withGuestScheduler(browser, capture) : guest ? await capture() :
     await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
   if (output) metrics.profile.continuity = output.summary();
+  if (refill) {
+    const {refill:result, gameplay} = metrics.profile.continuity;
+    checkRefillTrace(result, gameplay, Boolean(refillTrace));
+  }
   if (workerRegions) {
     metrics.profile.presentation = summarizePresentation(metrics.profile.presentation);
     metrics.profile.audio = summarizeAudio(metrics.profile.audio);
