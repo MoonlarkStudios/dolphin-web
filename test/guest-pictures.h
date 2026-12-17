@@ -6,7 +6,7 @@
 #include <vector>
 #include "guest-replay.h"
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
-#include "guest-xfb.h"
+#include "guest-deadline.h"
 #include "guest-vi.h"
 #include "Core/HW/GPFifo.h"
 #include "VideoCommon/BPMemory.h"
@@ -49,6 +49,38 @@ static std::vector<u32> swap_copies;
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
 static guest_xfb::Trace xfb_trace;
 static guest_xfb::Scanout scan;
+static guest_deadline::Capture deadline;
+
+// Video thread only, after the first interrupt-bearing request following
+// one or more copies. Capture order independent of CPU delivery coalescing.
+void token_request(std::uint64_t chunk) {
+  deadline.post(copies.load(std::memory_order_relaxed) - xfb_trace.origin, chunk);
+}
+
+// CPU only. The fork samples its retired count before pending bytes.
+// Recover that first count from its target and sample retirements again.
+static guest_deadline::Bracket sample_fifo() {
+  auto& system = Core::System::GetInstance();
+  auto& fifo = system.GetFifo();
+  const auto pending = fifo.GpuCatchUpTargetAndDistance();
+  constexpr u32 size = GPFifo::GATHER_PIPE_SIZE;
+  if (!system.IsDualCoreMode() || fifo.UseDeterministicGPUThread() || pending.pending_bytes % size)
+    return {1, 0, 0};
+  const auto chunks = pending.pending_bytes / size;
+  return {pending.target - chunks, fifo.GpuChunksConsumed(), chunks};
+}
+
+void predict_vi(std::uint64_t due, std::uint32_t half) {
+  if (!guest_vi::trace.vi) return;
+  const bool eligible = !guest_vi::trace.acknowledged && !guest_vi::trace.post_copy &&
+                        !guest_vi::copy_token.queued.load(std::memory_order_relaxed);
+  deadline.forecast = {due, half, sample_fifo(), eligible};
+}
+
+void vi_edge(std::uint64_t ticks) {
+  if (guest_vi::trace.vi) deadline.interrupt(ticks, sample_fifo());
+  guest_vi::trace.interrupt(guest_vi::copy_token.queued.load(std::memory_order_relaxed), ticks);
+}
 
 // BPStructs triggers after_frame_event inside RunFifo, before the video
 // thread retires this chunk. The other event source, state re-display,
@@ -73,16 +105,11 @@ static void scanout(const std::uint8_t* xfb, u32 width, u32 stride, u32 height) 
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
   auto& system = Core::System::GetInstance();
   guest_vi::trace.scanout(DolphinWeb_HarnessViSinceBoot(), system.GetCoreTiming().GetTicks());
-  auto& fifo = system.GetFifo();
-  const auto pending = fifo.GpuCatchUpTargetAndDistance();
-  // The CPU cannot submit while sampling. Bracket the pending byte count
-  // with two reads of the retired chunk count. Allow one extra chunk for
-  // the gap between distance decrement and retirement publication.
-  constexpr u32 size = GPFifo::GATHER_PIPE_SIZE;
+  deadline.scanout();
+  const auto b = sample_fifo();
   scan = {};
-  if (system.IsDualCoreMode() && !fifo.UseDeterministicGPUThread() && pending.pending_bytes % size == 0)
-    scan = {DolphinWeb_HarnessViSinceBoot(), xfb, pending.target,
-            fifo.GpuChunksConsumed() + pending.pending_bytes / size + 1};
+  if (b.valid())
+    scan = {DolphinWeb_HarnessViSinceBoot(), xfb, b.first + b.pending, b.last + b.pending + 1};
 #endif
 }
 
@@ -93,8 +120,10 @@ static void before_present(const PresentInfo& info) {
   if (info.reason == PresentInfo::PresentReason::Immediate || !DolphinWeb_HarnessSwapsEnabled()) return;
   const u32 head = DolphinWeb_HarnessSwapRingHead();
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
-  if (head < xfb_trace.capacity)
+  if (head < xfb_trace.capacity) {
     xfb_trace.consumed[head] = Core::System::GetInstance().GetFifo().GpuChunksConsumed();
+    deadline.heads[head] = deadline.used;
+  }
 #endif
   if (head < swap_copies.size()) swap_copies[head] = copies.load(std::memory_order_relaxed);
 }
@@ -139,6 +168,7 @@ static void boundary(unsigned index) {
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
   xfb_trace.scans[index] = scan;
   if (index == 0) guest_vi::trace.begin();
+  else deadline.windows[index - 1] = deadline.output;
   scan = {};
 #endif
   targets[index] = target;
@@ -178,6 +208,13 @@ static void finish() {
         const t = $0 >>> 2;
         globalThis.dolphinPictureTrace.xfb = Array.from(HEAPU32.subarray(t, t + $1));
       }, xfb_trace.rows.data(), sizeof(xfb_trace.rows) / sizeof(u32));
+      if (deadline.finish(xfb_trace, swap_copies.data(), end)) {
+        EM_ASM({
+          const t = $0 >>> 2;
+          globalThis.dolphinPictureTrace.deadline = Array.from(HEAPU32.subarray(t, t + $1));
+          globalThis.dolphinPictureTrace.leadHalfLines = $2;
+        }, deadline.rows.data(), sizeof(deadline.rows) / sizeof(u32), guest_deadline::lead);
+      }
       const auto& vi = guest_vi::trace;
       EM_ASM({
         const t = $0 >>> 2;

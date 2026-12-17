@@ -30,9 +30,10 @@ struct CopyToken {
     queued.store(false, std::memory_order_relaxed);
   }
 
-  void request() {
-    if (copied.exchange(false, std::memory_order_relaxed))
-      queued.store(true, std::memory_order_relaxed);
+  bool request() {
+    if (!copied.exchange(false, std::memory_order_relaxed)) return false;
+    queued.store(true, std::memory_order_relaxed);
+    return true;
   }
 
   bool take() { return queued.exchange(false, std::memory_order_relaxed); }
@@ -48,11 +49,11 @@ struct Trace {
   std::array<Entry, capacity> entries{};
   Tick previous{};
   Word vi{}, used{}, start{}, stop{};
-  bool failed{}, post_copy{};
+  bool failed{}, post_copy{}, acknowledged{};
 
   void restore() {
     vi = used = start = stop = 0;
-    failed = post_copy = false;
+    failed = post_copy = acknowledged = false;
   }
 
   void record(Event event, Tick ticks) {
@@ -78,7 +79,10 @@ struct Trace {
   // Acknowledge the whole latched batch, including any coalesced requests.
   void token_ack(Tick ticks) {
     record(TokenAck, ticks);
-    if (post_copy) record(PostCopyAck, ticks);
+    if (post_copy) {
+      acknowledged = true;
+      record(PostCopyAck, ticks);
+    }
     post_copy = false;
   }
 
@@ -102,6 +106,7 @@ struct Trace {
 
   void scanout(Word id, Tick ticks) {
     record(Scan, ticks);
+    acknowledged = false;
     previous = ticks;
     vi = id;
     stop = used;
@@ -115,3 +120,10 @@ struct Trace {
 
 inline Trace trace;
 }  // namespace guest_vi
+
+// Implemented by the direct diagnostic in guest-pictures.h.
+namespace guest_pictures {
+void token_request(std::uint64_t chunk);
+void predict_vi(std::uint64_t due, std::uint32_t half);
+void vi_edge(std::uint64_t ticks);
+}  // namespace guest_pictures

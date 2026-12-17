@@ -45,11 +45,11 @@ int main() {
   trace.restore();
   trace.scanout(1, t);
   CopyToken tag;
-  tag.request();
+  assert(!tag.request());
   assert(!tag.take());
   tag.copied.store(true);
-  tag.request();
-  tag.request();
+  assert(tag.request());
+  assert(!tag.request());
   trace.interrupt(tag.queued.load(), t + 1);
   trace.deliver(true, false, t + 2, tag.take());
   trace.deliver(true, true, t + 2, tag.take());
@@ -61,10 +61,12 @@ int main() {
   tag.request();
   trace.interrupt(tag.queued.load(), t + 6);
   trace.token_ack(t + 7);
+  assert(trace.acknowledged);
   trace.token_read(false, t + 8);
   trace.token_read(false, t + 9);
   trace.interrupt(tag.queued.load(), t + 10);
   trace.scanout(2, t + 11);
+  assert(!trace.acknowledged);
   const Event observed[] = {ViQueued, TokenDelivery, TokenMasked, PostCopyDelivery,
                             TokenDelivery, ViLatched, TokenRead, PostCopyRead, TokenReread,
                             ViBoth, TokenAck, PostCopyAck, TokenPoll, TokenReread, ViQueued, Scan};

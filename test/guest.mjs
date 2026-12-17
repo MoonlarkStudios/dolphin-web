@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {guestThreads} from './guest-trace.mjs';
 import {pictureIntervals} from './guest-pictures.mjs';
 import {summarizeVi} from './guest-vi.mjs';
+import {summarizeDeadline} from './guest-deadline.mjs';
 import {summarizeXfb} from './guest-xfb.mjs';
 import {checkSyncStats} from './sync-budget.mjs';
 import {checkCensus} from './guest-census.mjs';
@@ -200,6 +201,9 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
     throw Error('Four-block join probe mismatch. Rebuild the direct probe.');
   if (pictures !== (recording !== undefined) || (pictures && (!clocked || !marks || !recording)))
     throw Error('Guest picture probe mismatch. Rebuild the direct probe.');
+  if (!variant?.unmatched && ['xfb', 'vi', 'viKinds', 'deadline', 'leadHalfLines']
+      .some(k => recording?.[k] !== undefined))
+    throw Error('Unexpected XFB or VI diagnostic in a non-attribution replay');
   if (recovery !== (worker ? false : expectedRecovery) || (clocked && (!linked || typeof recovery !== 'boolean')))
     throw Error('Guest timer policy mismatch. Rebuild the direct probe.');
   // In both engine-linked builds the frontend owns pacing at zero Dolphin throttle.
@@ -261,8 +265,8 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   if (variant?.unmatched && scheduler) {
     thread.xfb = summarizeXfb(recording, traced, thread);
     thread.vi = summarizeVi(recording, traced, thread);
-  } else if (!variant?.unmatched && (recording?.xfb !== undefined || recording?.vi !== undefined))
-    throw Error('Unexpected XFB or VI diagnostic in a non-attribution replay');
+    thread.deadline = summarizeDeadline(recording, traced, thread);
+  }
   const maxGprs = control & 4 ? 4 : 32;
   for (const [i, row] of periods.entries()) {
     const start = i * periodFields;

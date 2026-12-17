@@ -3,13 +3,14 @@
 # Observe CPU events in the direct unmatched diagnostic only.
 --- a/VideoInterface.cpp
 +++ b/VideoInterface.cpp
-@@ -3,4 +3,5 @@
+@@ -3,4 +3,6 @@
 
  #include "Core/HW/VideoInterface.h"
 +#include "guest-vi.h"
++#include "guest-deadline.h"
 
  #include <algorithm>
-@@ -292,4 +293,16 @@
+@@ -292,4 +294,16 @@
    }
 
 +  // The low halves are normally direct u16 stores. Keep the existing
@@ -26,23 +27,41 @@
 +
    // XFB related MMIOs that require special handling on writes.
    mmio->Register(base | VI_FB_LEFT_TOP_HI, MMIO::DirectRead<u16>(&m_xfb_info_top.Hi),
-@@ -299,4 +312,5 @@
+@@ -299,4 +313,5 @@
                     if (vi.m_xfb_info_top.CLRPOFF)
                       vi.m_xfb_info_top.POFF = 0;
 +                   guest_vi::trace.record(guest_vi::XfbWrite, system.GetCoreTiming().GetTicks());
                   }));
    mmio->Register(base | VI_FB_LEFT_BOTTOM_HI, MMIO::DirectRead<u16>(&m_xfb_info_bottom.Hi),
-@@ -306,4 +320,5 @@
+@@ -306,4 +321,5 @@
                     if (vi.m_xfb_info_bottom.CLRPOFF)
                       vi.m_xfb_info_bottom.POFF = 0;
 +                   guest_vi::trace.record(guest_vi::XfbWrite, system.GetCoreTiming().GetTicks());
                   }));
    mmio->Register(base | VI_FB_RIGHT_TOP_HI, MMIO::DirectRead<u16>(&m_xfb_3d_info_top.Hi),
-@@ -448,4 +463,7 @@
+@@ -448,4 +464,6 @@
        (m_interrupt_register[3].IR_INT && m_interrupt_register[3].IR_MASK))
    {
 +    if (!(m_system.GetProcessorInterface().GetCause() & ProcessorInterface::INT_CAUSE_VI))
-+      guest_vi::trace.interrupt(guest_vi::copy_token.queued.load(std::memory_order_relaxed),
-+                                m_system.GetCoreTiming().GetTicks());
++      guest_pictures::vi_edge(m_system.GetCoreTiming().GetTicks());
      m_system.GetProcessorInterface().SetInterrupt(ProcessorInterface::INT_CAUSE_VI, true);
    }
+@@ -1073,7 +1091,18 @@
+   // position is limited to half-lines.
+
++  // Observe the FIFO before a predicted interrupt without moving the edge.
++  const u32 lines = GetHalfLinesPerEvenField() + GetHalfLinesPerOddField();
++  u32 ahead = m_half_line_count + guest_deadline::lead;
++  if (ahead >= lines)
++    ahead -= lines;
+   for (UVIInterruptRegister& reg : m_interrupt_register)
+   {
+     u32 target_halfline = (reg.HCT > m_h_timing_0.HLW) ? 1 : 0;
++    if (reg.IR_MASK && !reg.IR_INT && (1 + ahead / 2 == reg.VCT) && ((ahead & 1) == target_halfline))
++    {
++      const auto half = GetTicksPerHalfLine();
++      if (core_timing.GetTicks() - ticks < half)
++        guest_pictures::predict_vi(ticks + guest_deadline::lead * half, half);
++    }
+     if ((1 + (m_half_line_count) / 2 == reg.VCT) && ((m_half_line_count & 1) == target_halfline))
+     {

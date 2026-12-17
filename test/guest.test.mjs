@@ -254,6 +254,10 @@ test('picture attribution requires an explicit direct trace and a rebuilt probe'
   assert.throws(() => guestMetrics(data, 0, {...opts, marks:undefined}), /picture probe/);
   assert.throws(() => guestMetrics(data, 0, {...opts, expectedRecovery:undefined}), /picture probe/);
   assert.throws(() => guestMetrics(data, 0, opts), /picture boundaries/);
+  for (const key of ['xfb', 'vi', 'viKinds', 'deadline', 'leadHalfLines']) {
+    data.pictures = {[key]:0};
+    assert.throws(() => guestMetrics(data, 0, opts), /Unexpected XFB or VI diagnostic/);
+  }
 });
 
 test('block census checks coverage, local counts and diagnostic isolation', () => {

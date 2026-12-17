@@ -1,12 +1,86 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "guest-xfb.h"
+#include "guest-deadline.h"
 #include <cassert>
 
 using namespace guest_xfb;
 static Trace trace;
 static std::array<Word, Trace::fields + 2> counts{};
 
+static void deadlines() {
+  using namespace guest_deadline;
+  constexpr Word n = Trace::fields + 2;
+  static Capture d;
+  static Trace x;
+  static Word totals[n]{};
+  const std::uint8_t a{}, b{}, c{};
+  x.copy(0, &a, 5);
+  x.copy(1, &b, 40);
+  x.copy(2, &c, 60);
+  d.post(1, 6);
+  d.post(2, 42);
+  d.post(3, 61);
+  d.post(4, 100);  // After the final published swap. Never read this slot.
+  for (Word slot = 2; slot < n; ++slot) {
+    totals[slot] = slot < 4 ? 1 : slot == 4 ? 2 : 3;
+    x.consumed[slot] = slot < 4 ? 8 : slot == 4 ? 49 : 80;
+    x.scans[slot - 1] = {slot, slot < 4 ? &a : slot == 4 ? &b : &c, 50, 51};
+  }
+  d.heads[n - 1] = 3;
+  const auto finish = [&] { return x.finish(totals, n) && d.finish(x, totals, n); };
+  d.forecast = {100, 5, {10,10,33}, true};
+  d.interrupt(104, {40,40,4});
+  d.scanout();
+  d.windows[1] = d.output;
+  d.forecast = {200, 5, {42,42,0}, true};
+  d.interrupt(200, {45,45,1});
+  d.scanout();
+  d.windows[2] = d.output;
+  d.forecast = {300, 5, {50,50,10}, false};
+  d.interrupt(301, {55,55,5});
+  d.scanout();
+  d.windows[3] = d.output;
+  assert(finish());
+  assert((d.rows[0] == Capture::Row{2, NoEdge, Opening, NoTarget}));
+  // First interrupt after copy B was submitted before VI. Its chunk
+  // has still not begun decoding at VI. The next output selects B.
+  assert((d.rows[1] == Capture::Row{3, Candidate, Following, Unique,
+      guest_deadline::Queued, guest_deadline::Queued, Retired, guest_deadline::Queued}));
+  assert((d.rows[2] == Capture::Row{4, Excluded, Current, Unique, Retired, Retired, Retired, Retired}));
+  assert((d.rows[3] == Capture::Row{5, Excluded, Current, Unique, guest_deadline::Queued,
+      guest_deadline::Uncertain, guest_deadline::Queued, guest_deadline::Uncertain}));
+  d.windows[3].at.pending = 1;
+  assert(!finish());  // Submission cannot go backwards.
+  d.windows[3].at.pending = 5;
+  d.requests[2].chunk = 62;
+  assert(finish() && d.rows[3][5] == guest_deadline::Later && d.rows[3][7] == guest_deadline::Later);
+  assert(d.rows[4][2] == Unchanged && d.rows.back()[2] == guest_deadline::Tail);
+
+  x.copies[1].base = &c;
+  assert(finish() && d.rows[1][3] == NoCopy && d.rows[3][3] == ManyCopies);
+  x.copies[1].base = &b;
+
+  // Missing, shared, unpaired and invalid metadata must stay distinct.
+  d.forecast = {300, 5, {10,10,33}, true};
+  d.interrupt(305, {40,40,4});
+  assert(d.active.edge == NoLead);
+  d.interrupt(306, {42,42,1});
+  assert(d.active.edge == Multiple);
+  d.scanout();
+  d.windows[1] = d.output;
+  d.heads[n - 1] = 2;
+  assert(finish() && d.rows[1][4] == Unavailable && d.rows[3][3] == NoRequest);
+  d.requests[1] = {3,61};
+  assert(finish() && d.rows[2][3] == Shared && d.rows[3][3] == Shared);
+  d.requests[1].chunk = 59;
+  assert(!finish());
+  d.requests[1] = {1,61};
+  assert(!finish());
+  d.heads[n - 1] = Trace::capacity + 1;
+  assert(!finish());
+}
+
 int main() {
+  deadlines();
   constexpr Word n = counts.size();
   const std::uint8_t a{}, b{}, c{};
   trace.origin = 41;
