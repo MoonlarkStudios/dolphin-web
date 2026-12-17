@@ -34,6 +34,7 @@ GROUPS = {
     ),
     'replay': (
         'wasm-dolphin/src/upstream-discio-worker.js',
+        'wasm-dolphin/src/wgpu-stale-present.js',
     ),
 }
 

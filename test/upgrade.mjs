@@ -17,9 +17,58 @@ test('the staged renderer and replay dependencies match the selected build', () 
   assert.ok(readFileSync(gpu + 'replay.js').equals(expected), 'Rebuild the WebGPU replay worker');
   assert.ok(readFileSync(gpu + 'host.js').equals(readFileSync('emulatorjs/gpu.js')), 'Rebuild the GPU host');
   for (const path of modules) {
-    if (path !== 'src/upstream-discio-worker.js')
-      assert.ok(readFileSync(gpu + path.slice('src/'.length)).equals(read(path)), path);
+    if (path === 'src/upstream-discio-worker.js') continue;
+    const name = path.slice('src/'.length);
+    const dependency = name === 'wgpu-stale-present.js' ? readFileSync(out + name) : read(path);
+    assert.ok(readFileSync(gpu + name).equals(dependency), path);
   }
+});
+
+test('a retired backbuffer stays valid through delayed presents and texture ID reuse', async () => {
+  const {createStalePresentDetector} = await import('../' + gpu + 'wgpu-stale-present.js');
+  const detector = createStalePresentDetector();
+  detector.created(7);
+  detector.destroyed(7, 7);
+  detector.created(7); // A new resource, not the one whose backbuffer is pending.
+  assert.equal(detector.present(7, 1), false);
+  assert.equal(detector.present(7, 1), false);
+  detector.wrote(7);
+  assert.equal(detector.present(7, 2), true);
+  detector.destroyed(7, 7);
+  detector.created(7);
+  assert.equal(detector.present(7, 3), true);
+  assert.equal(detector.present(7, 4, 1), false);
+  detector.newBackbuffer();
+  assert.equal(detector.present(7, 5, 1), false);
+  detector.destroyed(7, 7);
+  assert.equal(detector.present(7, 6, 1), true);
+  assert.equal(detector.stale, 3);
+});
+
+test('stale detection retains only live textures and the last backbuffer', async () => {
+  const {createStalePresentDetector} = await import('../' + gpu + 'wgpu-stale-present.js');
+  // Observe the staged detector's storage without production instrumentation.
+  const maps = [];
+  class ObservedMap extends Map {
+    constructor() { super(); maps.push(this); }
+  }
+  const detector = runInNewContext('(' + createStalePresentDetector + ')()', {Map:ObservedMap});
+  detector.created(1);
+  detector.present(1, 1);
+  for (let id = 2; id <= 10000; id++) {
+    detector.created(id);
+    detector.newBackbuffer();
+    detector.present(id, id);
+    detector.destroyed(id, id);
+    detector.created(id + 10000);
+    detector.destroyed(id + 10000, id);
+  }
+  assert.deepEqual(maps.map(map => map.size), [2, 2]);
+  detector.newBackbuffer();
+  assert.equal(detector.present(1, 10001), true);
+  detector.destroyed(1, 1);
+  detector.newBackbuffer();
+  assert.deepEqual(maps.map(map => map.size), [0, 0]);
 });
 
 test('direct replay paces early frames on a faster display and forgets cadence on restore', async () => {

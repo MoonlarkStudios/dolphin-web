@@ -9,7 +9,6 @@ const regions = process.argv.includes('--regions');
 const out = regions ? 'libretro-build/host-regions' : 'libretro-build/host';
 const devices = join(out, 'devices');
 mkdirSync(devices, {recursive:true});
-stageReplay(devices);
 const files = ['devices/host.js', 'devices/replay.js'];
 function write(name, bytes) {
   writeFileSync(join(out, name), bytes);
@@ -24,6 +23,7 @@ for (const name of [...list('devices.txt'), ...(regions ? list('region-devices.t
     throw Error('Unexpected browser dependency ' + name);
   write('devices/' + name, read('src/' + name));
 }
+stageReplay(devices);
 if (regions) {
   for (const name of ['regions.js', 'region-session.js', 'region-queue.js']) write(name, readFileSync('browser/' + name));
   write('region-policy.wasm', readFileSync('compiler/target/wasm32-unknown-unknown/release/region_policy.wasm'));
