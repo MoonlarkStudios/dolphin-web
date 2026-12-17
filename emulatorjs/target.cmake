@@ -41,11 +41,11 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${DOLPHIN_WASM_J
 file(GENERATE OUTPUT "${out}/jit.js" CONTENT ";\n${jit}")
 list(REMOVE_ITEM options "--pre-js" "${DOLPHIN_WASM_JIT_CACHE_PRE_JS}")
 set(frontend "${out}/emulatorjs.rsp")
+# __FILE__ in the staged interpreter must be independent of the checkout.
+set(archive_path_map "-ffile-prefix-map=${RETRO_ROOT}=dolphin-web")
 function(add_retroarch target directory response)
   add_web_executable(${target} ${ARGN})
-  # The staged interpreter includes __FILE__ in its diagnostics. Keep
-  # absolute checkout paths out of both release and probe archives.
-  target_compile_options(${target} PRIVATE "-ffile-prefix-map=${RETRO_ROOT}=dolphin-web")
+  target_compile_options(${target} PRIVATE "${archive_path_map}")
   set_target_properties(${target} PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${directory}" OUTPUT_NAME dolphin_libretro LINK_OPTIONS "${options}")
   target_link_options(${target} PRIVATE "--pre-js" "${out}/jit.js" "@${response}")
@@ -97,7 +97,8 @@ function(add_retroarch_probe name base response)
   list(FILTER flags INCLUDE REGEX "^DOLPHIN_(GUEST_|BROWSER_CLOCK)")
   target_compile_definitions(${target} PRIVATE DOLPHIN_GUEST_RETROARCH ${flags})
   get_target_property(opts ${direct} COMPILE_OPTIONS)
-  set_property(TARGET ${target} PROPERTY COMPILE_OPTIONS "${opts}")
+  # Replacing the worker's options must preserve the archive path map.
+  set_property(TARGET ${target} PROPERTY COMPILE_OPTIONS ${opts} "${archive_path_map}")
 endfunction()
 
 function(add_guest_standalone target directory)
