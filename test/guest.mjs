@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {guestThreads} from './guest-trace.mjs';
 import {pictureIntervals} from './guest-pictures.mjs';
+import {summarizeXfb} from './guest-xfb.mjs';
 import {checkSyncStats} from './sync-budget.mjs';
 import {checkCensus} from './guest-census.mjs';
 import {checkJoin} from './join/check.mjs';
@@ -256,6 +257,9 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
     intervals;
   const thread = marks && guestThreads(marks, traced, slowThresholdMs,
     {linked, direct, periodFields, cpu, scheduler, repeatContext:Boolean(scheduler && direct)});
+  if (variant?.unmatched && scheduler) thread.xfb = summarizeXfb(recording, traced, thread);
+  else if (!variant?.unmatched && recording?.xfb !== undefined)
+    throw Error('Unexpected XFB copy diagnostic in a non-attribution replay');
   const maxGprs = control & 4 ? 4 : 32;
   for (const [i, row] of periods.entries()) {
     const start = i * periodFields;
