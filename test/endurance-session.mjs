@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Playwright runs these functions in the demo page. Keep the raw save in a
+// separate call so the window sampler can't retain its backing buffers.
+export async function restoreGame() {
+  const e = window.EJS_emulator;
+  const c = e.Module;
+  if (!e.started || e.getCore() !== 'dolphin' || !window.EJS_dolphinWebGPU?.worker ||
+      window.EJS_dolphinDiagnostics || c._DolphinGuestRefill || c._DolphinGuestService)
+    throw Error('Expected the regular Dolphin worker');
+  const {identifyDisc} = await import('/disc.js');
+  const id = await identifyDisc(document.querySelector('footer input[type=file]').files[0]);
+  const input = document.querySelector('#save');
+  const payload = new Uint8Array(await input.files[0].arrayBuffer());
+  input.remove();
+  if (new TextDecoder().decode(payload.subarray(0, 6)) !== id) throw Error('Save and disc differ');
+  // Wrap the same raw checkpoint as benchmark.mjs in libretro/core.cpp's StateHeader.
+  const data = new Uint8Array(28 + payload.length);
+  data.set(new TextEncoder().encode('aff2fd53-1'));
+  data.set(payload.subarray(0, 6), 16);
+  new DataView(data.buffer).setUint32(24, payload.length, true);
+  data.set(payload, 28);
+  const {stats} = c.presentation;
+  const epoch = stats.epoch + 1;
+  const previous = c._GetLastLoadedCheckpointGeneration();
+  e.gameManager.loadState(data);
+  const deadline = performance.now() + 30000;
+  while (stats.appliedEpoch !== epoch || c._GetLastLoadedCheckpointGeneration() === previous) {
+    if (performance.now() > deadline) throw Error('Save restore was not acknowledged');
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  if (stats.epoch !== epoch) throw Error('Unexpected restore count');
+}
+
+// Sample the actual transferred canvas. Ordinary playback deliberately sends
+// no per-swap messages. A changed sample cannot measure a frame rate.
+export function startGameplay() {
+  const e = window.EJS_emulator;
+  const {Module:c, gameManager:m, canvas} = e;
+  const {stats} = c.presentation;
+  const {epoch} = stats;
+  const generation = c._GetLastLoadedCheckpointGeneration();
+  const audio = c.AL.currentCtx.audioCtx;
+  let interrupted = false;
+  audio.addEventListener('statechange', () => interrupted = true);
+  document.addEventListener('visibilitychange', () => interrupted = true);
+  const surface = new OffscreenCanvas(80, 60);
+  const ctx = surface.getContext('2d', {willReadFrequently:true});
+  let previous;
+  function changed() {
+    ctx.drawImage(canvas, 0, 0, 80, 60);
+    const prior = previous;
+    previous = ctx.getImageData(0, 0, 80, 60).data;
+    if (!prior) return false;
+    let pixels = 0;
+    for (let i = 0; i < prior.length; i += 4) {
+      const delta = Math.abs(prior[i] - previous[i]) + Math.abs(prior[i+1] - previous[i+1])
+        + Math.abs(prior[i+2] - previous[i+2]);
+      if (delta > 6 && ++pixels >= 8) return true;
+    }
+    return false;
+  }
+  // Only the 30-second boundaries drain in-flight fields. Read the GameCube
+  // SI state here, downstream of both the frontend and the input adapter.
+  function snapshot() {
+    if (!e.started || !stats.active || !stats.direct || stats.frames || stats.readbacks ||
+        stats.epoch !== epoch || stats.appliedEpoch !== epoch || !canvas.isConnected ||
+        document.hidden || getComputedStyle(canvas).visibility !== 'visible' ||
+        e.muted || interrupted || audio.state !== 'running' || c.AL.currentCtx?.audioCtx !== audio ||
+        c._GetLastLoadedCheckpointGeneration() !== generation || !c._DolphinWeb_SyncField())
+      throw Error('Worker, display, restore or audio continuity lost');
+    const {state, modules, chained} = c.dolphinRegions();
+    if (state !== 'ready' || !(modules > 0) || !Number.isSafeInteger(chained))
+      throw Error('Optimized regions unavailable');
+    const ticks = (c._GetCoreTicksHigh() >>> 0) * 2**32 + (c._GetCoreTicksLow() >>> 0);
+    const driver = JSON.parse(c.UTF8ToString(c._DolphinWeb_AudioStats()));
+    const video = c.UTF8ToString(c._GetVideoStats());
+    const a = !!(parseInt(video.match(/ buttons:([0-9a-f]+)/i)?.[1], 16) & 0x100);
+    const x = Number(video.match(/ stick:(\d+),/)?.[1]);
+    return {at:performance.now(), sound:audio.currentTime, ticks, driver, chained, modules, a, x};
+  }
+  function steer(x) {
+    m.simulateInput(0, 16, x > 0 ? 32767 : 0);
+    m.simulateInput(0, 17, x < 0 ? 32767 : 0);
+  }
+  let before = snapshot();
+  const start = before.at;
+  // Boot and restore audio predates the interval. Keep any tail still playing.
+  const prune = to => {
+    const list = window.scheduledAudio(audio);
+    let keep = 0;
+    for (const item of list) if (item.end > to) list[keep++] = item;
+    list.length = keep;
+  };
+  prune(before.sound);
+  m.simulateInput(0, 8, 1);
+  let lastChange = start, nextSecond = 1;
+  window.enduranceWindow = async index => {
+    const direction = index % 2 ? -1 : 1;
+    let samples = 0, changes = 0, longest = 0;
+    // Reverse each 30-second pattern so the expected SI stick alternates.
+    // Absolute deadlines keep CDP/memory sampling inside continuous play.
+    for (const [step, x] of [0, -direction, 0, direction].entries()) {
+      steer(x);
+      const end = index * 30 + [5, 12, 21, 30][step];
+      while (nextSecond <= end) {
+        const target = start + nextSecond++ * 1000;
+        while (performance.now() < target)
+          await new Promise(resolve => setTimeout(resolve, target - performance.now()));
+        if (performance.now() - target >= 1000) continue;
+        ++samples;
+        longest = Math.max(longest, performance.now() - lastChange);
+        if (changed()) {
+          ++changes;
+          lastChange = performance.now();
+        }
+      }
+    }
+    const after = snapshot();
+    const seconds = (after.at - before.at) / 1000;
+    const intervals = window.scheduledAudio(audio);
+    const coverage = window.enduranceCoverage({from:before.sound, to:after.sound, intervals});
+    prune(after.sound);
+    const driver = {};
+    for (const key of ['submitted','rejected','restarts','resets','suspended'])
+      driver[key] = after.driver[key] - before.driver[key];
+    const result = {
+      seconds, wallSeconds:(after.at - start) / 1000,
+      speedPercent:100 * (after.ticks - before.ticks) / (486000000 * seconds),
+      chained:after.chained - before.chained,
+      input:{a:after.a, x:after.x, expectedX:128 + direction * 101},
+      video:{samples, changes, longestUnchangedMs:Math.round(Math.max(longest, after.at - lastChange))},
+      audio:{...coverage, driver}
+    };
+    before = after;
+    return result;
+  };
+  return {epoch, modules:before.modules, audioRate:audio.sampleRate, wasmBytes:c.HEAPU8.byteLength};
+}
