@@ -90,6 +90,9 @@ if (refill !== undefined && (!workerRegions || !continuity || !['normal','low'].
 const refillTrace = process.env.BENCH_REFILL_TRACE;
 if (refillTrace !== undefined && (refillTrace !== '1' || !refill))
   throw Error('Use BENCH_REFILL_TRACE=1 only with an explicit worker refill policy');
+const lateProfile = process.env.BENCH_LATE_PROFILE;
+if (lateProfile !== undefined && (lateProfile !== '1' || !refillTrace))
+  throw Error('Use BENCH_LATE_PROFILE=1 only for separate refill diagnostics');
 const queue = queueMode(process.env.BENCH_QUEUE, display);
 const split = process.env.BENCH_SPLIT;
 const audioStart = process.env.BENCH_AUDIO_START;
@@ -157,7 +160,7 @@ async function startStandalone({renderer, holdA}) {
   };
 }
 
-async function startRetroArch({holdA, stability}) {
+async function startRetroArch({holdA, stability, profileBeforeLoad}) {
   const e = window.EJS_emulator;
   if (!e?.started || e.getCore() !== 'dolphin') throw Error('EmulatorJS failed to boot');
   const {Module:c, gameManager:m} = e;
@@ -178,6 +181,12 @@ async function startRetroArch({holdA, stability}) {
       new DataView(data.buffer).setUint32(24, bytes.byteLength, true);
       data.set(new Uint8Array(bytes), 28);
       const generation = c._GetLastLoadedCheckpointGeneration();
+      // Reading generation has already drained the worker. Arm the native
+      // counters here so profiling cannot block the first post-load tick.
+      if (profileBeforeLoad) {
+        if (!c._DolphinWeb_Profile(1)) throw Error('Cannot arm worker profile');
+        window.scene.armedProfile = c;
+      }
       m.loadState(data);
       const deadline = performance.now() + 15000;
       while (generation === c._GetLastLoadedCheckpointGeneration()) {
@@ -347,7 +356,8 @@ async function trial(target, url, browser) {
     await page.selectOption('#renderer', renderers.get(target));
     await page.locator('footer input[type=file]').setInputFiles(disc);
     await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent));
-    await page.evaluate(startRetroArch, {holdA, stability});
+    await page.evaluate(startRetroArch, {holdA, stability,
+      profileBeforeLoad:workerRegions && continuity && !lateProfile});
   } else {
     await page.locator('#disc').setInputFiles(disc);
     await page.evaluate(startStandalone, {renderer:target === 'direct' ? 'webgpu' : target, holdA});

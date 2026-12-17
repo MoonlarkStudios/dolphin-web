@@ -134,6 +134,35 @@ test('standalone probe checks the requested compiler mode and counts through a J
   });
 });
 
+test('the pre-armed worker consumes its own profile once and still fences the final snapshot', () => {
+  const calls = [];
+  const core = {
+    _DolphinWeb_Profile(begin) { calls.push(begin); return begin || '{"calls":1}'; },
+    UTF8ToString:value => value
+  };
+  const scene = {armedProfile:core};
+  let pulse;
+  const install = mode => runInNewContext('(' + installProfile + ')(mode)', {
+    mode, window:{scene, EJS_emulator:{Module:core}}, document:{querySelector:() => null},
+    performance:{now:() => 0}, requestAnimationFrame(fn) { pulse = fn; }, cancelAnimationFrame() {}
+  });
+  install('stability');
+  assert.throws(() => scene.startProfile(), /Unexpected worker/);
+  install('guest');
+  scene.armedProfile = {};
+  assert.throws(() => scene.startProfile(), /Unexpected worker/);
+  scene.armedProfile = core;
+  const probe = scene.startProfile();
+  assert.deepEqual(calls, []);
+  pulse();
+  pulse();
+  const report = probe.stop();
+  assert.equal(report.nativeProfileBeforeLoad, true);
+  assert.equal(report.run.calls, 1);
+  assert.deepEqual(calls, [0]);
+  assert.equal(scene.armedProfile, undefined);
+});
+
 test('live guest and stability profiles never sample the unsynchronized block counter', () => {
   for (const mode of ['guest', 'stability']) {
     const core = {

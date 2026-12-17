@@ -63,6 +63,7 @@ export function hostComparison() {
     const direct = target === 'direct';
     browser ??= row.browser;
     if (!browser || row.browser !== browser || row.target !== target || row.variant !== variant ||
+        profile.nativeProfileBeforeLoad !== (direct ? undefined : true) ||
         row.holdA !== true || row.control !== 'sync-idle' || g.dispatch !== browserVariants.get(variant).mode ||
         g.speed !== 0 || g.syncOnIdle !== true || p?.mode !== 'on' || g.fields !== 1440 ||
         profile.display !== undefined || profile.startup !== undefined ||

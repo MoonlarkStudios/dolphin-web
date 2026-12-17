@@ -91,7 +91,11 @@ export function installProfile(mode) {
     if (underruns !== undefined && mode === 'guest')
       setTimeout(() => { early = window.scene.audioUnderruns() - underruns; }, 5000);
     const first = sample();
-    if (!first || (core ? !core._DolphinWeb_Profile(1) : typeof player.jitOffThread !== 'boolean'))
+    const armed = window.scene.armedProfile;
+    if (armed !== undefined && (!core || armed !== core || mode !== 'guest'))
+      throw Error('Unexpected worker profile');
+    delete window.scene.armedProfile;
+    if (!first || (core ? !armed && !core._DolphinWeb_Profile(1) : typeof player.jitOffThread !== 'boolean'))
       throw Error('Profile unavailable');
     let last = first.blocks, blocks = 0;
     function count(current) {
@@ -132,6 +136,7 @@ export function installProfile(mode) {
             firstFiveSeconds:early}),
           animationGapP95Ms:gaps[Math.ceil(gaps.length * 0.95) - 1],
           animationGapsOver25Ms:gaps.filter(ms => ms > 25).length,
+          ...(armed && {nativeProfileBeforeLoad:true}),
           ...(core ? {run} : {presentations, jitOffThread:player.jitOffThread})
         };
       }

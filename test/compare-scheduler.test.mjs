@@ -396,6 +396,7 @@ function hostRow({scene, arm, target, suffix, cpus}) {
       uncoveredMs:0, gapsOver1Ms:0, worstGapMs:0}};
   Object.assign(row.guest, {slowFields:0, fieldP99Ms:20});
   if (target === 'emulatorjs-worker') {
+    row.profile.nativeProfileBeforeLoad = true;
     delete row.guest.thread.admission;
     delete row.guest.thread.repeatContext;
     row.profile.run = {calls:42, workerCalls:42};
@@ -414,6 +415,7 @@ test('host trials retain both masks and compilers, reverse the stress order and 
   const compare = hostComparison();
   compare(trials[0], hostRow(trials[0]));
   for (const corrupt of [row => row.profile.run.workerCalls--, row => row.profile.audio.nonSilent = 0,
+    row => delete row.profile.nativeProfileBeforeLoad,
     row => row.guest.thread.scheduler.cpusAllowedList = '2-5', row => row.guest.hash++,
     row => row.preparation.prepared.bytes++, row => row.guest.dispatch++,
     row => row.target = 'direct', row => row.guest.thread.pictures.fresh.fields--]) {
