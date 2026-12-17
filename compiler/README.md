@@ -1,15 +1,37 @@
 # PowerPC-to-Wasm compiler
 
-**Use the inherited region compiler as a performance reference.**
+Dolphin owns PowerPC analysis, translation, interpretation and execution.
+The [EmulatorJS worker](../emulatorjs/README.md#automatic-compilation-on-the-webgpu-worker)
+and [direct host](../browser/README.md#experimental-region-compilation)
+use Rust to bound the module transfers they submit to the CPU.
+
+## Module boundaries
+
+- The [browser queue](../browser/region-queue.js) validates ranges, tracks
+  cumulative charges and copies accepted payloads into engine memory.
+- The [Wasm adapter](region-policy/src/lib.rs) exposes one function,
+  `region_bytes`. It maps the seven unsigned counts to the Rust types and
+  encodes a refusal as zero. No guest or host pointer crosses this boundary.
+- The [transfer policy](src/regions.rs) owns the size calculation, overflow
+  checks and limits. Change these here and check the independent arithmetic
+  in [the Wasm test](tests/region-policy.mjs).
+- The [job prototype](src/job.rs) explores bounded storage for future
+  translation passes. Only the workspace tests and probe use it.
+
+The [crate root](src/lib.rs) declares modules and reexports types. Keep
+APIs in leaf modules and use named fields for pass data, following the
+[Google Rust style guide](https://google.github.io/styleguide/rustguide.html).
+The library forbids unsafe code. Only the adapter and test probe need
+stable symbol names for their standalone Wasm exports.
+
+## Compiler research
+
 The [Phase 5B replays](../BENCHMARK.md#phase-5b-region-execution-and-conditional-branches)
 found too few eligible integer fallthroughs to justify starting a Rust
 backend with that optimization. Keep the branch case as a correctness
-fixture. Dolphin owns analysis, instruction translation, interpretation
-and execution. The [experimental direct build](../browser/README.md#experimental-region-compilation)
-uses Rust to bound queue transfers. The [workspace prototype](src/lib.rs)
-remains separate from the live translator.
+fixture.
 
-## What each backend buys us
+### What each backend buys us
 
 | Backend | Unit of compilation | What happens at a branch | Lesson for Rust |
 | --- | --- | --- | --- |
@@ -25,7 +47,7 @@ The audit distinguishes that snapshot from our own staged sources. Neither
 native backend was timed in this phase. See the [prior art review](audit/prior-art.md)
 for comparisons with v86, QEMU, PPSSPP and static PowerPC recompilers.
 
-## First candidate
+### First candidate
 
 A direct link can avoid a lookup after a block has paid to exit. Both
 native compilers can avoid creating that exit on the common path in
@@ -55,7 +77,7 @@ The second operation must never be charged on any of those exits.
    either source range. Check both paths against Dolphin's interpreter,
    including partial progress, invalidation and a stop before fallthrough.
 
-## Phase 5B decision
+### Phase 5B decision
 
 The [standalone comparison](../test/desktop/README.md#compare-warm-regions-and-count-conditional-branches)
 found 97.66% coverage of non-idle guest cycles in A and 6.31% in B.
@@ -84,7 +106,7 @@ and elapsed time in both orders, tail field duration, audio continuity
 and [memory by owner](audit/memory.md). Keep a candidate experimental
 if its benefit reverses with order or costs playback quality.
 
-## Guarded region experiment
+### Guarded region experiment
 
 The [Phase 5D probe](../ARCHITECTURE.md#phase-5d-floating-point-exception-modes)
 extends the pinned compiler under an explicit execution contract. This
@@ -102,20 +124,24 @@ The test checks the exception vector and saved state against Dolphin.
 
 ## Verify the Rust workspace
 
-The dependency-free crate borrows one caller-supplied buffer. It checks
+The job prototype borrows one caller-supplied buffer. It checks
 the complete layout, copies the input snapshot and clears scratch.
 An overflow rejects the entire output. The borrow checker prevents
 reuse while the caller still uses a result. These guarantees apply to
 the job's byte buffers only. The [host contract](audit/memory.md#proposed-handoff)
 covers queues, stale work, installation and retirement separately.
 
-From `compiler/`, use Rust with the `wasm32-unknown-unknown` target and
-Node.js 22 or later. The local audit used Rust 1.93.0 and Node.js 24.
+From `compiler/`, use Rust 1.93.0 with rustfmt, Clippy and the
+`wasm32-unknown-unknown` target, plus Node.js 22 or later.
+The [workspace lints](Cargo.toml) cover both crates. Run the native and
+Wasm checks together so that target-specific code gets exercised.
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --locked --offline --all-targets -- -D warnings
-cargo test --locked --offline
+cargo clippy --workspace --locked --offline --target wasm32-unknown-unknown --lib --example workspace_probe -- -D warnings
+cargo test --workspace --locked --offline
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline
 cargo build --locked --offline --release --target wasm32-unknown-unknown --example workspace_probe
 node tests/wasm.mjs
 cargo build --locked --offline --release --target wasm32-unknown-unknown -p region-policy
@@ -123,11 +149,14 @@ node tests/region-policy.mjs
 ```
 
 The [native tests](tests/workspace.rs) cover exact fits, oversized
-requests, failed output, cancellation and reuse. A compile-fail test
-checks the output lifetime. The [Wasm fixture](examples/workspace_probe.rs)
+requests, failed output, cancellation and reuse across passes and jobs.
+Rustdoc checks a successful write and an invalid borrow. The
+[adapter test](region-policy/src/lib.rs) checks argument order at the
+session boundary. The [Wasm fixture](examples/workspace_probe.rs)
 exports one test function. Its [Node runner](tests/wasm.mjs) checks
 1,369 combinations of sizes, including 32-bit overflow boundaries,
 and verifies zero imports and unchanged memory length. The separate
-[admission test](tests/region-policy.mjs) checks the production export
-against independent arithmetic over 20,480 cases, including overflow,
-zero-sized jobs and exact limits.
+[admission test](tests/region-policy.mjs) checks the sole function export,
+its arity and memory isolation. It compares results against independent
+arithmetic over 20,480 cases, including overflow, zero-sized jobs and
+exact limits.
