@@ -40,7 +40,49 @@ int main() {
   assert((trace.entries[403] == Trace::Entry{2, TokenDelivery, 4}));
   assert((trace.entries[404] == Trace::Entry{2, TokenMasked, 4}));
 
+  // A copy tags only the first interrupt request. Later requests may
+  // coalesce into the same batch before delivery or acknowledgement.
+  trace.restore();
+  trace.scanout(1, t);
+  CopyToken tag;
+  tag.request();
+  assert(!tag.take());
+  tag.copied.store(true);
+  tag.request();
+  tag.request();
+  trace.interrupt(tag.queued.load(), t + 1);
+  trace.deliver(true, false, t + 2, tag.take());
+  trace.deliver(true, true, t + 2, tag.take());
+  assert(trace.post_copy && !tag.queued.load());
+  trace.interrupt(tag.queued.load(), t + 3);
+  trace.token_read(true, t + 4);
+  for (unsigned i = 0; i < Trace::capacity; ++i) trace.token_read(true, t + 5);
+  tag.copied.store(true);
+  tag.request();
+  trace.interrupt(tag.queued.load(), t + 6);
+  trace.token_ack(t + 7);
+  trace.token_read(false, t + 8);
+  trace.token_read(false, t + 9);
+  trace.interrupt(tag.queued.load(), t + 10);
+  trace.scanout(2, t + 11);
+  const Event observed[] = {ViQueued, TokenDelivery, TokenMasked, PostCopyDelivery,
+                            TokenDelivery, ViLatched, TokenRead, PostCopyRead, TokenReread,
+                            ViBoth, TokenAck, PostCopyAck, TokenPoll, TokenReread, ViQueued, Scan};
+  assert(trace.words() == 3 * std::size(observed));
+  for (unsigned i = 0; i < std::size(observed); ++i) assert(trace.entries[i][1] == observed[i]);
+  assert(!trace.post_copy && tag.take() && !tag.take());
+  tag.copied.store(true);
+  tag.request();
+  tag.copied.store(true);
+  tag.restore();
+  tag.request();
+  assert(!tag.take());
+  trace.deliver(true, true, t + 12, true);
+  trace.restore();
+  assert(!trace.post_copy);
+
   // Never publish a partial trace on overflow or a clock reset.
+  trace.scanout(1, t);
   trace.used = Trace::capacity;
   trace.record(XfbWrite, t + 42);
   assert(!trace.words() && trace.failed);

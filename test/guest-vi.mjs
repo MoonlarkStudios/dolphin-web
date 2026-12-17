@@ -6,8 +6,18 @@ const scan = 0, interrupt = 1;
 // Delivery counts the CPU callback latching a pending request. Masked is
 // its subset with PE interrupts disabled. Polling tokens are a lower bound
 // because the callback can coalesce a same-value token with a finish.
+// tokenRead and tokenPoll count read runs with and without a latched
+// interrupt. tokenReread counts runs with at least two reads. postCopyRead
+// means a tagged batch was still latched. Its value can be overwritten.
 const signals = ['finish', 'ack', 'write', 'token', 'tokenAck',
-  'tokenDelivery', 'finishDelivery', 'tokenMasked', 'finishMasked', 'pollingToken'];
+  'tokenDelivery', 'finishDelivery', 'tokenMasked', 'finishMasked', 'pollingToken',
+  'tokenRead', 'tokenPoll', 'tokenReread', 'postCopyDelivery', 'postCopyRead', 'postCopyAck'];
+// These are alternatives to the ordinary VI edge, not extra interrupts.
+// Count the last edge per field. A queued batch can overlap a prior latch.
+const states = ['neitherAtVi', 'queuedAtVi', 'latchedAtVi', 'bothAtVi'];
+const firstExtraEdge = signals.length + 2;
+const parent = {tokenMasked:'tokenDelivery', finishMasked:'finishDelivery',
+  postCopyDelivery:'tokenDelivery', postCopyRead:'tokenRead', postCopyAck:'tokenAck'};
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const word = n => (n >>> 0) === n;
 const partitions = ['absent', 'withoutVi', 'before', 'both', 'after'];
@@ -21,21 +31,44 @@ function check(valid) {
 // at this output. Check IDs against the independently aligned swap ring.
 // Ticks are relative to the prior output, not the VI end callback.
 function read({vi, viKinds, boundaries}, intervals) {
-  // Older binaries cannot distinguish masked delivery from no delivery.
-  check(viKinds === signals.length + 2);
+  check(viKinds === firstExtraEdge + states.length - 1);
   check(Array.isArray(vi) && vi.length % 3 === 0 && vi.every(word));
   const rows = [];
   let events = [];
+  // The first measured scanout can inherit a latch from warmup.
+  let latched;
   for (let i = 0; i < vi.length; i += 3) {
     const id = vi[i], kind = vi[i + 1], ticks = vi[i + 2];
     check(id === boundaries[(rows.length + 1) * 5] && kind < viKinds &&
       (!events.length || ticks >= events.at(-1).ticks));
+    if (kind === interrupt || kind >= firstExtraEdge) {
+      const state = states[kind === interrupt ? 0 : 1 + kind - firstExtraEdge];
+      const held = state === 'latchedAtVi' || state === 'bothAtVi';
+      check(latched === undefined || latched === held);
+      latched = held;
+      events.push({kind:interrupt, state, ticks, order:i});
+      continue;
+    }
     if (kind !== scan) {
       const name = signals[kind - 2];
-      if (name === 'tokenMasked' || name === 'finishMasked') {
-        const previous = events.at(-1);
-        check(previous?.ticks === ticks && previous.name === name.replace('Masked', 'Delivery'));
+      const previous = events.at(-1);
+      if (parent[name]) {
+        const source = name === 'postCopyDelivery' && previous?.name === 'tokenMasked' ?
+          events.at(-2) : previous;
+        check(source?.ticks === ticks && source.name === parent[name]);
       }
+      if (name === 'postCopyDelivery') latched = true;
+      if (name === 'tokenAck' || name === 'tokenRead') {
+        const tagged = signals[vi[i + 4] - 2] === (name === 'tokenAck' ? 'postCopyAck' : 'postCopyRead');
+        check(latched === undefined || latched === tagged);
+        latched = name === 'tokenAck' ? false : tagged;
+      }
+      if (name === 'tokenPoll') {
+        check(!latched);
+        latched = false;
+      }
+      if (name === 'tokenReread')
+        check(['tokenRead', 'postCopyRead', 'tokenPoll'].includes(previous?.name));
       events.push({kind, name, ticks, order:i});
       continue;
     }
@@ -51,6 +84,7 @@ function read({vi, viKinds, boundaries}, intervals) {
 
 function empty() {
   return {fields:0, ticks:0, noVi:0, multipleVi:0, viLeadTicks:0, sameWithoutWrite:0,
+    ...Object.fromEntries(states.map(name => [name, 0])),
     ...Object.fromEntries(signals.map(name => [name, {
       events:0, absent:0, withoutVi:0, before:0, both:0, after:0,
       firstTicks:0, beforeTicks:0, afterTicks:0
@@ -68,6 +102,7 @@ function add(group, {picture, events, ticks}) {
   if (!edge) ++group.noVi;
   else {
     group.viLeadTicks += ticks - edge.ticks;
+    ++group[edge.state];
     if (edges.length > 1) ++group.multipleVi;
   }
   for (const name of signals) {
@@ -113,7 +148,8 @@ export function validateVi({vi, pictures, repeatContext}) {
     check([fields, ticks, noVi, multipleVi, viLeadTicks, sameWithoutWrite].every(count) &&
       (fields ? ticks >= fields : ticks === 0) && noVi + multipleVi <= fields &&
       viLeadTicks <= ticks && (noVi < fields || !viLeadTicks) &&
-      sameWithoutWrite <= group.write?.absent);
+      sameWithoutWrite <= group.write?.absent && states.every(k => count(group[k])) &&
+      states.reduce((sum, k) => sum + group[k], 0) === fields - noVi);
     const same = repeatContext?.[name]?.scanout?.sameTarget;
     if (same !== undefined) check(sameWithoutWrite <= same &&
       group.write.absent - sameWithoutWrite <= fields - same);
@@ -128,12 +164,13 @@ export function validateVi({vi, pictures, repeatContext}) {
         s.beforeTicks <= ticks - viLeadTicks && s.afterTicks <= viLeadTicks &&
         (s.before || s.both || !s.beforeTicks) && (s.after || s.both || !s.afterTicks));
     }
-    for (const source of ['token', 'finish']) {
-      const delivery = group[source + 'Delivery'], masked = group[source + 'Masked'];
-      check(masked.events <= delivery.events && masked.absent >= delivery.absent &&
-        masked.withoutVi <= delivery.withoutVi && masked.both <= delivery.both &&
-        masked.before + masked.both <= delivery.before + delivery.both &&
-        masked.after + masked.both <= delivery.after + delivery.both);
+    check(group.tokenReread.events <= group.tokenRead.events + group.tokenPoll.events);
+    for (const [child, source] of Object.entries(parent)) {
+      const all = group[source], subset = group[child];
+      check(subset.events <= all.events && subset.absent >= all.absent &&
+        subset.withoutVi <= all.withoutVi && subset.both <= all.both &&
+        subset.before + subset.both <= all.before + all.both &&
+        subset.after + subset.both <= all.after + all.both);
     }
   }
   return vi;

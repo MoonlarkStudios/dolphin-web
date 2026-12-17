@@ -56,6 +56,7 @@ static guest_xfb::Scanout scan;
 static void copied(Core::System& system) {
   const auto index = copies.fetch_add(1, std::memory_order_relaxed);
   if (!DolphinWeb_HarnessSwapsEnabled()) return;
+  guest_vi::copy_token.copied.store(true, std::memory_order_relaxed);
   const u32 address = bpmem.copyTexDest << 5;
   auto& memory = system.GetMemory();
   const auto* base = address < memory.GetRamSizeReal() ? memory.GetRAM() + address : nullptr;
@@ -125,6 +126,7 @@ static void restore() {
 #endif
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
   xfb_trace.origin = copies.load(std::memory_order_relaxed);
+  guest_vi::copy_token.restore();
   guest_vi::trace.restore();
 #endif
   DolphinWeb_HarnessSwapsEnable(1);
