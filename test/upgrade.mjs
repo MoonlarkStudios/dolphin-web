@@ -91,7 +91,8 @@ test('each instrumented binary has a verified package and stays out of the regul
       binaries.push(binary);
       const script = readFileSync(dir + 'dolphin_libretro.js', 'utf8');
       for (const key of ['dolphin.resume.', 'dolphin.field.', 'dolphinPictures', 'dolphinPictureTrace',
-        'dolphinSyncOnSkipIdle', '_DolphinWeb_AotQueueRegion', '_DolphinWeb_JitSetRegionsEnabled'])
+        'dolphinSyncOnSkipIdle', '_DolphinWeb_AotQueueRegion', '_DolphinWeb_JitSetRegionsEnabled',
+        '_DolphinGuestRefill'])
         assert.ok(script.includes(key), key);
       assert.ok(!script.includes('dolphin.admit.'), 'Unexpected direct worker timer');
       assert.equal(script.includes('dolphinRegions.continuation'), Boolean(variant.continuation));
@@ -116,11 +117,13 @@ test('only guest builds carry field timing marks and only the linked probe can m
   const guest = out + 'guest/';
   for (const script of [out + 'dolphin_libretro.js', 'libretro-build/runtime/dolphin_libretro.js',
       'dist/cores/dolphin/dolphin-core-upstream.js']) {
-    assert.doesNotMatch(readFileSync(script, 'utf8'), /dolphin\.(field|break|resume|enter)\.|dolphinGuestTrace/, script);
+    assert.doesNotMatch(readFileSync(script, 'utf8'),
+      /dolphin\.(field|break|resume|enter)\.|dolphinGuestTrace|_DolphinGuestRefill/, script);
   }
   const linked = readFileSync(guest + 'dolphin_libretro.js', 'utf8');
   const standalone = readFileSync(guest + 'dolphin-core-upstream.js', 'utf8');
   for (const source of [linked, standalone]) {
+    assert.doesNotMatch(source, /_DolphinGuestRefill/);
     assert.match(source, /dolphin\.field\./);
     assert.doesNotMatch(source, /\.transitions\s*=/);
   }
