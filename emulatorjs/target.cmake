@@ -43,6 +43,9 @@ list(REMOVE_ITEM options "--pre-js" "${DOLPHIN_WASM_JIT_CACHE_PRE_JS}")
 set(frontend "${out}/emulatorjs.rsp")
 function(add_retroarch target directory response)
   add_web_executable(${target} ${ARGN})
+  # The staged interpreter includes __FILE__ in its diagnostics. Keep
+  # absolute checkout paths out of both release and probe archives.
+  target_compile_options(${target} PRIVATE "-ffile-prefix-map=${RETRO_ROOT}=dolphin-web")
   set_target_properties(${target} PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${directory}" OUTPUT_NAME dolphin_libretro LINK_OPTIONS "${options}")
   target_link_options(${target} PRIVATE "--pre-js" "${out}/jit.js" "@${response}")
