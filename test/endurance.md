@@ -1,0 +1,63 @@
+# Continuous EmulatorJS gameplay
+
+Run from a matching checkout with Playwright Chromium installed and an
+immutable regular 4.2.3-2 bundle, such as the directory staged for ROMD.
+Keep media, saves and reports private. Use the raw Dolphin checkpoint from
+the comparison suite. EmulatorJS `.state` exports already contain frontend
+headers and cannot be passed as raw payloads.
+
+```sh
+export ENDURANCE_BUNDLE=/private/4.2.3-2
+export GAMECUBE_DISC=/private/disc.iso
+export GAMECUBE_STATE=/private/checkpoint.sav
+export DOLPHIN_LINUX_GPU=1
+ENDURANCE_SECONDS=60 node test/endurance.mjs > /private/smoke.jsonl
+node test/endurance.mjs > /private/endurance.jsonl
+```
+
+The default measures 1,800 wall seconds after a single restore. Use a
+multiple of 30 seconds for other durations. Hardware WebGPU is required.
+The runner verifies the bundle manifest and hashes before serving the
+unchanged package on loopback through the local `webgpu-worker` demo.
+It uses the same package as ROMD. ROMD authorization, profile persistence
+and the surrounding library UI need their own integration checks.
+
+The script waits for compiler readiness and the restore acknowledgments
+from Dolphin and WebGPU, then holds A and alternates the horizontal stick
+through neutral. Every 30 seconds it checks the actual GameCube SI poll,
+guest ticks, successful region transfers and the original timeline. A
+window boundary drains in-flight fields for these reads. Neither a new
+save load nor a pause is used to start the next window.
+
+Read the JSON lines in order. `start` identifies the manifest SHA-256 and
+browser, `booted` precedes compiler readiness, and `restored` records the
+initial memory, audio rate and module count. Each `window` contains the
+measurements below. `summary` lists failed checks by 1-based window index.
+Keep the exit code and the full report. A missing summary means the run
+did not finish.
+
+- `speedPercent` compares guest ticks at 486 MHz to elapsed wall time.
+  `chained` counts successful cross-region transfers.
+- `video` samples an 80×60 copy of the visible canvas roughly once a second.
+  At least eight pixels must change beyond a small RGB tolerance. The
+  longest unchanged interval can span windows. This measures sampled image
+  activity. It cannot establish a fresh-frame rate or prove active gameplay.
+- `audio` measures scheduled Web Audio coverage on the audio clock, including
+  gaps, non-silent buffers and OpenAL counters. A buffer spanning a boundary
+  contributes to both windows. Gap lengths are clipped at the boundary.
+  The schedule cannot establish speaker output or audible quality.
+- Memory values are bytes. CDP measures the main isolate and its backing
+  storage. Linux renderer RSS includes all renderer processes, including
+  shared pages. GPU process RSS measures host memory. Keep these series
+  separate. Missing RSS is null. The summary tracks the first, last and
+  peak post-window samples. A rise alone cannot prove a leak.
+
+A successful run requires positive guest and compiler progress, matching
+SI input, changing pictures and non-silent scheduled audio in every window.
+An ended match can leave a static screen. The runner records that failure
+and continues the remaining windows so the memory and audio data survive.
+A lost runtime, new timeline or suspended audio aborts the run. Inspect the
+actual gaps and speed even on a passing run.
+
+Run the deterministic checks without local media with
+`node --test test/endurance.test.mjs`.
