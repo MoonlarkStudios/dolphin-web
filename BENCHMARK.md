@@ -743,7 +743,7 @@ not establish parity with desktop Dolphin.
 
 ### Where the returns went
 
-The [new entry path](ARCHITECTURE.md#next-dispatch-experiment) tries the
+The [new entry path](ARCHITECTURE.md#bounded-continuation) tries the
 actual guest PC once after an unmatched outer return. It checks the
 execution budget, CPU state and pending work before the existing chain
 lookup. A second escape returns to ordinary dispatch. The two diagnostic
@@ -859,7 +859,7 @@ do not imply identical target addresses between runs. D has by far the
 largest absolute volume. One destination accounts for about 69% on each
 allocation. A has a higher escape share but far fewer calls.
 
-A first [bounded continuation](ARCHITECTURE.md#next-dispatch-experiment)
+A first [bounded continuation](ARCHITECTURE.md#bounded-continuation)
 can use the actual guest PC and the existing checked chain helper. It
 must preserve budget checks, service points and invalidation. RFI,
 exceptions and failures to match a valid destination still need normal
