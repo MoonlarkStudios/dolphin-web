@@ -1,0 +1,97 @@
+name: Build the private player
+
+on:
+  workflow_call:
+    inputs:
+      directory:
+        type: string
+        required: true
+      differential:
+        type: boolean
+        default: false
+    outputs:
+      manifest:
+        value: ${{ jobs.build.outputs.manifest }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      manifest: ${{ steps.package.outputs.manifest }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.directory }}
+        shell: bash
+    env:
+      JOBS: '2'
+      EMCC_CORES: '2'
+      DOLPHIN_SOURCE: ${{ github.workspace }}/${{ inputs.directory }}/vendor/wasm-dolphin
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: ${{ inputs.directory }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.22.0
+          package-manager-cache: false
+      - name: Prepare the pinned sources
+        run: |
+          tools="$RUNNER_TEMP/archiver"
+          mkdir "$tools"
+          curl -fsSL https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz -o "$tools/7z.tar.xz"
+          echo "2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e  $tools/7z.tar.xz" | sha256sum -c -
+          tar -xJf "$tools/7z.tar.xz" -C "$tools" 7zz
+          ln -s 7zz "$tools/7z"
+          echo "$tools" >> "$GITHUB_PATH"
+          npm ci --ignore-scripts
+          git init -q "$DOLPHIN_SOURCE"
+          revision=$(node -p "require('./scripts/runtime.json').revision")
+          git -C "$DOLPHIN_SOURCE" fetch --depth=1 "$(node -p "require('./scripts/runtime.json').upstream")" "$revision"
+          git -C "$DOLPHIN_SOURCE" checkout -q --detach "$revision"
+          mkdir -p vendor/libretro-common/include
+          curl -fsSL https://raw.githubusercontent.com/libretro/libretro-common/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h \
+            -o vendor/libretro-common/include/libretro.h
+          npm run fetch:emulatorjs
+      - name: Rebuild and compare the upstream core
+        run: |
+          cd "$DOLPHIN_SOURCE"
+          npm run build:core:repro -- --jobs "$JOBS"
+          for extension in js wasm; do
+            file="dolphin-core-upstream.$extension"
+            cmp "build/repro/linux-x64/core/$file" "cores/dolphin/$file"
+          done
+      - name: Link and verify the regular Libretro and EmulatorJS players
+        run: |
+          7z i | sed -n '2p'
+          (cd compiler && rustc --version)
+          npm run check:upstream
+          npm run build:emulatorjs
+          npm run inspect:libretro
+          npm run test:emulatorjs-build
+          grep -q '^build dolphin_emulatorjs:' libretro-build/cmake/build.ninja
+          if grep -Eq '^build dolphin_(guest|browser)_' libretro-build/cmake/build.ninja; then
+            echo 'Unexpected comparison targets in the production graph' >&2
+            exit 1
+          fi
+      # Each runner keeps all binary outputs local. Only the independently
+      # verified digest crosses the job boundary.
+      - name: Verify the staged release
+        id: package
+        run: |
+          npm run bundle:emulatorjs -- "$RUNNER_TEMP/player"
+          node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
+          import {verifyPackage} from './scripts/player-package.mjs';
+          const {manifestSha256} = verifyPackage(process.env.RUNNER_TEMP + '/player');
+          console.log('manifest=' + manifestSha256);
+          NODE
+      - name: Compare RFI and bounded continuation with both floating-point flag settings
+        if: inputs.differential
+        run: |
+          npm run build:browser-dispatch -- region-xer region-rfi region-continue
+          npm run test:region-rfi
+          npm run test:region-continue

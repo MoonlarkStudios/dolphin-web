@@ -43,3 +43,29 @@ jobs:
             sudo apt-get install -y --no-install-recommends clang-18 lld-18
           fi
           node --test test/pacing-wasm.mjs
+
+  player:
+    uses: ./.github/workflows/linked-player.yml
+    with:
+      directory: player
+      differential: true
+
+  independent:
+    uses: ./.github/workflows/linked-player.yml
+    with:
+      directory: independent/checkout
+
+  reproducible:
+    name: Compare independent release manifests
+    needs: [player, independent]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require identical hashes of every file and the release metadata
+        shell: bash
+        env:
+          FIRST: ${{ needs.player.outputs.manifest }}
+          SECOND: ${{ needs.independent.outputs.manifest }}
+        run: |
+          [[ "$FIRST" =~ ^[a-f0-9]{64}$ && "$FIRST" == "$SECOND" ]]
+          echo "Verified manifest SHA-256 $FIRST"

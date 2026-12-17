@@ -4,12 +4,12 @@ This private prototype builds a threaded EmulatorJS package from the [Dolphin Li
 
 ## Build and play
 
-Use Linux x86-64, Node 22 or newer, npm, Git, GNU Make, Python 3.11 or newer, Rust 1.85 or newer, and 7-Zip (`7z`). Start with the [Libretro source build prerequisites](../libretro/README.md#build-on-linux-x86-64). Complete the pinned Dolphin checkout, upstream reproducible source build, npm setup and header download. Keep `DOLPHIN_SOURCE` set if using a checkout outside `vendor/wasm-dolphin`. The build uses the fork's Emscripten 5.0.7 toolchain.
+Use Linux x86-64, Node 22 or newer, npm, Git, GNU Make, Python 3.11 or newer, rustup and 7-Zip (`7z`). Start with the [Libretro source build prerequisites](../libretro/README.md#build-on-linux-x86-64). Complete the pinned Dolphin checkout, upstream reproducible source build, npm setup and header download. Keep `DOLPHIN_SOURCE` set if using a checkout outside `vendor/wasm-dolphin`. The build uses the fork's Emscripten 5.0.7 toolchain and the [workspace Rust pin](../compiler/rust-toolchain.toml).
 
 From the project root, run the following commands.
 
 ```sh
-rustup target add wasm32-unknown-unknown
+npm run check:compiler
 npm run fetch:emulatorjs
 npm run check:upstream
 npm run build:emulatorjs
@@ -99,6 +99,7 @@ locked crate checksums, plus legal notices in `licenses/`. See the pinned
 port’s `docs/repro-build.md` for its complete corresponding-source workflow.
 No private paths, disc identifiers or save data belong in the manifest.
 
+The build sets RetroArch's embedded date from the pinned commit in UTC.
 The archive excludes local timestamps and uses uniform file permissions.
 The loader’s numeric cache key derives from the archive digest. Verify
 the SHA-256 of the generated `manifest.json` when pinning an integration.
@@ -106,12 +107,18 @@ Compiler, platform or toolchain differences can still change binary output.
 
 ### Qualify a local player package
 
-Pull request checks exercise a synthetic archive, the Rust policy and
-source-level tests. Qualify the linked worker separately on Linux with
-the pinned upstream checkout. Record the tool versions used for both
-builds. The reference environment uses Node 24.22.0, Rust 1.93.0 and
-7-Zip 26.06. Keep the prepared vendor dependencies and local build
-outputs separate for each checkout.
+The [review workflow](../.github/workflows/review.yml) builds in two
+different paths on separate Linux runners. Each [linked build](../.github/workflows/linked-player.yml)
+compares upstream JS and Wasm with the pin, links the regular worker,
+checks the exports and reads back every file named by its manifest.
+Only the two SHA-256 digests are compared across jobs. One runner also
+links the interrupt-return and continuation probes after packaging.
+These checks require no user media and upload no player artifacts.
+
+For local qualification, record the tool versions used for both builds.
+The reference environment uses Node 24.22.0, Rust 1.93.0 and 7-Zip 26.06.
+Keep vendor checkouts and build outputs separate. A pair of matching
+builds on one runner image does not establish parity across toolchains.
 
 1. Follow [Build and play](#build-and-play) in a clean checkout. Run
    `npm run test:emulatorjs-build` and stage the normal worker with
