@@ -90,6 +90,16 @@ test('context interruptions fail even after the output resumes', () => {
 test('offline checks require aligned, non-silent gameplay and consistent gap counters', () => {
   const sample = continuitySummary({clocks, intervals}, bounds, false);
   checkContinuity(sample, false, 1000);
+  const worklet = continuitySummary(pcm(), bounds, true);
+  for (const buffers of [1, 390]) {
+    const gameplay = {...worklet.gameplay, buffers, nonSilent:1};
+    assert.throws(() => checkContinuity({...worklet, gameplay}, true, 1000), /continuity/);
+  }
+  const warmup = {...sample.warmup, buffers:0, nonSilent:0};
+  assert.throws(() => checkContinuity({...sample, warmup}, false, 1000), /continuity/);
+  assert.throws(() => checkContinuity({...sample, warmup:{...warmup, uncoveredMs:0, worstGapMs:0,
+    gapsOver1Ms:0}}, false, 1000), /continuity/);
+  checkContinuity({...sample, warmup:{...warmup, uncoveredMs:800, worstGapMs:800}}, false, 1000);
   for (const change of [s => delete s.warmup, s => s.source = 'worklet', s => s.driftMs = 20,
     s => s.gameplay.nonSilent = 0, s => s.gameplay.nonSilent = 4, s => s.gameplay.seconds = .9,
     s => s.gameplay.gapsOver1Ms = 0, s => s.gameplay.worstGapMs = 51, s => s.warmup.uncoveredMs = -1]) {

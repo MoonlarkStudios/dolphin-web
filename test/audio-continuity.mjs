@@ -19,7 +19,7 @@ export function recordQuantum(trace, frame, left, right, result) {
   // ring outputs silence without incrementing the underrun counter.
   let signal = false;
   for (let i = 0; i < consumedFrames; ++i) {
-    if (left[i] || right[i]) {
+    if (Math.abs(left[i]) > 1e-5 || Math.abs(right[i]) > 1e-5) {
       signal = true;
       break;
     }
@@ -143,10 +143,16 @@ export function checkContinuity(value, direct, wallMs) {
     throw Error('Missing or misaligned audio continuity evidence');
   for (const row of [warmup, gameplay]) {
     const {seconds, buffers, nonSilent, uncoveredMs, gapsOver1Ms, worstGapMs} = row ?? {};
+    // Durations are rounded to 10 ms, gaps to 0.01 ms. Every observed
+    // worklet buffer can cover at most 128 frames on the 48 kHz clock.
+    const coveredMs = seconds * 1000 - uncoveredMs;
     if (![seconds, uncoveredMs, worstGapMs].every(n => Number.isFinite(n) && n >= 0) || !seconds ||
         ![buffers, nonSilent, gapsOver1Ms].every(n => Number.isSafeInteger(n) && n >= 0) ||
-        nonSilent > buffers || uncoveredMs > 1000 * seconds + 5.01 ||
-        worstGapMs > uncoveredMs || gapsOver1Ms > uncoveredMs ||
+        nonSilent > buffers || coveredMs < -5.01 ||
+        (!buffers && (coveredMs > 5.01 || worstGapMs !== uncoveredMs)) ||
+        (direct && (coveredMs > buffers * 128 / 48 + 5.01 ||
+          buffers > Math.ceil((seconds + .005) * 375) + 1)) ||
+        worstGapMs > uncoveredMs || gapsOver1Ms > uncoveredMs || gapsOver1Ms > buffers + 1 ||
         (gapsOver1Ms ? worstGapMs < 1 : worstGapMs > 1))
       throw Error('Invalid audio continuity measurements');
   }

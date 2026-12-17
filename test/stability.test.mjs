@@ -41,7 +41,7 @@ test('the Web Audio probe tracks offsets, playback rates, cancelled buffers and 
   class Source {
     context = context;
     playbackRate = {value:2};
-    buffer = {duration:1, getChannelData:() => [0.5]};
+    buffer = {duration:1, numberOfChannels:2, getChannelData:channel => [channel ? 0.5 : 0]};
     start() {}
     stop() {}
   }
@@ -70,6 +70,7 @@ test('the Web Audio probe tracks offsets, playback rates, cancelled buffers and 
   assert.equal(core.AL.getSourceParam, getSourceParam);
   assert.throws(window.beginAudioAudit(), /No OpenAL source state queries/);
   assert.deepEqual(Array.from(intervals, i => i.end), [1.25, 1.5]);
+  assert.ok(intervals.every(i => i.signal));
   const finish = window.beginAudioAudit();
   context.dispatchEvent(new Event('statechange'));
   assert.throws(finish, /context changed/);

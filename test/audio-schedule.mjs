@@ -13,7 +13,9 @@ export function observeAudioSchedule() {
       const now = this.context.currentTime;
       const at = Math.max(now, when);
       const length = Math.min(duration ?? Infinity, this.buffer.duration - offset) / this.playbackRate.value;
-      const item = {at, end:at + length, queued:now, signal:this.buffer.getChannelData(0).some(x => Math.abs(x) > 1e-5)};
+      const active = channel => this.buffer.getChannelData(channel).some(x => Math.abs(x) > 1e-5);
+      const signal = active(0) || (this.buffer.numberOfChannels > 1 && active(1));
+      const item = {at, end:at + length, queued:now, signal};
       byNode.set(this, item);
       if (!schedules.has(this.context)) schedules.set(this.context, []);
       schedules.get(this.context).push(item);
