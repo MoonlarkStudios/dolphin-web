@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {browserVariants} from '../scripts/browser-engine.mjs';
+import {checkContinuity} from './audio-continuity.mjs';
 import {checkCpu, compilerProbes} from './compare-msr.mjs';
 import {checkClock, checkReplay} from './compare-playback.mjs';
 import {checkInstalledReplay, comparePlans} from './compare-regions.mjs';
@@ -48,7 +49,8 @@ export function hostComparison() {
     if (!browser || row.browser !== browser || row.target !== target || row.variant !== variant ||
         row.holdA !== true || row.control !== 'sync-idle' || g.dispatch !== browserVariants.get(variant).mode ||
         g.speed !== 0 || g.syncOnIdle !== true || p?.mode !== 'on' || g.fields !== 1440 ||
-        profile.display !== undefined || profile.startup !== undefined || g.thread.xfb !== undefined ||
+        profile.display !== undefined || profile.startup !== undefined ||
+        g.thread.xfb !== undefined || g.thread.vi !== undefined ||
         g.periods.length !== 6 || !Number.isSafeInteger(g.newPresents) || g.newPresents > g.fields ||
         g.periods.some(group => !Number.isSafeInteger(group.newPresents) || group.newPresents <= 0 ||
           group.newPresents > 240 || (cadence === 'half' && group.newPresents !== 120)) ||
@@ -59,6 +61,7 @@ export function hostComparison() {
     compareGuest(ref.guest, g);
     comparePlans(ref.preparation.prepared, p.prepared);
     checkCpu(g.thread);
+    checkContinuity(profile.continuity, direct, g.wallMs);
     if (direct) {
       checkReplay(row, ref.direct ?? row, cadence, variant);
       checkScheduler(g.thread, cpus, {requirePairs:true});
@@ -74,7 +77,7 @@ export function hostComparison() {
     scenes.set(scene, {guest:ref.guest, preparation:ref.preparation, direct:ref.direct ?? (direct ? row : undefined)});
     return {scene, arm, target, pass, cpus, fresh:g.newPresents, slow:g.slowFields,
       cpuMs:g.thread.all.cpuMs / g.fields, wallMs:g.wallMs / g.fields, p99Ms:g.fieldP99Ms,
-      newHz:display.newHz, drops:row.gpu.dropped,
+      newHz:display.newHz, drops:row.gpu.dropped, continuity:profile.continuity,
       ...(direct ? {underruns:profile.audioUnderruns, early:profile.firstFiveSeconds} :
         {gaps:profile.audio.gapsOver1Ms, uncoveredMs:profile.audio.uncoveredMs, worstGapMs:profile.audio.worstGapMs})};
   };

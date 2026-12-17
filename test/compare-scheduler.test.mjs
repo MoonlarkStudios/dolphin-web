@@ -389,6 +389,10 @@ function hostRow({scene, arm, target, suffix, cpus}) {
   const row = capture(scene, arm, suffix, cpus);
   row.target = target;
   row.profile.presentation = {new:100, older:0, newHz:50};
+  row.profile.continuity = {source:target === 'direct' ? 'worklet' : 'openal', driftMs:0,
+    warmup:{seconds:5, buffers:100, nonSilent:80, uncoveredMs:42, gapsOver1Ms:2, worstGapMs:22},
+    gameplay:{seconds:row.guest.wallMs/1000, buffers:100, nonSilent:90,
+      uncoveredMs:0, gapsOver1Ms:0, worstGapMs:0}};
   Object.assign(row.guest, {slowFields:0, fieldP99Ms:20});
   if (target === 'emulatorjs-worker') {
     delete row.guest.thread.admission;
@@ -415,6 +419,23 @@ test('host trials retain both masks and compilers, reverse the stress order and 
     const sample = hostRow(trials[1]);
     corrupt(sample);
     assert.throws(() => compare(trials[1], sample));
+  }
+});
+
+test('host comparisons require aligned gameplay audio and exclude interrupt probes', () => {
+  for (const trial of hostTrials(schedule.affinity).slice(0,2)) {
+    const row = hostRow(trial);
+    assert.deepEqual(hostComparison()(trial, row).continuity, row.profile.continuity);
+    for (const corrupt of [
+      r => delete r.profile.continuity, r => r.profile.continuity.gameplay.seconds++,
+      r => r.profile.continuity.gameplay.nonSilent = 0, r => r.profile.continuity.warmup = null,
+      r => r.profile.continuity.source = trial.target === 'direct' ? 'openal' : 'worklet',
+      r => r.guest.thread.vi = {}
+    ]) {
+      const sample = structuredClone(row);
+      corrupt(sample);
+      assert.throws(() => hostComparison()(trial, sample));
+    }
   }
 });
 
