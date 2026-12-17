@@ -9,17 +9,29 @@ import {fieldWindow} from './guest-display.mjs';
 export function recordQuantum(trace, frame, left, right, result, failure) {
   const {consumedFrames, underrunFrames} = result;
   const inactive = !consumedFrames && !underrunFrames;
-  if (frame % 128 || left.length !== 128 || frame / 128 >= trace.length || trace[frame / 128] ||
+  const duplicate = !!trace[frame / 128];
+  const invalid = !Number.isSafeInteger(frame) || frame < 0 || frame % 128 || left.length !== 128 ||
+      right.length !== 128 || frame / 128 >= trace.length ||
       !Number.isInteger(underrunFrames) || underrunFrames < 0 || underrunFrames > 128 ||
       !Number.isInteger(consumedFrames) || consumedFrames < 0 ||
-      (!inactive && consumedFrames + underrunFrames !== 128)) {
+      (!inactive && consumedFrames + underrunFrames !== 128);
+  // The browser can repeat a render timestamp while booting the disc.
+  // Poison that slot so a duplicate straddling the window edge also
+  // fails coverage. Once armed, even a jump back into boot is fatal.
+  if (!invalid && duplicate && failure && !Atomics.load(failure, 5) && Atomics.load(trace, 0) !== -1) {
+    Atomics.store(trace, frame / 128, -2);
+    Atomics.store(failure, 7, frame);
+    Atomics.add(failure, 6, 1);
+    return;
+  }
+  if (invalid || duplicate) {
     // Preserve the first fault without allocating, logging, or copying
     // any PCM on the audio thread. Publish the flag after the details.
     if (Atomics.load(trace, 0) !== -1) {
       if (failure) {
         failure[0] = frame;
         failure[1] = left.length;
-        failure[2] = trace[frame / 128] ? 1 : 0;
+        failure[2] = duplicate ? 1 : 0;
         failure[3] = consumedFrames;
         failure[4] = underrunFrames;
       }
@@ -50,7 +62,7 @@ export function observeContinuityController(source) {
   const node = 'const node = new AudioWorkletNode(';
   const options = 'processorOptions: { sab: this.workletRing.sab }';
   const prepared = inject(source, node, `const quanta = new Int32Array(new SharedArrayBuffer(204800 * 4));
-      const quantumFailure = new Int32Array(new SharedArrayBuffer(5 * 4));
+      const quantumFailure = new Int32Array(new SharedArrayBuffer(8 * 4));
       globalThis.audioTrace = {context:this.context, quanta, quantumFailure};
       ${node}`);
   return inject(prepared, options, 'processorOptions: { sab: this.workletRing.sab, continuity:quanta, quantumFailure }');
@@ -82,6 +94,7 @@ export function installAudioWindow(direct) {
     context.addEventListener('statechange', state);
     const clocks = [];
     const sample = () => clocks.push([performance.now(), context.currentTime]);
+    if (direct) Atomics.store(trace.quantumFailure, 5, 1);
     const start = performance.mark('dolphin.audio.start').startTime;
     sample();
     const timer = setInterval(sample, 100);
@@ -100,7 +113,9 @@ export function installAudioWindow(direct) {
           `size ${size}, duplicate ${duplicate}, consumed ${consumed}, missing ${missing})`);
       }
       return {start, finish, clocks, ...(direct ?
-        {first, quanta:Array.from(trace.quanta.slice(first, last))} :
+        {first, quanta:Array.from(trace.quanta.slice(first, last)),
+          bootDuplicates:Atomics.load(trace.quantumFailure, 6),
+          lastBootDuplicate:Atomics.load(trace.quantumFailure, 7)} :
         {intervals:window.scheduledAudio(context), refill:window.finishRefill?.()})};
     };
   };
@@ -147,6 +162,7 @@ export function continuitySummary(sample, window, direct) {
   }
   const wallMs = window.to - window.from;
   const result = {source:direct ? 'worklet' : 'openal',
+    ...(sample.bootDuplicates && {bootDuplicates:sample.bootDuplicates, lastBootDuplicate:sample.lastBootDuplicate}),
     driftMs:Math.abs(1000 * (to - from) - wallMs),
     warmup:summarize(begin, from), gameplay:summarize(from, to),
     ...(sample.refill && {refill:refillSummary(sample, begin, from, to)})};
