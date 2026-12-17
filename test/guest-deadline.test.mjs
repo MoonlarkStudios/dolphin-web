@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {summarizeDeadline, validateDeadline} from './guest-deadline.mjs';
+import {preViBudget, summarizeDeadline, validateDeadline} from './guest-deadline.mjs';
 
 function capture() {
   const recording = {
@@ -23,7 +23,7 @@ function capture() {
     xfb:{fresh:{fields:4, next:{tail:0, same:2}}, duplicate:{fields:2, next:{tail:1, same:0}}},
     vi:{fresh:{fields:4, noVi:0, multipleVi:0}, duplicate:{fields:2, noVi:1, multipleVi:0}}
   };
-  return {recording, thread, run:() => summarizeDeadline(recording, intervals, thread)};
+  return {recording, thread, run:(us, wall) => summarizeDeadline(recording, intervals, thread, us, wall)};
 }
 
 test('compare copy and token submission at the candidate point and the VI edge', () => {
@@ -115,4 +115,93 @@ test('reject impossible orders, wrong associations, unpaired timings and invalid
   const {recording, run} = capture();
   recording.leadHalfLines = 7;
   assert.throws(run, /deadline/);
+});
+
+test('pre-VI waits are opt-in only for scheduled direct unmatched diagnostics', () => {
+  const variant = {mode:29, unmatched:true, build:'direct-regions'};
+  const opts = {variant, scheduling:true};
+  assert.equal(preViBudget(undefined, {}), 0);
+  for (const text of ['0', '1', '250', '500']) assert.equal(preViBudget(text, opts), Number(text));
+  for (const text of ['', ' 1', '-1', '01', '1.1', '501', '1e2', 250])
+    assert.throws(() => preViBudget(text, opts), /BENCH_PRE_VI_US/);
+  for (const bad of [{variant}, {scheduling:true}, {...opts, variant:{...variant, mode:28}},
+      {...opts, variant:{...variant, build:'worker-regions'}}])
+    assert.throws(() => preViBudget('250', bad), /BENCH_PRE_VI_US/);
+});
+
+function trial() {
+  const c = capture();
+  // VI ID, paired, outcome, needed, advanced during wait, by VI, slices, requested and elapsed us.
+  c.recording.handoff = {budgetUs:250, rows:[
+    1,0,0,0,0,0,0,0,0,
+    2,1,5,20,4,6,2,100,290,
+    3,0,0,0,0,0,0,0,0,
+    4,1,4,8,8,8,1,50,56,
+    5,0,6,2,1,0,1,50,53, // predicted edge did not arrive on time
+    6,0,0,0,0,0,0,0,0
+  ]};
+  return c;
+}
+
+test('handoff charges unsuccessful and unpaired work and includes late wakeups', () => {
+  const {run, thread} = trial();
+  const deadline = run(250, 1);
+  const {total, fresh, duplicate, unpaired} = deadline.handoff;
+  assert.equal(total.attempts, 3);
+  assert.equal(total.advancedChunks, 13);
+  assert.equal(total.requestedUs, 200);
+  assert.equal(total.elapsedUs, 399);
+  assert.equal(total.overshootUs, 40);
+  assert.equal(total.maxUs, 290);
+  assert.equal(fresh.reached, 1);
+  assert.equal(fresh.byVi, 1);
+  assert.equal(duplicate.timeouts, 1);
+  assert.equal(duplicate.byViChunks, 6);
+  assert.equal(duplicate.advancedChunks, 4);
+  assert.equal(unpaired.interrupted, 1);
+  assert.equal(unpaired.byViChunks, 0);
+  assert.equal(validateDeadline({...thread, deadline}, 250, 1), deadline);
+});
+
+test('a no-wait control observes the same eligibility and natural progress', () => {
+  const {recording, run} = trial();
+  const raw = recording.handoff;
+  raw.budgetUs = 0;
+  raw.rows.splice(9, 9, 2,1,3,20,0,6,0,0,0);
+  raw.rows.splice(27, 18, 4,1,1,0,0,0,0,0,0, 5,0,2,2,0,0,0,0,0);
+  const {total} = run(0, 1).handoff;
+  assert.equal(total.control, 1);
+  assert.equal(total.drained, 1);
+  assert.equal(total.blocked, 1);
+  assert.equal(total.byViChunks, 6);
+  assert.equal(total.attempts, 0);
+  assert.equal(total.elapsedUs, 0);
+  raw.rows[17]++;
+  assert.throws(() => run(0, 1), /handoff/);
+});
+
+test('handoff rejects mismatched budgets and impossible wait and retirement evidence', () => {
+  const {run} = trial();
+  assert.throws(() => run(0, 1), /handoff/);
+  assert.throws(() => run(250, 0.1), /handoff/);
+  assert.throws(() => capture().run(0, 1), /handoff/);
+  for (const corrupt of [
+    a => a.pop(), a => a[9]++, a => a[10]++, a => a[11] = 7, a => a[11] = 3,
+    a => a[12] = 6, a => a[13] = 7, a => a[14] = 20, a => a[15] = 6,
+    a => a[16] = 101, a => a[17] = 10, a => a[17] = NaN, a => a[31]--,
+    a => a[37]++, a => a[41]++, a => a.fill(0, 10, 18)
+  ]) {
+    const {recording, run} = trial();
+    corrupt(recording.handoff.rows);
+    assert.throws(() => run(250, 1), /handoff/, String(corrupt));
+  }
+  for (const corrupt of [
+    h => h.fresh.attempts++, h => h.total.pauses--, h => h.duplicate.advancedChunks++,
+    h => h.total.maxUs++, h => h.unpaired.byVi++, h => h.fresh.overshootUs++
+  ]) {
+    const {thread, run} = trial();
+    const deadline = run(250, 1);
+    corrupt(deadline.handoff);
+    assert.throws(() => validateDeadline({...thread, deadline}, 250, 1), /handoff/, String(corrupt));
+  }
 });

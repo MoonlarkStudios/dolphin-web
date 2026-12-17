@@ -6,6 +6,74 @@ using namespace guest_xfb;
 static Trace trace;
 static std::array<Word, Trace::fields + 2> counts{};
 
+static void handoff() {
+  using namespace guest_handoff;
+  Chunk retired = 10;
+  double clock = 0;
+  bool can_run = true;
+  const auto read = [&] { return retired; };
+  const auto ready = [&] { return can_run; };
+  const auto now = [&] { return clock; };
+  const auto never = [](unsigned) { assert(false); };
+
+  // Control, a target the GPU already caught and a stalled CP never wait.
+  Trial control, drained, blocked;
+  assert(control.offer(0, 12, read, ready, now, never));
+  assert((control.row(3, true, 11) == Trial::Row{3, 1, Control, 2, 0, 1}));
+  assert(drained.offer(250, 10, read, ready, now, never));
+  assert(drained.result == Drained);
+  can_run = false;
+  assert(blocked.offer(250, 12, read, ready, now, never));
+  assert(blocked.result == Blocked);
+  can_run = true;
+  assert(!blocked.offer(250, 12, read, ready, now, never));
+
+  // Charge a late wake before requesting the next slice. Expose the
+  // last overshoot even if it crossed the target on the same wake.
+  Trial late;
+  assert(late.offer(250, 20, read, ready, now, [&](unsigned us) {
+    assert(us == (clock ? 30 : 50));
+    clock += clock ? 55 : 220;
+    retired += 4;
+  }));
+  assert((late.row(4, true, 25) == Trial::Row{4, 1, Timeout, 10, 8, 10, 2, 80, 275}));
+  Trial success;
+  assert(success.offer(250, 20, read, ready, now,
+      [&](unsigned us) { clock += us + 250; retired += 3; }));
+  assert((success.row(5, true, 21) == Trial::Row{5, 1, Reached, 2, 2, 2, 1, 50, 300}));
+
+  Trial stalled, coarse, invalid;
+  assert(stalled.offer(250, 30, read, ready, now,
+      [&](unsigned us) { clock += us; can_run = false; }));
+  assert(stalled.result == Interrupted && stalled.counts.pauses == 1);
+  can_run = true;
+  assert(coarse.offer(125, 30, read, ready, now, [](unsigned) {}));
+  assert(coarse.result == Timeout && coarse.counts.pauses == 3 && coarse.counts.requested_us == 125);
+  assert(invalid.offer(250, 30, read, ready, now, [&](unsigned) { --clock; }));
+  assert(invalid.result == Invalid && invalid.counts.pauses == 1);
+
+  static guest_deadline::Capture d;
+  d.forecast = {100, 5, {21, 21, 3}, true};
+  assert(!d.can_offer()); // Warmup.
+  d.next_trial = 0;
+  assert(d.can_offer());
+  d.forecast.observed = d.trial.offer(0, 24, read, ready, now, never);
+  assert(!d.can_offer());
+  d.interrupt(101, {23, 23, 1});
+  d.scanout(6);
+  assert((d.handoffs[0] == Trial::Row{6, 1, Control, 3, 0, 2}));
+  d.next_trial = Trace::fields - 1;
+  d.forecast = {200, 5, {21, 21, 3}, true};
+  d.forecast.observed = d.trial.offer(50, 24, read, ready, now, [&](unsigned us) { clock += us; });
+  d.forecast = {220, 5, {21, 21, 3}, true}; // Reprogrammed prediction.
+  assert(!d.can_offer());
+  d.interrupt(220, {23, 23, 1});
+  d.scanout(7);
+  assert((d.handoffs.back() == Trial::Row{7, 0, Timeout, 3, 0, 0, 1, 50, 50}));
+  d.forecast = {300, 5, {21, 21, 3}, true};
+  assert(!d.can_offer()); // Last measured scanout has passed.
+}
+
 static void deadlines() {
   using namespace guest_deadline;
   constexpr Word n = Trace::fields + 2;
@@ -80,6 +148,7 @@ static void deadlines() {
 }
 
 int main() {
+  handoff();
   deadlines();
   constexpr Word n = counts.size();
   const std::uint8_t a{}, b{}, c{};

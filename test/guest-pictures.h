@@ -8,6 +8,7 @@
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
 #include "guest-deadline.h"
 #include "guest-vi.h"
+#include "guest-sync-probe.h"
 #include "Core/HW/GPFifo.h"
 #include "VideoCommon/BPMemory.h"
 #endif
@@ -50,6 +51,7 @@ static std::vector<u32> swap_copies;
 static guest_xfb::Trace xfb_trace;
 static guest_xfb::Scanout scan;
 static guest_deadline::Capture deadline;
+static unsigned pre_vi_us = 0;
 
 // Video thread only, after the first interrupt-bearing request following
 // one or more copies. Capture order independent of CPU delivery coalescing.
@@ -71,10 +73,28 @@ static guest_deadline::Bracket sample_fifo() {
 }
 
 void predict_vi(std::uint64_t due, std::uint32_t half) {
-  if (!guest_vi::trace.vi) return;
+  if (!guest_vi::trace.vi || (deadline.forecast.observed && deadline.forecast.due == due)) return;
   const bool eligible = !guest_vi::trace.acknowledged && !guest_vi::trace.post_copy &&
                         !guest_vi::copy_token.queued.load(std::memory_order_relaxed);
   deadline.forecast = {due, half, sample_fifo(), eligible};
+  if (!deadline.can_offer()) return;
+
+  // A software FIFO can be waiting for the CPU. Recheck the same
+  // blockers as idle synchronization after every short atomic sleep.
+  // A tagged request also needs the CPU to resume to deliver the event.
+  auto& system = Core::System::GetInstance();
+  auto& fifo = system.GetFifo();
+  auto& cp = system.GetCommandProcessor();
+  const auto ready = [&] {
+    return !emscripten_is_main_runtime_thread() && !fifo.UseSyncGPU() &&
+           !guest_vi::copy_token.queued.load(std::memory_order_relaxed) &&
+           !cp.IsInterruptWaiting() && cp.GetFifo().bFF_GPReadEnable.load(std::memory_order_relaxed) &&
+           !Fifo::AtBreakpoint(system);
+  };
+  const auto& pre = deadline.forecast.pre;
+  deadline.forecast.observed = deadline.trial.offer(pre_vi_us, pre.first + pre.pending,
+      [&] { return fifo.GpuChunksConsumed(); }, ready,
+      [] { return emscripten_get_now() * 1000; }, guest_sync::pause_us);
 }
 
 void vi_edge(std::uint64_t ticks) {
@@ -105,7 +125,7 @@ static void scanout(const std::uint8_t* xfb, u32 width, u32 stride, u32 height) 
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
   auto& system = Core::System::GetInstance();
   guest_vi::trace.scanout(DolphinWeb_HarnessViSinceBoot(), system.GetCoreTiming().GetTicks());
-  deadline.scanout();
+  deadline.scanout(guest_vi::trace.vi);
   const auto b = sample_fifo();
   scan = {};
   if (b.valid())
@@ -132,6 +152,13 @@ static void before_present(const PresentInfo& info) {
 static void boot() {
   enabled = EM_ASM_INT({ return globalThis.dolphinPictures === true ? 1 : 0; });
   if (!enabled) return;
+#ifdef DOLPHIN_GUEST_REGION_UNMATCHED
+  const auto budget = EM_ASM_INT({
+    const n = globalThis.dolphinPreViUs;
+    return globalThis.dolphinRegionDiagnostic === true && Number.isInteger(n) && n > 0 && n <= $0 ? n : 0;
+  }, guest_handoff::max_budget_us);
+  pre_vi_us = unsigned(budget);
+#endif
   static auto hook = Core::System::GetInstance().GetVideoEvents().after_frame_event.Register(
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
       copied);
@@ -167,8 +194,12 @@ static void boundary(unsigned index) {
 #ifdef DOLPHIN_GUEST_REGION_FE
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
   xfb_trace.scans[index] = scan;
-  if (index == 0) guest_vi::trace.begin();
-  else deadline.windows[index - 1] = deadline.output;
+  if (index == 0) {
+    guest_vi::trace.begin();
+    deadline.next_trial = 0;
+  } else {
+    deadline.windows[index - 1] = deadline.output;
+  }
   scan = {};
 #endif
   targets[index] = target;
@@ -215,6 +246,10 @@ static void finish() {
           globalThis.dolphinPictureTrace.leadHalfLines = $2;
         }, deadline.rows.data(), sizeof(deadline.rows) / sizeof(u32), guest_deadline::lead);
       }
+      EM_ASM({
+        const t = $0 >>> 3;
+        globalThis.dolphinPictureTrace.handoff = ({budgetUs:$2, rows:Array.from(HEAPF64.subarray(t, t + $1))});
+      }, deadline.handoffs.data(), sizeof(deadline.handoffs) / sizeof(double), pre_vi_us);
       const auto& vi = guest_vi::trace;
       EM_ASM({
         const t = $0 >>> 2;

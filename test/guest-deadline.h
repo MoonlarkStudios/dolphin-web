@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Mode 29 only. Classify FIFO submission and retirement at the guest's
-// VI interrupt and at an earlier opportunity. No waiting or new commands.
+// VI interrupt and at an earlier opportunity. No new commands.
 #pragma once
 #include <algorithm>
+#include "guest-handoff.h"
 #include "guest-xfb.h"
 
 namespace guest_deadline {
@@ -33,13 +34,14 @@ struct Bracket {
 struct Window {
   Edge edge{};
   Bracket pre{}, at{};
+  bool paired{};
 };
 
 struct Forecast {
   Chunk due{};
   Word half{};
   Bracket pre{};
-  bool eligible{};
+  bool eligible{}, observed{};
 };
 
 struct Request {
@@ -67,15 +69,30 @@ struct Capture {
   using Row = std::array<Word, 8>;
   std::array<Row, Trace::fields> rows{};
 
+  // Arm at the warmup boundary and disarm on the final measured
+  // scanout. Preserve trials even if a later forecast replaces this one.
+  Word next_trial = Trace::fields;
+  guest_handoff::Trial trial{};
+  std::array<guest_handoff::Trial::Row, Trace::fields> handoffs{};
+
+  bool can_offer() const {
+    return next_trial < Trace::fields && active.edge == NoEdge && trial.result == guest_handoff::NoTrial &&
+           forecast.eligible && forecast.pre.valid() && forecast.pre.pending;
+  }
+
   void interrupt(Chunk ticks, Bracket at) {
     const bool paired = ticks >= forecast.due && ticks - forecast.due < forecast.half;
     const Edge edge = active.edge != NoEdge ? Multiple : !paired ? NoLead :
                       forecast.eligible && forecast.pre.pending ? Candidate : Excluded;
-    active = {edge, forecast.pre, at};
+    active = {edge, forecast.pre, at, edge == Candidate && forecast.observed};
     forecast = {};
   }
 
-  void scanout() {
+  void scanout(Word vi = 0) {
+    if (next_trial < Trace::fields) {
+      handoffs[next_trial++] = trial.row(vi, active.paired, active.at.first);
+      trial = {};
+    }
     output = active;
     active = {};
     forecast = {};

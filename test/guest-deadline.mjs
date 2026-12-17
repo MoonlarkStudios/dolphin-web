@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import {summarizeHandoff, validateHandoff} from './guest-handoff.mjs';
+export {preViBudget} from './guest-handoff.mjs';
+
 // Mirrors guest-deadline.h. Each matched copy has a separate token result.
 // "Queued" requires proof of submission AND room for a currently decoding
 // chunk before this one. "Retired" describes software FIFO progress only.
@@ -24,7 +27,8 @@ function progress(first, second) {
   return (!first || !second) || ((first !== 1 || second === 1) && (first !== 2 || second !== 4));
 }
 
-export function summarizeDeadline({deadline, leadHalfLines, xfb}, intervals, thread) {
+export function summarizeDeadline(recording, intervals, thread, preViUs, wallMs) {
+  const {deadline, leadHalfLines, xfb} = recording;
   check(Array.isArray(deadline) && deadline.length === 8 * intervals.length && deadline.every(count));
   const result = {leadHalfLines, fresh:empty(), duplicate:empty()};
   for (const [i, {picture:p}] of intervals.entries()) {
@@ -63,7 +67,9 @@ export function summarizeDeadline({deadline, leadHalfLines, xfb}, intervals, thr
       }
     }
   }
-  return validateDeadline({...thread, deadline:result});
+  if (preViUs !== undefined || recording.handoff !== undefined)
+    result.handoff = summarizeHandoff(recording, intervals, preViUs);
+  return validateDeadline({...thread, deadline:result}, preViUs, wallMs);
 }
 
 function partition(data, keys, n) {
@@ -87,7 +93,7 @@ function validateTransitions({candidates, pre, atVi, target}) {
   }
 }
 
-export function validateDeadline({deadline, vi, xfb}) {
+export function validateDeadline({deadline, vi, xfb}, preViUs, wallMs) {
   check(deadline?.leadHalfLines === 8);
   for (const name of ['fresh', 'duplicate']) {
     const g = deadline[name];
@@ -113,5 +119,6 @@ export function validateDeadline({deadline, vi, xfb}) {
     validateTransitions(g);
   }
   check(deadline.fresh.target.opening + deadline.duplicate.target.opening === 1);
+  if (preViUs !== undefined || deadline.handoff !== undefined) validateHandoff(deadline, preViUs, wallMs);
   return deadline;
 }

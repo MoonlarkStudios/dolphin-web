@@ -182,7 +182,7 @@ function emissionDelta(first, last, maxGprs) {
 export function guestMetrics({samples, fields, warmup, polls, hash, timeline, headroom, mask, fused,
   control:active, dispatch, speed, syncOnIdle, recovery, pictures:recording, syncStats, census, join,
   regions:regionStats}, control = 0,
-  {marks, linked = false, cpu, variant, pacing, expectedRecovery, pictures = false, syncBudgetUs = 0,
+  {marks, linked = false, cpu, variant, pacing, expectedRecovery, pictures = false, syncBudgetUs = 0, preViUs = 0,
     joinPolicy, regions, scheduler} = {}) {
   const direct = expectedRecovery !== undefined;
   const worker = variant?.build === 'worker-regions';
@@ -201,9 +201,12 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
     throw Error('Four-block join probe mismatch. Rebuild the direct probe.');
   if (pictures !== (recording !== undefined) || (pictures && (!clocked || !marks || !recording)))
     throw Error('Guest picture probe mismatch. Rebuild the direct probe.');
-  if (!variant?.unmatched && ['xfb', 'vi', 'viKinds', 'deadline', 'leadHalfLines']
+  if (!variant?.unmatched && ['xfb', 'vi', 'viKinds', 'deadline', 'leadHalfLines', 'handoff']
       .some(k => recording?.[k] !== undefined))
     throw Error('Unexpected XFB or VI diagnostic in a non-attribution replay');
+  if ((preViUs !== 0 || recording?.handoff?.budgetUs) && (!variant?.unmatched || variant.mode !== 29 ||
+      !direct || !scheduler || regions !== 'diagnostic'))
+    throw Error('Unexpected pre-VI FIFO handoff budget');
   if (recovery !== (worker ? false : expectedRecovery) || (clocked && (!linked || typeof recovery !== 'boolean')))
     throw Error('Guest timer policy mismatch. Rebuild the direct probe.');
   // In both engine-linked builds the frontend owns pacing at zero Dolphin throttle.
@@ -265,7 +268,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   if (variant?.unmatched && scheduler) {
     thread.xfb = summarizeXfb(recording, traced, thread);
     thread.vi = summarizeVi(recording, traced, thread);
-    thread.deadline = summarizeDeadline(recording, traced, thread);
+    thread.deadline = summarizeDeadline(recording, traced, thread, preViUs, totals.wallMs);
   }
   const maxGprs = control & 4 ? 4 : 32;
   for (const [i, row] of periods.entries()) {
