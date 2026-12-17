@@ -7,7 +7,8 @@ import { browserEngine, checkStagedTimer } from '../scripts/browser-engine.mjs';
 import { summarizePresentation } from './presentation.mjs';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { measureCanvas } from './measure-canvas.mjs';
-import { observeAudioSchedule } from './audio-schedule.mjs';
+import {observeWorkerOutput, prepareWorkerRegions, serveWorkerRegions} from './worker-regions.mjs';
+import { observeAudioSchedule, summarizeAudio } from './audio-schedule.mjs';
 import { measureSegments, segmentCount, summarizeStability } from './stability.mjs';
 import { guestAssets, guestControls, guestVariant, dispatchVariants, compareGuest, measureGuest } from './guest.mjs';
 import { beginGuestCpu, directEntry, supportsGuestCpu } from './guest-worker.mjs';
@@ -41,10 +42,14 @@ const guest = profile === 'guest';
 if (targets.includes('direct') && !guest)
   throw Error('Use BENCH_PROFILE=guest with the direct browser host');
 const traceGuest = process.env.BENCH_TRACE === '1';
+const control = process.env.BENCH_CONTROL;
+const variantName = process.env.BENCH_VARIANT;
+const variant = guestVariant(variantName, {guest, targets, control});
+const workerRegions = variant?.build === 'worker-regions';
 const pictures = process.env.BENCH_PICTURES === '1';
 if (process.env.BENCH_PICTURES !== undefined &&
-    (!pictures || !guest || !traceGuest || targets.length !== 1 || targets[0] !== 'direct'))
-  throw Error('Use BENCH_PICTURES=1 with a traced direct guest replay only');
+    (!pictures || !guest || !traceGuest || targets.length !== 1 || (!workerRegions && targets[0] !== 'direct')))
+  throw Error('Use BENCH_PICTURES=1 with a traced direct or worker region guest replay only');
 const recovery = process.env.BENCH_RECOVERY === '1';
 if (process.env.BENCH_RECOVERY !== undefined &&
     (!recovery || !guest || targets.length !== 1 || targets[0] !== 'direct'))
@@ -61,20 +66,18 @@ if (stability && targets.some(t => t !== 'emulatorjs-worker' && t !== 'emulatorj
   throw Error('Stability measurements require a direct EmulatorJS target');
 if (guest && (!holdA || process.env.BENCH_SECONDS))
   throw Error('Guest replay requires BENCH_HOLD_A=1 and a fixed field count. Unset BENCH_SECONDS.');
-const control = process.env.BENCH_CONTROL;
 const syncBudgetUs = process.env.BENCH_SYNC_US === undefined ? 0 : parseSyncBudget(process.env.BENCH_SYNC_US);
 if (syncBudgetUs && (!pictures || control !== undefined || recovery))
   throw Error('Use BENCH_SYNC_US with a direct picture trace, regular timer and no other control');
-const variantName = process.env.BENCH_VARIANT;
-const variant = guestVariant(variantName, {guest, targets, control});
 const regions = regionMode(process.env.BENCH_REGIONS, {variant, control, traceGuest, sampleCpu, pictures, recovery});
 const directRegions = variant?.build === 'direct-regions';
+const inSession = directRegions || workerRegions;
 const display = process.env.BENCH_DISPLAY === '1';
 const scheduling = process.env.BENCH_SCHEDULER === '1';
 if (process.env.BENCH_SCHEDULER !== undefined && (!scheduling || display ||
     !(variant?.returns || variant?.unmatched ? regions === 'diagnostic' :
-      regions === 'on' && ['region-fe','region-msr','region-xer','region-rfi'].includes(variantName))))
-  throw Error('Use BENCH_SCHEDULER=1 with direct FE, MSR, XER or RFI timing or return diagnostics without display sampling');
+      regions === 'on' && ['region-fe','region-msr','region-xer','region-rfi','region-continue'].includes(variantName))))
+  throw Error('Use BENCH_SCHEDULER=1 with FE, MSR, XER, RFI or continuation timing or return diagnostics without display sampling');
 const queue = queueMode(process.env.BENCH_QUEUE, display);
 const split = process.env.BENCH_SPLIT;
 const audioStart = process.env.BENCH_AUDIO_START;
@@ -99,7 +102,7 @@ const controls = new Map([['inline-jit', ['webgpu']]]);
 for (const key of gpuBudgets.keys()) controls.set(key, directTargets);
 if (guest) {
   controls.set('unlimited', ['webgpu']);
-  controls.set('sync-idle', ['webgpu', 'direct']);
+  controls.set('sync-idle', workerRegions ? ['emulatorjs-worker'] : ['webgpu', 'direct']);
   for (const key of [...guestControls.keys(), ...dispatchVariants.keys(), 'replay-4'])
     controls.set(key, ['emulatorjs-worker']);
 }
@@ -265,7 +268,7 @@ async function trial(target, url, browser) {
   // Give both arms an identical cold preparation, then open a fresh player
   // on the same origin so that the warm trial sees the cached modules.
   let cold;
-  if (regions && !directRegions) {
+  if (regions && !inSession) {
     const seed = await ctx.newPage();
     seed.on('pageerror', error => errors.push(error.message));
     await seed.addInitScript(observeStandalone, control);
@@ -285,8 +288,11 @@ async function trial(target, url, browser) {
     if (errors.length) throw Error(errors[0]);
   }
   const page = await ctx.newPage();
-  if (regions && !directRegions) await page.addInitScript(setRegionPolicy, regions !== 'off');
-  if (linked && traceGuest) await page.addInitScript(() => { window.dolphinGuestTrace = true; });
+  if (regions && !inSession) await page.addInitScript(setRegionPolicy, regions !== 'off');
+  if (linked && traceGuest) await page.addInitScript(enabled => {
+    window.dolphinGuestTrace = true;
+    window.dolphinPictures = enabled;
+  }, pictures);
   if (guest && guestControls.has(control))
     await page.addInitScript(value => { window.dolphinGuestControl = value; }, guestControls.get(control));
   page.on('pageerror', error => errors.push(error.message));
@@ -306,10 +312,10 @@ async function trial(target, url, browser) {
   });
   if (linked) {
     await page.addInitScript(() => { window.EJS_dolphinDiagnostics = true; });
-    await page.addInitScript(observeDiscWrite);
+    await page.addInitScript(observeDiscWrite, workerRegions);
   }
   else if (profile) await page.addInitScript(observeStandalone, display ? {control, display, split} : control);
-  if (stability) await page.addInitScript(observeAudioSchedule);
+  if (stability || workerRegions) await page.addInitScript(observeAudioSchedule);
   await page.goto(url);
   await page.evaluate(() => {
     document.querySelector('#view').style.cssText = 'width:640px;height:480px';
@@ -338,13 +344,14 @@ async function trial(target, url, browser) {
   const write = await page.evaluate(() => window.discWrite);
   if (linked && write?.bytes !== statSync(disc).size) throw Error('Disc write not observed');
   let prepared;
-  if (directRegions && regions !== 'off') {
+  if (workerRegions) await page.evaluate(prepareWorkerRegions);
+  if (inSession && regions !== 'off') {
     await page.waitForFunction(() => window.scene.regions()?.state &&
       window.scene.regions().state !== 'preparing', undefined, {timeout:180000});
     prepared = await page.evaluate(() => window.scene.regions());
-    if (prepared.state !== 'ready') throw Error('Direct region preparation ' + prepared.state);
+    if (prepared.state !== 'ready') throw Error('In-session region preparation ' + prepared.state);
   }
-  const warm = regions && regions !== 'off' && !directRegions ? await waitForRegions(page, false) : undefined;
+  const warm = regions && regions !== 'off' && !inSession ? await waitForRegions(page, false) : undefined;
   if (!warm) await page.waitForTimeout(3000);
   // The FIFO reads this atomic setting on every idle loop, including after restore.
   if (gpuBudgets.has(control)) await page.evaluate(setGpuBudget, gpuBudgets.get(control));
@@ -398,12 +405,17 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const replay = control === 'replay-4' && await beginReplayBudget(page);
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
+  if (workerRegions) await page.evaluate(observeWorkerOutput);
   const capture = scheduler => measureGuest(page, result.promise, guestControls.get(control),
     {linked:linked || browserHost, finishTrace, finishCpu, variant, pacing:control, joinPolicy, regions,
       expectedRecovery:browserHost ? recovery : undefined, pictures, syncBudgetUs, scheduler});
   const metrics = scheduling ? await withGuestScheduler(browser, capture) : guest ? await capture() :
     await page.evaluate(measureCanvas, {seconds, clockHz:486000000, captureVideo:profile !== 'no-capture'});
   if (profile) metrics.profile.browser = await finish();
+  if (workerRegions) {
+    metrics.profile.presentation = summarizePresentation(metrics.profile.presentation);
+    metrics.profile.audio = summarizeAudio(metrics.profile.audio);
+  }
   if (audioStart) metrics.profile.startup = startupReport(audioEpoch, await readAudio(), audioStart);
   if (stability) Object.assign(metrics, summarizeStability(metrics.audio, metrics.presentation, seconds));
   if (profile && linked) {
@@ -430,7 +442,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
     const gpu = {direct};
     if (replay) gpu.replay = await replay();
     if (segments > 1) gpu.epoch = before.epoch;
-    if (stability || browserHost) {
+    if (stability || browserHost || workerRegions) {
       for (const key of ['dropped', 'byTimer', 'byLate', 'byNoBeginFrame']) {
         gpu[key] = after[key] - before[key];
         if (!Number.isSafeInteger(gpu[key]) || gpu[key] < 0) throw Error('Invalid presentation counter ' + key);
@@ -451,7 +463,7 @@ async function run(target) {
   // Chromium fetches AudioWorklet modules outside the Playwright route.
   const transform = audioStart && ((route, body) => route === '/player/devices/audio-worklet-processor.js'
     ? observeWorklet(body.toString()) : body);
-  const server = await (renderers.has(target) ? serveEmulatorJS() :
+  const server = await (workerRegions ? serveWorkerRegions() : renderers.has(target) ? serveEmulatorJS() :
     serve(0, {direct:target === 'direct', regions:directRegions, transform}));
   let browser, timer;
   try {

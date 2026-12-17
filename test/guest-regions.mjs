@@ -3,6 +3,11 @@ import {checkBoundaries} from './guest-boundaries.mjs';
 import {checkReturns} from './guest-returns.mjs';
 
 export function regionMode(mode, {variant, control, traceGuest, sampleCpu, pictures, recovery}) {
+  if (variant?.build === 'worker-regions') {
+    if (mode !== 'on' || control !== 'sync-idle' || !traceGuest || !pictures || sampleCpu || recovery)
+      throw Error('Use BENCH_REGIONS=on with the worker sync-idle picture trace');
+    return mode;
+  }
   if (variant?.build === 'direct-regions') {
     if (control !== 'sync-idle' || !traceGuest || !pictures || sampleCpu || recovery ||
         !(variant.modes || variant.returns || variant.unmatched ?

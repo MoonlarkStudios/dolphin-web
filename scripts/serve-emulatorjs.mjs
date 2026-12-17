@@ -24,11 +24,15 @@ export function emulatorAssets() {
   return routes;
 }
 
-export function serveEmulatorJS(port = 0) {
+export function emulatorDemoRoutes() {
   const routes = emulatorAssets();
   routes.set('/', 'emulatorjs/index.html');
   routes.set('/player.js', 'emulatorjs/player.js');
-  return serveFiles(routes, port, {blobScripts:true});
+  return routes;
+}
+
+export function serveEmulatorJS(port = 0) {
+  return serveFiles(emulatorDemoRoutes(), port, {blobScripts:true});
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.log((await serveEmulatorJS(Number(process.env.PORT || 8082))).url);

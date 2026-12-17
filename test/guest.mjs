@@ -7,7 +7,7 @@ import {checkCensus} from './guest-census.mjs';
 import {checkJoin} from './join/check.mjs';
 import {checkRegions} from './guest-regions.mjs';
 import {parseGuestSymbols} from './guest-cpu.mjs';
-import {packagedVariants, standaloneVariants} from '../scripts/guest-variants.mjs';
+import {packagedVariants, standaloneVariants, workerRegions} from '../scripts/guest-variants.mjs';
 import {browserVariants} from '../scripts/browser-engine.mjs';
 export {standaloneVariants};
 
@@ -26,6 +26,11 @@ export const dispatchVariants = new Map([
 // Keep standalone pacing independent of the binary being compared.
 export function guestVariant(name, {guest, targets, control}) {
   if (name === undefined) return dispatchVariants.get(control);
+  if (workerRegions.includes(name) && targets.length === 1 && targets[0] === 'emulatorjs-worker') {
+    if (!guest || control !== 'sync-idle' || !browserVariants.has(name))
+      throw Error('Use this worker BENCH_VARIANT only with sync-idle guest replay');
+    return {...browserVariants.get(name), build:'worker-regions', folder:name + '/'};
+  }
   if (browserVariants.has(name) && (!standaloneVariants.has(name) || targets.includes('direct'))) {
     if (!guest || targets.length !== 1 || targets[0] !== 'direct' || ![undefined, 'sync-idle'].includes(control))
       throw Error('Use this BENCH_VARIANT only with a direct guest replay and optional sync-idle control');
@@ -52,6 +57,11 @@ export function loadGuestAssets(read, {linked, trace = false, sampleCpu = false,
   const folder = variant?.folder ?? '';
   const digests = JSON.parse(read('digests.json'));
   if (!linked && variant) packagedVariants(digests);
+  if (variant?.build === 'worker-regions') {
+    const archives = workerRegions.map(name => digests[name + '/dolphin-thread-wasm.data']);
+    if (archives.some(hash => !hash) || new Set(archives).size !== archives.length)
+      throw Error('Missing or repeated worker archive. Run npm run build:guest-hosts.');
+  }
   const assets = new Map();
   function verified(name) {
     if (variant && !digests[folder + name])
@@ -172,10 +182,12 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   {marks, linked = false, cpu, variant, pacing, expectedRecovery, pictures = false, syncBudgetUs = 0,
     joinPolicy, regions, scheduler} = {}) {
   const direct = expectedRecovery !== undefined;
-  const regionBuild = direct ? 'direct-regions' : 'regions';
-  if (Boolean(regions) !== (variant?.build === regionBuild) ||
-      (regions && (linked !== direct || !marks || cpu || !['unlimited', 'sync-idle'].includes(pacing) ||
-        (direct && (!pictures || recovery || pacing !== 'sync-idle')))))
+  const worker = variant?.build === 'worker-regions';
+  const clocked = direct || worker;
+  const regionBuild = direct ? 'direct-regions' : worker ? 'worker-regions' : 'regions';
+  if (Boolean(regions) !== (variant?.build === regionBuild) || (worker && (direct || regions !== 'on')) ||
+      (regions && (linked !== clocked || !marks || cpu || !['unlimited', 'sync-idle'].includes(pacing) ||
+        (clocked && (!pictures || recovery || pacing !== 'sync-idle')))))
     throw Error('Unexpected region variant or replay configuration');
   checkRegions(regionStats, regions, variant);
   if (Boolean(variant?.diagnostic) !== (census !== undefined) ||
@@ -184,18 +196,18 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   if (Boolean(variant?.joined) !== (join !== undefined) ||
       (joinPolicy !== undefined && (!direct || !join || !pictures || pacing !== 'sync-idle' || recovery || cpu)))
     throw Error('Four-block join probe mismatch. Rebuild the direct probe.');
-  if (pictures !== (recording !== undefined) || (pictures && (!direct || !marks || !recording)))
+  if (pictures !== (recording !== undefined) || (pictures && (!clocked || !marks || !recording)))
     throw Error('Guest picture probe mismatch. Rebuild the direct probe.');
-  if (recovery !== expectedRecovery || (direct && (!linked || typeof recovery !== 'boolean')))
+  if (recovery !== (worker ? false : expectedRecovery) || (clocked && (!linked || typeof recovery !== 'boolean')))
     throw Error('Guest timer policy mismatch. Rebuild the direct probe.');
   // In both engine-linked builds the frontend owns pacing at zero Dolphin throttle.
   const unlimited = pacing === 'unlimited';
   const sync = unlimited || pacing === 'sync-idle';
   if ((linked && unlimited) || speed !== (linked || unlimited ? 0 : 1))
     throw Error('Unexpected Dolphin speed limit. Rebuild the guest profile.');
-  if (syncOnIdle !== sync || (linked && sync && !direct))
+  if (syncOnIdle !== sync || (linked && sync && !clocked))
     throw Error('Unexpected guest GPU synchronization');
-  if ((!direct && syncStats !== undefined) || (syncBudgetUs && (!direct || !pictures || recovery || sync)))
+  if ((!clocked && syncStats !== undefined) || (syncBudgetUs && (!direct || !pictures || recovery || sync)))
     throw Error('Unexpected guest FIFO synchronization policy');
   const expectedMask = control & 1 ? 0 : (0x8270000 | (control & 4 ? 1 << 28 : 0));
   if (mask !== expectedMask || ![0, 1].includes(fused) || ((control & 2) && fused))
@@ -235,7 +247,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   const seconds = totals.wallMs / 1000;
   if (variant?.diagnostic) checkCensus(census, totals.blocks);
   if (join !== undefined) checkJoin(join, totals.blocks, joinPolicy);
-  if (direct) checkSyncStats(syncStats, syncBudgetUs, fields, totals.wallMs);
+  if (clocked) checkSyncStats(syncStats, syncBudgetUs, fields, totals.wallMs);
   if (unlimited && totals.sleepMs !== 0) throw Error('Unexpected throttle sleep in unlimited replay');
   const guestSeconds = totals.ticks / 486000000;
   const intervals = fieldIntervals(timeline, samples, fields);
@@ -243,7 +255,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   const traced = pictures ? pictureIntervals(recording, intervals, samples, periodFields, Boolean(scheduler)) :
     intervals;
   const thread = marks && guestThreads(marks, traced, slowThresholdMs,
-    {linked, direct, periodFields, cpu, scheduler, repeatContext:Boolean(scheduler)});
+    {linked, direct, periodFields, cpu, scheduler, repeatContext:Boolean(scheduler && direct)});
   const maxGprs = control & 4 ? 4 : 32;
   for (const [i, row] of periods.entries()) {
     const start = i * periodFields;
@@ -256,7 +268,7 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   return {seconds, speedPercent:census || regionStats?.diagnostic ? null : guestSeconds * 100 / seconds,
     guest:{fields, warmup, polls, hash, mask, fused, dispatch, speed, syncOnIdle, guestSeconds, ...totals,
       slowThresholdMs, ...fieldStats(intervals, slowThresholdMs), periods,
-      ...(direct && {recovery, syncBudgetUs:syncStats.budgetUs, syncStats}), ...(census && {census}),
+      ...(clocked && {recovery, syncBudgetUs:syncStats.budgetUs, syncStats}), ...(census && {census}),
       ...(join && {join}), ...(regionStats && {regions:regionStats}), ...(thread && {thread})}};
 }
 
