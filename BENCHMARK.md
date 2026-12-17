@@ -2,6 +2,194 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5N gameplay and audio
+
+**Keep continuation experimental.** The comparison uses **guarded RFI /
+bounded continuation** throughout. The candidate used less CPU time
+in 10 of 24 pairs. The median paired change was +0.04%. Every
+four-core replay reached its guest picture target. Only scene D missed
+on two cores. The results come from one machine under variable load.
+They do not establish desktop parity.
+
+### What changed during play
+
+Across both two-core D passes, the EmulatorJS worker averaged 19.11 /
+18.80 ms per field. Slow fields fell from 25 to 15 but repeated pictures
+rose from 11 to 15 per 2,880 fields. The direct host averaged 18.36 /
+18.65 ms and repeats fell from 29 to 15. In scene C both hosts met the
+half-rate picture target in every replay, yet the two-core worker had
+82 / 86 slow fields. Pacing and guest buffer changes need separate checks.
+
+The worker had uncovered audio during **8 of 12** two-core gameplay
+windows (183.95 ms total, 29.46 ms longest gap) and **1 of 12** four-core
+windows (11.76 ms total, 6.46 ms longest gap). Direct had one uncovered
+window on two cores (14.63 ms) and none on four. Every window had
+non-silent buffers. Maximum clock drift was 11 ms.
+
+The largest gaps came earlier. On two-core D the worker had 4.85–4.99 s
+uncovered during restore and warmup, then 4.21–29.61 ms over gameplay.
+The ROMD player now holds the OpenAL listener at zero through a pending
+restore and returns it to the saved level on the new presentation epoch.
+That prevents boot audio leaking into a restore while the hold is active.
+It does not fill scheduling gaps. Prioritize the first post-restore
+refill and measure the gap to the first covered buffer before increasing
+gameplay latency.
+
+### Compiler costs
+
+The two stages are timed separately. Prep is the median elapsed time
+from starting a region session to readiness, including planning, waits
+and submission before restore. MB is the plan's accounting size in
+decimal megabytes. It does not measure resident memory. JIT calls and
+ms are medians over the measured fields of a replay. They cover the
+elapsed time inside the CPU thread's block cache miss handler, including
+analysis, emission and synchronous setup or posting asynchronous work.
+Share is that duration divided by elapsed gameplay time per run. It
+excludes later work on other threads and the cost of executing compiled
+code. Each scene pools both compiler settings and CPU allocations.
+
+| Scene | Runs | Entries | MB | Worker prep s | Direct prep s | JIT calls | JIT ms | Median share | Max share |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 8 | 149759 | 144.3 | 5.47 | 5.73 | 310 | 32.2 | 0.13% | 0.19% |
+| B | 8 | 220955 | 159.9 | 6.70 | 8.13 | 39894 | 472.9 | 1.96% | 2.67% |
+| C | 8 | 102859 | 85.1 | 3.34 | 5.00 | 130 | 13.2 | 0.05% | 0.11% |
+| D | 16 | 193144 | 190.8 | 7.30 | 11.31 | 490 | 43.1 | 0.17% | 0.25% |
+| E | 8 | 165589 | 142.0 | 5.51 | 7.75 | 1445 | 77.5 | 0.32% | 0.41% |
+
+Scene B had by far the most on-demand compilation. Even there, the cost
+was at most 2.67% of elapsed play. For D, the corresponding maximum was
+0.25%. The direct host spent 3.55–3.89 ms per field off CPU on two cores
+in D. That includes normal pacing and any scheduler delays. Reducing
+block compilation alone cannot close this gap.
+
+For four-core B, the main suite showed +34.7% CPU in the worker and
++19.2% in direct with continuation.
+We then repeated just these four trials in reverse order, using the same
+build and input digests. CPU changed from 7.47 to 7.40 ms per field
+in the worker (−0.9%) and from 7.20 to 7.39 in direct (+2.6%). All four
+follow-ups produced 1,440 fresh pictures with no uncovered gameplay
+audio. The initial slowdown did not reproduce. The follow-ups are
+excluded from the primary comparison.
+
+### Checked returns
+
+Both builds omit the standalone invocation wrapper in their symbol maps.
+The linked mode 30 worker Wasm grew by 369 bytes. Separate mode 30 runs of D
+retained the same single extra lookup and CPU, budget, epoch and entry
+guards. Counts below are excluded from the timed suite.
+
+| Cores | Outer escapes | Second calls | Second escapes | Second entry refused |
+| --- | ---: | ---: | ---: | ---: |
+| 2 | 23,782,925 | 23,777,904 | 4,266,587 | 531 |
+| 4 | 23,746,986 | 23,743,712 | 4,278,826 | 540 |
+
+Almost every escape still paid for a new lookup and a Wasm call. About
+18% of those calls escaped again. Measure lookup and indirect-call cost
+before spending more time on a deeper chain.
+
+### What the guest selected
+
+Five separate mode 29 runs on the direct host traced scene D with the
+[VI and pixel engine probes](ARCHITECTURE.md#repeated-pictures). Two-core
+passes saw 6, 6, 3 and 5 repeats. The four-core control saw none. Every
+interval had one VI interrupt edge. Writes count 16-bit writes to either
+half of the left framebuffer registers, including rewrites.
+
+| Cores | Outcome | Fields | Writes after VI | No writes | Token edges before VI only | On both sides | No token edge |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | Fresh | 5,740 | 22,960 | 0 | 4,310 | 1,430 | 0 |
+| 2 | Repeat | 20 | 0 | 20 | 17 | 2 | 1 |
+| 4 | Fresh | 1,440 | 5,760 | 0 | 1,434 | 6 | 0 |
+
+Every fresh interval had a register write after VI. Every repeated
+interval retained the same target without a write. None of the 20
+repeats had a copy to the selected base between swaps. The next output
+used a different base in 19 cases. That base had already received a
+copy by the swap in 10 cases, and the copy was queued in nine. The
+remaining case was followed by another repeat.
+
+There were no draw-finish deliveries or masked token deliveries in
+either allocation. Nineteen repeats had a token interrupt before VI.
+Token edges straddled VI in 24.9% of fresh two-core fields and 0.4% of
+fresh four-core fields. The trace cannot establish hardware completion
+or explain why the guest chose to flip. Keep the selected
+buffer and presentation policy intact. The next useful trace would join
+the token the guest awaits to its acknowledgement and the guest's
+decision to queue a new buffer before the retrace callback.
+
+### Phase 5N method
+
+The [matched runner](test/desktop/README.md#compare-direct-and-emulatorjs-region-playback)
+used the same five checkpoints, controller replay and Rust planning policy
+as Phase 5M. The two hosts used direct WebGPU in hardware Chromium on
+Linux, with affinity masks `2-3` and `2-5`. Each launch had 300 warmup
+fields and 1,440 measured fields. The last eight launches reversed the
+order of the first eight for D. The other scenes have one pair per host
+and core allocation. An interrupted attempt ended after 20 launches. In
+another attempt the OS suspended for 38 minutes during launch 19 and the
+audio clock check rejected the trial. Both attempts were discarded in
+full. We inhibited sleep for the duration of a fresh suite and kept all
+48 launches. Offline validation reproduced the live comparison byte for
+byte.
+
+Both hosts used the experimental compiler harness. The
+[ROMD demo](https://github.com/MoonlarkStudios/romd/pull/278)
+kept its regular compiler. The continuation build inlines the checked
+entry helper and skips a profiling lookup when counters are off. There
+is no separate timing arm with the old out-of-line helper.
+
+- CPU and wall are emulation-thread CPU time and elapsed time in ms per
+  field. Change uses unrounded CPU values. P99 is elapsed field time in
+  ms at the 99th percentile. Slow counts fields over two nominal intervals
+  (about 33.37 ms).
+- Fresh counts distinct consecutive guest picture identities. A, B and D
+  target 1,440, C and E target 720. New/s counts tagged new canvas
+  submissions per second. Drops are reported by the WebGPU presenter.
+  These last two measures include warmup. Neither measures physical
+  display output.
+- Warmup gap and play gap give **total uncovered milliseconds** from the
+  restore request to the first measured field and over the 1,440 fields,
+  respectively. The [audio probe](test/audio-continuity.mjs) aligns
+  both windows to the same guest boundaries using browser trace marks
+  and samples of the audio clock. EmulatorJS measures holes in OpenAL's
+  Web Audio schedule. Direct measures unfilled worklet frames. A covered
+  buffer can contain silence, and signal anywhere in an overlapping
+  buffer counts as activity. Neither probe measures speaker output.
+
+### EmulatorJS worker with audio coverage
+
+| Scene | Cores | CPU | Change | Wall | P99 | Slow | Fresh | New/s | Drops | Warmup gap | Play gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| D 1 | 2 | 15.05 / 15.01 | -0.31% | 19.07 / 18.83 | 33.27 / 30.66 | 14 / 7 | 1434 / 1433 | 42.41 / 43.03 | 35 / 38 | 4876.12 / 4845.42 | 6.68 / 4.21 |
+| D 1 | 4 | 14.67 / 15.59 | +6.27% | 16.69 / 17.16 | 19.94 / 27.81 | 2 / 4 | 1440 / 1440 | 53.98 / 52.80 | 12 / 14 | 1690.99 / 1769.94 | 0 / 11.76 |
+| D 2 | 2 | 15.14 / 15.14 | +0.01% | 19.15 / 18.76 | 32.41 / 30.98 | 11 / 8 | 1435 / 1432 | 42.08 / 42.50 | 41 / 48 | 4990.19 / 4989.53 | 29.61 / 8.63 |
+| D 2 | 4 | 14.94 / 14.94 | +0.02% | 16.68 / 16.69 | 19.36 / 19.67 | 2 / 2 | 1440 / 1440 | 53.59 / 53.97 | 12 / 9 | 1856.94 / 1824.15 | 0 / 0 |
+| A | 2 | 9.51 / 9.29 | -2.35% | 16.77 / 16.68 | 26.69 / 25.60 | 3 / 1 | 1440 / 1440 | 50.58 / 50.53 | 27 / 24 | 2119.55 / 2028.41 | 0 / 0 |
+| A | 4 | 9.48 / 9.52 | +0.51% | 16.69 / 16.69 | 21.21 / 21.38 | 0 / 1 | 1440 / 1440 | 56.92 / 57.25 | 9 / 10 | 844.41 / 767.78 | 0 / 0 |
+| B | 2 | 11.66 / 10.28 | -11.87% | 17.62 / 16.87 | 32.65 / 31.37 | 14 / 8 | 1440 / 1440 | 45.46 / 50.30 | 94 / 75 | 3376.62 / 2132.68 | 39.98 / 29.46 |
+| B | 4 | 7.41 / 9.99 | +34.72% | 16.68 / 16.68 | 24.17 / 29.35 | 3 / 7 | 1440 / 1440 | 56.21 / 56.00 | 16 / 40 | 558.15 / 677.51 | 0 / 0 |
+| C | 2 | 5.28 / 5.34 | +1.23% | 16.69 / 16.69 | 37.10 / 38.08 | 82 / 86 | 720 / 720 | 28.46 / 28.43 | 15 / 18 | 1089.81 / 1071.31 | 0 / 0 |
+| C | 4 | 5.37 / 5.37 | +0.06% | 16.69 / 16.69 | 28.55 / 28.60 | 2 / 3 | 720 / 720 | 29.48 / 29.49 | 7 / 4 | 493.71 / 507.79 | 0 / 0 |
+| E | 2 | 11.25 / 11.01 | -2.13% | 16.75 / 16.76 | 31.77 / 31.91 | 9 / 7 | 720 / 720 | 25.78 / 25.82 | 22 / 22 | 3376.91 / 3511.73 | 34.25 / 31.13 |
+| E | 4 | 10.63 / 10.77 | +1.31% | 16.68 / 16.69 | 27.80 / 27.97 | 3 / 1 | 720 / 720 | 28.54 / 29.39 | 15 / 10 | 1143.37 / 1013.55 | 0 / 0 |
+
+### Direct browser host with audio coverage
+
+| Scene | Cores | CPU | Change | Wall | P99 | Slow | Fresh | New/s | Drops | Warmup gap | Play gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| D 1 | 2 | 14.60 / 15.12 | +3.59% | 18.40 / 18.67 | 30.63 / 31.08 | 5 / 6 | 1431 / 1434 | 44.34 / 44.17 | 53 / 44 | 1557.33 / 1725.33 | 0 / 0 |
+| D 1 | 4 | 14.98 / 14.80 | -1.19% | 16.68 / 16.68 | 19.76 / 19.16 | 0 / 0 | 1440 / 1440 | 53.86 / 53.62 | 58 / 55 | 1010.67 / 1010.67 | 0 / 0 |
+| D 2 | 2 | 14.42 / 14.93 | +3.53% | 18.31 / 18.62 | 30.20 / 31.45 | 4 / 7 | 1420 / 1431 | 43.99 / 43.85 | 60 / 54 | 1685.33 / 1674.67 | 0 / 0 |
+| D 2 | 4 | 15.41 / 14.93 | -3.16% | 16.69 / 16.68 | 19.17 / 19.71 | 0 / 0 | 1440 / 1440 | 53.43 / 53.99 | 66 / 50 | 1010.67 / 1032.00 | 0 / 0 |
+| A | 2 | 9.48 / 9.54 | +0.61% | 16.68 / 16.69 | 24.87 / 24.81 | 0 / 2 | 1440 / 1440 | 49.88 / 47.46 | 74 / 66 | 1202.67 / 1480.00 | 0 / 0 |
+| A | 4 | 9.69 / 9.28 | -4.23% | 16.68 / 16.68 | 20.77 / 20.30 | 0 / 0 | 1440 / 1440 | 57.26 / 57.63 | 28 / 17 | 658.67 / 648.00 | 0 / 0 |
+| B | 2 | 11.18 / 9.32 | -16.67% | 17.51 / 16.77 | 35.40 / 30.74 | 17 / 7 | 1440 / 1440 | 47.51 / 50.31 | 78 / 105 | 1432.00 / 1128.00 | 0 / 14.63 |
+| B | 4 | 7.57 / 9.02 | +19.21% | 16.68 / 16.71 | 24.68 / 29.54 | 3 / 7 | 1440 / 1440 | 55.39 / 54.42 | 62 / 85 | 594.67 / 626.67 | 0 / 0 |
+| C | 2 | 5.27 / 5.27 | -0.01% | 16.68 / 16.68 | 36.07 / 35.56 | 59 / 52 | 720 / 720 | 28.76 / 28.51 | 55 / 40 | 869.33 / 861.33 | 0 / 0 |
+| C | 4 | 5.31 / 5.37 | +1.11% | 16.68 / 16.68 | 28.14 / 28.41 | 1 / 1 | 720 / 720 | 29.60 / 29.57 | 33 / 44 | 541.33 / 541.33 | 0 / 0 |
+| E | 2 | 11.01 / 12.61 | +14.49% | 16.77 / 17.00 | 32.31 / 31.29 | 9 / 6 | 720 / 720 | 27.43 / 26.54 | 66 / 62 | 1381.33 / 1098.67 | 0 / 0 |
+| E | 4 | 11.58 / 10.80 | -6.73% | 16.68 / 16.68 | 28.78 / 27.90 | 1 / 0 | 720 / 720 | 29.59 / 29.60 | 26 / 24 | 328.00 / 349.33 | 0 / 0 |
+
 ## Phase 5M matched host replays
 
 **Keep bounded continuation experimental.** A second checked entry
