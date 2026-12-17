@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { modules, read } from '../scripts/host-sources.mjs';
 import { inspectRetroArch } from '../scripts/emulatorjs.mjs';
-import { dispatchVariants, guestAssets } from './guest.mjs';
-import { packagedVariants } from '../scripts/guest-variants.mjs';
+import { dispatchVariants, guestAssets, guestVariant } from './guest.mjs';
+import { packagedVariants, workerRegions } from '../scripts/guest-variants.mjs';
 
 const out = 'emulatorjs-build/';
 const gpu = out + 'dolphin-webgpu/';
@@ -72,6 +72,24 @@ test('each instrumented binary has a verified package and stays out of the regul
   }
   if (enabled.length)
     execFileSync(process.execPath, ['test/guest-oracle.mjs', ...enabled.map(([name]) => name)], {stdio:'inherit'});
+  if (workerRegions.some(name => includes({folder:name + '/'}))) {
+    const binaries = [production, baseline];
+    for (const name of workerRegions) {
+      const variant = guestVariant(name, {guest:true, targets:['emulatorjs-worker'], control:'sync-idle'});
+      guestAssets({linked:true, trace:true, variant, regions:'on'});
+      const dir = guest + variant.folder;
+      await inspectRetroArch(dir + 'dolphin-thread-wasm.data', dir);
+      const binary = readFileSync(dir + 'dolphin_libretro.wasm');
+      assert.ok(binaries.every(previous => !binary.equals(previous)), name);
+      binaries.push(binary);
+      const script = readFileSync(dir + 'dolphin_libretro.js', 'utf8');
+      for (const key of ['dolphin.resume.', 'dolphin.field.', 'dolphinPictures', 'dolphinPictureTrace',
+        'dolphinSyncOnSkipIdle', '_DolphinWeb_AotQueueRegion', '_DolphinWeb_JitSetRegionsEnabled'])
+        assert.ok(script.includes(key), key);
+      assert.ok(!script.includes('dolphin.admit.'), 'Unexpected direct worker timer');
+      assert.equal(script.includes('dolphinRegions.continuation'), Boolean(variant.continuation));
+    }
+  }
   if ([...dispatchVariants.values()].some(includes)) {
     const binaries = [production, baseline];
     for (const [control, variant] of dispatchVariants) {
