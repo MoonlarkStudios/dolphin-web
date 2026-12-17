@@ -26,10 +26,12 @@ test('native and WASM agree on field requests, audio pulls, queue limits and tim
     {module:'env', name:'observe', kind:'function'},
     {module:'env', name:'observe_deadlines', kind:'function'}
   ]);
-  let index = 0, timer = 0, diverged = false;
+  let index = 0, timer = 0, diverged = false, boosts = 0;
   const instance = await WebAssembly.instantiate(module, {env:{
-    observe(due, requested, accepted) {
-      assert.equal([due, requested, accepted].join(' '), expected[index], 'Decision ' + index);
+    observe(due, requested, accepted, boosted, fit) {
+      assert.equal([due, requested, accepted, boosted, fit].join(' '), expected[index], 'Decision ' + index);
+      assert.ok(boosted >= requested && fit <= boosted && fit >= accepted);
+      if (fit > accepted) ++boosts;
       assert.ok(due >= 0 && due <= 2 && accepted >= 0 && accepted <= requested);
       ++index;
     },
@@ -43,6 +45,7 @@ test('native and WASM agree on field requests, audio pulls, queue limits and tim
   }});
   instance.exports.replay();
   assert.equal(index, fields);
+  assert.ok(boosts > 0 && boosts < fields, 'Expected both refill and ordinary decisions');
   assert.equal(timer, deadlines);
   assert.ok(diverged, 'No timer turn exercised the recovery policy');
 });

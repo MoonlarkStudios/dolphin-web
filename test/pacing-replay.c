@@ -6,14 +6,14 @@
 
 #ifdef __wasm__
 __attribute__((import_module("env"), import_name("observe")))
-extern void observe(int due, unsigned requested, unsigned accepted);
+extern void observe(int due, unsigned requested, unsigned accepted, unsigned boosted, unsigned fit);
 __attribute__((import_module("env"), import_name("observe_deadlines")))
 extern void observe_deadlines(double now, double regular, double recovery);
 #else
 #include <stdio.h>
-static void observe(int due, unsigned requested, unsigned accepted)
+static void observe(int due, unsigned requested, unsigned accepted, unsigned boosted, unsigned fit)
 {
-   printf("%d %u %u\n", due, requested, accepted);
+   printf("%d %u %u %u %u\n", due, requested, accepted, boosted, fit);
 }
 
 static void observe_deadlines(double now, double regular, double recovery)
@@ -56,7 +56,11 @@ void replay(void)
                      outputs[r], scheduled, partial, 2816);
                const unsigned accepted = browser_audio_fit(requested, 48000, outputs[r],
                      2816 - scheduled, partial);
-               observe(due, requested, accepted);
+               const unsigned boosted = browser_audio_refill(&audio, requested, nominal, 48000,
+                     outputs[r], scheduled, partial, 2816);
+               const unsigned fit = browser_audio_fit(boosted, 48000, outputs[r],
+                     2816 - scheduled, partial);
+               observe(due, requested, accepted, boosted, fit);
             }
          }
 

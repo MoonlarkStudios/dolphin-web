@@ -122,6 +122,50 @@ static void check_audio_demand() {
   }
 }
 
+static void check_low_water_refill() {
+  // A 33 ms delay on the first NTSC callback at 44.1 kHz loses audio
+  // with the ordinary three packets. Six complete packets cover it.
+  browser_audio_clock startup{};
+  const auto first = browser_audio_frames(&startup, 801, 48000, 44100, 0, 0, 2560);
+  const auto fill = browser_audio_refill(&startup, first, 801, 48000, 44100, 0, 0, 2560);
+  auto playable = [](unsigned request) { return request * 44100 / 48000 / 256 * 256; };
+  assert(playable(first) == 768 && playable(fill) == 1536);
+  assert(playable(first) < 1456 && playable(fill) >= 1456 && startup.reserve_ms == 0);
+  // Below one field, an existing partial packet makes 1160 new frames
+  // enough to queue five complete packets before a second deadline.
+  assert(browser_audio_refill(&startup, 1068, 801, 48000, 48000, 500, 120, 2816) == 1160);
+  assert(browser_audio_refill(&startup, 1068, 801, 48000, 48000, 801, 0, 2816) == 1068);
+  assert(browser_audio_refill(&startup, 1068, 801, 48000, 48000, 0, 0, 1536) == 1280);
+  assert(browser_audio_refill(&startup, 801, 801, 48000, 48000, 0, 0, 512) == 801);
+  assert(browser_audio_refill(&startup, 801, 801, 0, 48000, 0, 0, 2816) == 801);
+  assert(browser_audio_refill(&startup, 801, 801, 48000, 0, 0, 0, 2816) == 801);
+
+  for (int rate : {44100, 48000}) {
+    for (unsigned nominal : {800u, 801u, 960u}) {
+      // Vary packet phase and queue lead independently across the
+      // recovery threshold, including a settled high reserve.
+      for (int lead = 0; lead <= 1024; ++lead) {
+        for (int partial = 0; partial < 256; ++partial) {
+          browser_audio_clock clock{lead % 2 ? 18.0 : 0.0, true};
+          const auto base = browser_audio_frames(&clock, nominal, 48000, rate, lead, partial, 2560);
+          const auto trial = browser_audio_refill(&clock, base, nominal, 48000, rate, lead, partial, 2560);
+          if (trial == base) continue;
+          assert(trial > base && lead * 48000 < int(nominal) * rate);
+          const int output = int(trial) * rate / 48000 + partial;
+          const int less = (int(trial) - 1) * rate / 48000 + partial;
+          assert(output % 256 == 0 && less < output);
+          const int covered = lead + output;
+          const int target = browser_audio_target(&clock, rate, 2560);
+          assert(covered <= target && covered <= 2560 - 256);
+          const int two = (2 * int(nominal) * rate + 47999) / 48000;
+          assert(covered >= two || covered + 256 > target);
+          assert(covered < two + 256);
+        }
+      }
+    }
+  }
+}
+
 // Delay a callback by one full field every second, then catch up on the
 // next callback. Only whole packets are playable. Model a simple resampler
 // here, and exercise the real one in the browser stability runs.
@@ -150,6 +194,7 @@ int main() {
   check_field_clock();
   check_deadline_clock();
   check_audio_demand();
+  check_low_water_refill();
   for (int rate : {44100, 48000})
     for (int fps : {50, 60})
       check_delivery(rate, fps);
