@@ -2,6 +2,180 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5M matched host replays
+
+**Keep bounded continuation experimental.** A second checked entry
+handled almost every eligible return. This did not produce a consistent
+timing improvement across games or hosts.
+
+### What ran
+
+The [paired runner](test/desktop/README.md#compare-direct-and-emulatorjs-region-playback)
+launched fresh hardware Chromium processes in sequence. It used the five
+Phase 5L discs and saves and Linux affinity masks `2-3` and `2-5`. Every
+trial used the same Rust planning policy, compiler settings, idle
+synchronization, held input and 300 warmup fields followed by 1,440
+measured fields. The second stress pass reversed the first eight launches.
+A separate integration pilot and diagnostic runs contributed no timings.
+
+The direct browser host controls field admission. The other host is
+EmulatorJS running the Dolphin Libretro core through the RetroArch worker.
+Both used direct WebGPU presentation. The test harness supplies the
+experimental compiler to both. The versioned ROMD demo package retains
+its normal compiler. The comparison requires equal controller replay,
+clock samples within tolerance, fused arithmetic setting, module and
+entry counts, and plan byte counts for each scene across both hosts.
+
+Each cell gives **guarded RFI / bounded continuation**. CPU is emulation
+thread milliseconds per field. Wall is elapsed milliseconds per field.
+P99 is the 99th percentile elapsed field time. Slow counts fields longer
+than two nominal intervals, about 33.37 ms. A, B and D target 1,440
+fresh XFB identities. C and E target 720. A repeated identity need not
+imply unchanged pixels. The change column uses unrounded CPU time.
+
+The final three columns use the longer browser observation window,
+including warmup. New/s counts tagged new canvas submissions per second.
+Drops are reported by the WebGPU presenter. Neither measures monitor
+refreshes. Direct audio counts worklet underruns after the first five
+seconds. Worker audio measures uncovered milliseconds on OpenAL's schedule
+including startup. These metrics cannot be compared directly or used
+to infer speaker output.
+
+### Direct browser host
+
+| Scene | Cores | CPU | Change | Wall | P99 | Slow | Fresh | New/s | Drops | Late underruns |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| D 1 | 2 | 14.64 / 15.02 | +2.6% | 18.50 / 18.93 | 30.43 / 31.65 | 6 / 5 | 1430 / 1437 | 44.28 / 43.51 | 51 / 46 | 0 / 0 |
+| D 1 | 4 | 14.87 / 14.80 | -0.5% | 16.68 / 16.68 | 20.19 / 19.40 | 0 / 0 | 1440 / 1440 | 54.04 / 53.49 | 49 / 57 | 0 / 0 |
+| D 2 | 2 | 15.03 / 14.94 | -0.6% | 18.81 / 18.62 | 32.69 / 31.19 | 11 / 5 | 1428 / 1427 | 43.20 / 43.80 | 57 / 53 | 0 / 0 |
+| D 2 | 4 | 14.74 / 15.01 | +1.8% | 16.68 / 16.68 | 19.62 / 19.51 | 0 / 0 | 1440 / 1440 | 54.42 / 54.06 | 38 / 45 | 0 / 0 |
+| A | 2 | 9.26 / 9.45 | +2.1% | 16.68 / 16.68 | 24.85 / 24.43 | 0 / 1 | 1440 / 1440 | 49.99 / 49.86 | 66 / 85 | 0 / 0 |
+| A | 4 | 9.29 / 9.21 | -0.9% | 16.68 / 16.68 | 20.99 / 21.01 | 0 / 0 | 1440 / 1440 | 57.90 / 57.35 | 27 / 25 | 0 / 0 |
+| B | 2 | 7.41 / 7.42 | +0.1% | 16.69 / 16.69 | 27.28 / 27.52 | 6 / 7 | 1440 / 1440 | 53.27 / 52.07 | 69 / 83 | 0 / 0 |
+| B | 4 | 7.26 / 7.26 | +0.1% | 16.68 / 16.68 | 23.42 / 24.02 | 3 / 3 | 1440 / 1440 | 55.92 / 55.67 | 37 / 45 | 0 / 0 |
+| C | 2 | 5.29 / 5.65 | +7.0% | 16.68 / 16.68 | 35.68 / 37.05 | 56 / 103 | 720 / 720 | 28.56 / 28.61 | 72 / 49 | 0 / 0 |
+| C | 4 | 5.56 / 5.44 | -2.2% | 16.68 / 16.68 | 29.68 / 28.89 | 1 / 1 | 720 / 720 | 29.53 / 29.59 | 32 / 59 | 0 / 0 |
+| E | 2 | 10.77 / 11.02 | +2.3% | 16.75 / 16.74 | 29.60 / 28.58 | 3 / 4 | 720 / 720 | 28.03 / 28.04 | 43 / 35 | 0 / 0 |
+| E | 4 | 10.67 / 10.81 | +1.3% | 16.68 / 16.68 | 28.27 / 27.81 | 0 / 1 | 720 / 720 | 29.67 / 29.63 | 11 / 14 | 0 / 0 |
+
+### EmulatorJS and RetroArch
+
+| Scene | Cores | CPU | Change | Wall | P99 | Slow | Fresh | New/s | Drops | Audio gap ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| D 1 | 2 | 14.85 / 15.12 | +1.8% | 19.07 / 19.05 | 32.07 / 31.62 | 7 / 8 | 1434 / 1434 | 42.53 / 42.65 | 34 / 33 | 4897.67 / 4861.24 |
+| D 1 | 4 | 14.98 / 14.81 | -1.1% | 16.68 / 16.68 | 20.57 / 20.02 | 1 / 1 | 1440 / 1440 | 53.88 / 53.96 | 15 / 8 | 1545.00 / 1743.02 |
+| D 2 | 2 | 14.82 / 14.92 | +0.7% | 18.91 / 19.08 | 30.37 / 32.52 | 4 / 10 | 1429 / 1432 | 42.64 / 42.18 | 36 / 45 | 4938.74 / 4853.48 |
+| D 2 | 4 | 15.65 / 15.20 | -2.8% | 16.69 / 16.68 | 19.92 / 19.94 | 0 / 0 | 1440 / 1440 | 53.55 / 53.98 | 16 / 11 | 1769.00 / 1707.03 |
+| A | 2 | 9.36 / 9.29 | -0.8% | 16.67 / 16.70 | 25.08 / 25.14 | 1 / 2 | 1440 / 1440 | 50.86 / 50.34 | 21 / 24 | 2046.40 / 2283.76 |
+| A | 4 | 9.51 / 9.33 | -1.9% | 16.68 / 16.69 | 20.52 / 20.75 | 1 / 2 | 1440 / 1440 | 57.27 / 57.31 | 10 / 5 | 712.85 / 714.74 |
+| B | 2 | 7.41 / 7.45 | +0.5% | 16.68 / 16.68 | 28.03 / 28.34 | 6 / 5 | 1440 / 1440 | 52.09 / 52.31 | 24 / 22 | 1471.78 / 1546.45 |
+| B | 4 | 7.48 / 7.40 | -1.1% | 16.69 / 16.69 | 24.95 / 24.91 | 5 / 3 | 1440 / 1440 | 55.85 / 56.01 | 12 / 15 | 598.71 / 504.09 |
+| C | 2 | 5.44 / 5.32 | -2.1% | 16.69 / 16.68 | 37.26 / 36.39 | 87 / 77 | 720 / 720 | 28.50 / 28.52 | 8 / 23 | 1050.27 / 965.01 |
+| C | 4 | 5.40 / 5.46 | +1.0% | 16.69 / 16.69 | 28.85 / 28.92 | 2 / 1 | 720 / 720 | 29.45 / 29.50 | 4 / 6 | 424.93 / 473.76 |
+| E | 2 | 10.67 / 10.78 | +0.9% | 16.76 / 16.75 | 29.70 / 30.03 | 7 / 5 | 720 / 720 | 26.42 / 25.91 | 23 / 18 | 2687.71 / 3339.32 |
+| E | 4 | 10.69 / 10.98 | +2.8% | 16.68 / 16.68 | 28.34 / 28.30 | 2 / 1 | 720 / 720 | 28.44 / 28.22 | 10 / 13 | 1192.20 / 1413.37 |
+
+### Timing and presentation
+
+All 48 reports passed the live capture checks and the offline comparison.
+The continuation used less emulation-thread CPU time in 10 of 24 pairs,
+including only three of twelve two-core pairs. Four-core D improved by
+1.1% and 2.8% in the worker. The direct host changed direction on the
+second pass. E used more CPU time in all four pairs. There is only one
+pair per host and allocation for A, B, C and E. Small changes do not
+establish a repeatable gain.
+
+- Both hosts reached every scene's expected picture count on four cores.
+  On D, mean field times stayed near 16.68 ms in both compiler modes.
+- On two cores D averaged 18.66 / 18.77 ms in the direct host and
+  18.99 / 19.07 ms in the worker. Over 2,880 fields per arm, repeats
+  fell from 22 to 16 in the direct host and from 17 to 14 in the worker.
+  This did not improve elapsed time. The worker had 11 / 18 slow fields.
+- C produced every scheduled half-rate picture, yet two-core slow fields
+  changed from 56 to 103 in the direct host and 87 to 77 in the worker.
+  A mean near the nominal interval can hide uneven delivery.
+- The direct host registered no worklet underruns after five seconds.
+  Every worker run had at least one uncovered interval over 1 ms. On
+  two-core D, total uncovered time was 4.85–4.94 seconds per run over
+  the full observation window. Measure the same post-warmup interval
+  on both frontends before attributing gaps to steady gameplay.
+
+These are paced samples on one machine. Guest picture counts, tagged
+submissions and elapsed fields measure different stages. The tests do
+not establish parity with desktop Dolphin.
+
+### Where the returns went
+
+The [new entry path](ARCHITECTURE.md#next-dispatch-experiment) tries the
+actual guest PC once after an unmatched outer return. It checks the
+execution budget, CPU state and pending work before the existing chain
+lookup. A second escape returns to ordinary dispatch. The two diagnostic
+runs below use scene D. Counts describe the first dispatch and its
+optional second entry, so a second escape cannot count as a new first
+escape in that same dispatch.
+
+| Cores | First escapes | Second calls | Second escapes | Second entry refused |
+| --- | ---: | ---: | ---: | ---: |
+| 2 | 23,764,403 | 23,758,699 | 4,271,831 | 576 |
+| 4 | 23,745,878 | 23,743,541 | 4,279,251 | 539 |
+
+About 18% of second calls escaped again. The candidate still pays for
+a live lookup and a new Wasm invocation. The linked build also kept
+the common invocation helper out of line. These are costs to isolate
+before increasing the continuation limit. Timing does not establish
+how much each contributes.
+
+### What repeated on two cores
+
+The first two mode 29 passes on D caught only two repeats. We followed
+up after the timed suite with four separate two-core diagnostics, using
+the same control compiler. Those passes produced 4, 6, 2 and 1 repeats.
+All 13 followed a CPU interval with no observed copy and repeated the
+same scanout target. None had a matching copy to that target since the
+previous swap.
+
+| Outcome | Fields | Copy to current base | Other bases only | No copy between swaps |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh | 5,747 | 1,570 | 3,374 | 803 |
+| Repeat | 13 | 0 | 6 | 7 |
+
+In all 13 cases the following field selected a different base. In six
+cases a copy to that next base had already been processed by the repeat's
+swap. In seven, the copy was in work submitted by the VI but processed
+after the swap. In contrast, the first subsequent copy to the repeated
+base was always in work submitted *later*. The two initial repeats
+followed the first pattern. A separate four-core diagnostic had no
+repeats. Early diagnostics overlapped development tasks and were kept
+out of the timing results.
+
+These [FIFO classifications](ARCHITECTURE.md#repeated-pictures) do not
+show a queued refresh of the selected base that a longer wait could
+recover. They also cannot tell us when a hardware fence completed or
+why the VI selected the same buffer. Keep pacing unchanged and trace
+the guest's VI register writes relative to draw-finish interrupt delivery
+and the field boundary. A different buffer that becomes ready early is
+not necessarily the picture the guest asked to display.
+
+### Checks and live ROMD launch
+
+The differential oracle matched 278 continuation, 120 unmatched-return
+and 488 RFI trials with each floating-point result flag setting. The
+register-only cases checked each CPU's own heap metadata and required
+zero relocation sites before comparing module bytes at a common base.
+All five direct binaries matched 322 block programs in each fused
+arithmetic mode. The previous Phase 5L summary reproduced byte for byte.
+
+The separate [ROMD demo](https://github.com/MoonlarkStudios/romd/pull/278)
+used a local development server with PostgreSQL, worker jobs, real sign-in
+and content grants. We loaded a private checkpoint once to reach gameplay,
+then used the portal's Save & quit and Resume. The same save survived a
+browser restart, fresh sign-in and a switch from the original ISO to the
+stored RVZ. The smaller representation cut transferred bytes by 73% for
+this fixture. The portal verified each representation against its own
+digest while retaining the original disc identity. Both round trips
+showed mapped keyboard input and non-silent scheduled audio after restore.
+Remote delivery, physical controllers and speaker output remain untested.
+
 ## Phase 5L unmatched returns and repeated pictures
 
 **All 132,834,322 unmatched guest returns in 12 diagnostic replays reached

@@ -4,6 +4,8 @@ An experimental TypeScript library for running local GameCube discs in the brows
 
 The [browser host design](ARCHITECTURE.md) describes how Dolphin's execution and state handling are shared between a direct browser player and Libretro.
 
+**Phase 5M** — [Both browser hosts](BENCHMARK.md#phase-5m-matched-host-replays) delivered every expected guest picture on four cores. Bounded continuation reduced CPU time in 10 of 24 pairs and remains opt-in. The [live ROMD demo](https://github.com/MoonlarkStudios/romd/pull/278) resumed an ISO save using a smaller stored RVZ. [Run the paired suite](test/desktop/README.md#compare-direct-and-emulatorjs-region-playback).
+
 **Phase 5L** — [All five scenes](BENCHMARK.md#phase-5l-unmatched-returns-and-repeated-pictures) returned to verified code on every observed unmatched return. Of 25 two-core stress repeats, 23 followed a CPU interval with no video copy. See the [replay protocol](test/desktop/README.md#trace-unmatched-returns-and-repeated-pictures) and the [ROMD demo](https://github.com/MoonlarkStudios/romd/pull/278) using the [versioned EmulatorJS package](emulatorjs/README.md#stage-a-versioned-local-player-package).
 
 **Phase 5K** — [Guarded return from interrupt](ARCHITECTURE.md#phase-5k-guarded-return-from-interrupt) saved 4.9–5.6% of emulation-thread CPU time in the four-core stress scene. Across the two-core runs repeats rose from 11 to 24. The compiler stays opt-in. [Five-scene comparison](BENCHMARK.md#phase-5k-guarded-rfi) and [reproduction steps](test/desktop/README.md#compare-guarded-return-from-interrupt).
