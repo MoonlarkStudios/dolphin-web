@@ -73,6 +73,79 @@ validation work running. D ranged from 76.33–88.67% on two cores and
 This earlier build and mixed load are confounded. Keep those results
 separate from the isolated comparison.
 
+### Continuous release sessions
+
+The [regular package test](test/endurance.md) completed five 30-minute
+sessions on the same four-core mask, one at a time. Each session loaded
+one checkpoint, held A and alternated the stick through neutral. All 300
+windows recorded guest and compiled progress, the expected controller
+poll, image changes and non-silent scheduled audio. There were no rejected
+audio submissions, resets or suspensions. The player used the same local
+`4.2.3-3` package as the ROMD image, with manifest SHA-256
+`0c879051a6be3cd2dd736ae0083120b190309b891ab5b0565097ae24f7e4caee`.
+These runs used the loopback player. The ROMD library launch, save and
+resume checks ran separately.
+
+Speed compares guest ticks to wall time. Changes count visible canvas
+samples that differed from the previous sample, taken about once a second.
+The first sample has no predecessor. Gaps measure uncovered Web Audio
+time in milliseconds. The last column gives the minimum and maximum
+allocated Wasm bytes in MiB over the 60 post-window samples.
+
+| Scene | Speed | Changes / samples | Gaps first 30 s | Gaps next 1770 s | Worst gap | Wasm MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 100.00% | 1799 / 1800 | 36.86 | 0.36 | 26.85 | 477–483 |
+| B | 99.99% | 230 / 1800 | 74.16 | 0.29 | 70.24 | 480–490 |
+| C | 99.98% | 1799 / 1800 | 411.28 | 0.15 | 400.62 | 470–471 |
+| D | 99.92% | 1799 / 1800 | 389.88 | 0.58 | 69.01 | 494–498 |
+| E | 99.98% | 1797 / 1800 | 147.08 | 30.62 | 102.24 | 525–529 |
+
+The first 30 seconds after each restore accounted for 1,059.26 ms of
+the 1,091.26 ms uncovered across all five sessions. E accounted for
+30.62 ms of the remaining 32 ms. Prioritize the first few seconds of
+playback in the next audio trace. The measurements cannot establish
+speaker output, displayed frame rate or physical controller latency.
+
+B changed only once per window in the final 54 windows. Compiled
+transfers dropped from about 68 million to about 4 million per window.
+Count B as a continuous stability test. The data support only about
+three minutes of the original workload.
+
+#### Repeated playback of B
+
+The [short-scene test](test/endurance.md#repeat-a-short-scene) on
+`58eb1d1` restored B twelve times in the same worker. Each interval
+measured 150 seconds after acknowledgement. **The display check failed
+on interval 11.** Across all twelve intervals, 1,682 of 1,788 comparisons
+showed motion. The average speed was 99.98%, with 294.68 ms of scheduled
+audio gaps and no rejected submissions. The aggregate hides the failure.
+
+The last three windows of interval 11 had no sampled changes. The longest
+unchanged interval reached 92 seconds. Each window still recorded the
+expected input, non-silent audio buffers and about 48 million compiled
+transfers. The next restore returned to 149 changes in 149 comparisons.
+The regular package sends no per-swap messages, so this trace alone
+cannot distinguish a static guest image from a presentation fault.
+
+### WebGPU lifetime regression
+
+On `4.2.3-2`, A stopped after 35 complete windows and D after ten.
+Both surfaced `page.evaluate: unwind`, which does not identify the
+underlying exception. In a separate diagnostic run of B, allocated
+Wasm memory rose from 475 to 716 MiB in 150 seconds. We stopped that
+diagnostic early. Neither interrupted sessions nor the diagnostic
+contribute to the table.
+
+The producer now [reclaims each bind-group description](platform/webgpu-command-slot.h)
+on safe reuse of the command slot after the consumer has advanced.
+The [single and batch writers](emulatorjs/patches/WebGPUCommandStream.cpp.patch)
+use the same rule. The GPU worker also retires metadata with destroyed
+resources. The failures did not recur on the updated package. The
+allocator bounds above apply only to the measured windows. Renderer
+RSS still grew, most in E, from 2,861 to 3,167 MiB between its first
+and last windows. That measurement includes shared pages and memory
+outside the Wasm allocator.
+
 ## Phase 5P queue progress and dispatch
 
 **Keep the compiler and audio experiments opt-in.** The combined mode 30
