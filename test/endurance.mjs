@@ -151,12 +151,12 @@ async function run(browser, url, {disc, save, seconds}, emit) {
   });
   await page.locator('#save').setInputFiles(save);
   await page.evaluate(restoreGame);
-  const initial = await page.evaluate(startGameplay);
-  emit({event:'restored', ...initial, memory:await memory()});
+  const initial = await page.evaluate(startGameplay, seconds / 30);
+  emit({event:'restored', ...initial, memory:{...initial.memory, ...await memory()}});
   const windows = [];
   for (let i = 0; i < seconds / 30; ++i) {
     const row = await page.evaluate(index => window.enduranceWindow(index), i);
-    row.memory = await memory();
+    Object.assign(row.memory, await memory());
     if (error || archives !== 1) throw Error(error ?? 'Archive reloaded');
     windows.push(row);
     emit({event:'window', index:i + 1, ...row});

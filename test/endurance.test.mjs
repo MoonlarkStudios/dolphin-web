@@ -65,7 +65,7 @@ test('Linux RSS stays separate by process group and omits unavailable observatio
 
 function session() {
   let clock = 0, x = 128, a = false;
-  const schedule = [];
+  const schedule = [], heap = {allocations:0, samples:0, frees:0};
   const audio = {state:'running', sampleRate:48000, get currentTime() { return clock / 1000; },
     addEventListener() {}};
   const stats = {direct:true, active:true, epoch:1, appliedEpoch:1};
@@ -77,7 +77,15 @@ function session() {
     UTF8ToString:s => s,
     _DolphinWeb_AudioStats:() => JSON.stringify({submitted:clock * 48, resets:0, suspended:0, rejected:0, restarts:0}),
     _GetVideoStats:() => ' buttons:' + (a ? '100' : '0') + ' stick:' + x + ',128 ',
-    HEAPU8:{byteLength:100}
+    _malloc(size) { assert.equal(size, 12); ++heap.allocations; return 8; },
+    _DolphinWeb_HeapStats(ptr, words) {
+      assert.equal(ptr, 8);
+      assert.equal(words, 3);
+      this.HEAPU32.set([400 + ++heap.samples, 200, 900], ptr / 4);
+      return 3;
+    },
+    _free(ptr) { assert.equal(ptr, 8); ++heap.frees; },
+    HEAPU8:{byteLength:1024}, HEAPU32:new Uint32Array(256)
   };
   const controls = new Map();
   const gameManager = {simulateInput(port, button, value) {
@@ -102,12 +110,12 @@ function session() {
       done();
     }
   };
-  const initial = runInNewContext('(' + startGameplay + ')()', page);
-  return {c, win, stats, initial, schedule};
+  const initial = runInNewContext('(' + startGameplay + ')(60)', page);
+  return {c, win, stats, initial, schedule, heap};
 }
 
 test('continuous 1800 s, alternating SI sticks, real clock rollover and bounded audio retention', async () => {
-  const {initial, win, schedule} = session();
+  const {initial, win, schedule, heap} = session();
   assert.equal(initial.modules, 12);
   const rows = [];
   for (let i = 0; i < 60; ++i) {
@@ -116,7 +124,7 @@ test('continuous 1800 s, alternating SI sticks, real clock rollover and bounded 
     assert.equal(row.input.x, i % 2 ? 27 : 229);
     assert.equal(row.audio.uncoveredMs, 0);
     assert.equal(schedule.length, 1);
-    rows.push({...row, memory:{jsUsed:i}});
+    rows.push({...row, memory:{...row.memory, jsUsed:i}});
   }
   const result = summarize(rows);
   assert.deepEqual(result.failures, []);
@@ -124,6 +132,9 @@ test('continuous 1800 s, alternating SI sticks, real clock rollover and bounded 
   assert.equal(result.seconds, 1800);
   assert.equal(result.speedPercent, 100);
   assert.deepEqual(result.memory.jsUsed, {first:0, last:59, peak:59});
+  assert.deepEqual(heap, {allocations:1, samples:61, frees:1});
+  assert.deepEqual({...initial.memory}, {wasmAllocated:401, wasmFree:200, wasmTop:900});
+  assert.deepEqual(result.memory.wasmAllocated, {first:402, last:461, peak:461});
   rows[0].video.changes = 0;
   rows[1].audio.nonSilent = 0;
   rows[2].input.a = false;
@@ -145,4 +156,16 @@ test('another restore, suspended sound or lost compiler readiness invalidates th
     disturb(s);
     await assert.rejects(s.win.enduranceWindow(0), /continuity|regions/);
   }
+});
+
+test('a failed fence preserves the thrown signal, stops on first failure and never reenters the core', async () => {
+  const {win, c, heap} = session();
+  let calls = 0;
+  c._GetLastLoadedCheckpointGeneration = () => { ++calls; throw 'unwind'; };
+  await assert.rejects(win.enduranceWindow(0), /\[endurance:checkpoint-fence\] unwind/);
+  assert.equal(calls, 1);
+  assert.deepEqual(heap, {allocations:1, samples:1, frees:0});
+  const broken = session();
+  broken.c._DolphinWeb_HeapStats = () => 0;
+  await assert.rejects(broken.win.enduranceWindow(0), /\[endurance:heap\] Error: Missing/);
 });

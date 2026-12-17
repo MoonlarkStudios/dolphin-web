@@ -33,12 +33,19 @@ export async function restoreGame() {
 
 // Sample the actual transferred canvas. Ordinary playback deliberately sends
 // no per-swap messages. A changed sample cannot measure a frame rate.
-export function startGameplay() {
+export function startGameplay(windowCount) {
+  // Some Emscripten paths throw a string. Keep the exact operation even
+  // when the original exception carries no stack. Never retry the call.
+  function probe(label, read) {
+    try { return read(); }
+    catch (error) { throw Error('[endurance:' + label + '] ' + (error?.stack ?? error)); }
+  }
   const e = window.EJS_emulator;
   const {Module:c, gameManager:m, canvas} = e;
   const {stats} = c.presentation;
   const {epoch} = stats;
-  const generation = c._GetLastLoadedCheckpointGeneration();
+  const checkpoint = () => probe('checkpoint-fence', () => c._GetLastLoadedCheckpointGeneration());
+  const generation = checkpoint();
   const audio = c.AL.currentCtx.audioCtx;
   let interrupted = false;
   audio.addEventListener('statechange', () => interrupted = true);
@@ -59,6 +66,16 @@ export function startGameplay() {
     }
     return false;
   }
+  // mallinfo takes the allocator lock. Use one three-word buffer and
+  // read it only after the same successful field fence as the SI poll.
+  let ptr;
+  function heap() {
+    ptr ??= c._malloc(12);
+    if (!ptr || ptr % 4 || ptr + 12 > c.HEAPU8.byteLength || c._DolphinWeb_HeapStats(ptr, 3) !== 3)
+      throw Error('Missing Wasm allocator stats');
+    const words = c.HEAPU32, i = ptr / 4;
+    return {wasmAllocated:words[i], wasmFree:words[i+1], wasmTop:words[i+2]};
+  }
   // Only the 30-second boundaries drain in-flight fields. Read the GameCube
   // SI state here, downstream of both the frontend and the input adapter.
   function snapshot() {
@@ -66,17 +83,18 @@ export function startGameplay() {
         stats.epoch !== epoch || stats.appliedEpoch !== epoch || !canvas.isConnected ||
         document.hidden || getComputedStyle(canvas).visibility !== 'visible' ||
         e.muted || interrupted || audio.state !== 'running' || c.AL.currentCtx?.audioCtx !== audio ||
-        c._GetLastLoadedCheckpointGeneration() !== generation || !c._DolphinWeb_SyncField())
+        checkpoint() !== generation || !probe('field-fence', () => c._DolphinWeb_SyncField()))
       throw Error('Worker, display, restore or audio continuity lost');
-    const {state, modules, chained} = c.dolphinRegions();
+    const {state, modules, chained} = probe('regions', () => c.dolphinRegions());
     if (state !== 'ready' || !(modules > 0) || !Number.isSafeInteger(chained))
       throw Error('Optimized regions unavailable');
-    const ticks = (c._GetCoreTicksHigh() >>> 0) * 2**32 + (c._GetCoreTicksLow() >>> 0);
-    const driver = JSON.parse(c.UTF8ToString(c._DolphinWeb_AudioStats()));
-    const video = c.UTF8ToString(c._GetVideoStats());
+    const ticks = probe('ticks', () => (c._GetCoreTicksHigh() >>> 0) * 2**32 + (c._GetCoreTicksLow() >>> 0));
+    const driver = probe('audio', () => JSON.parse(c.UTF8ToString(c._DolphinWeb_AudioStats())));
+    const video = probe('video', () => c.UTF8ToString(c._GetVideoStats()));
     const a = !!(parseInt(video.match(/ buttons:([0-9a-f]+)/i)?.[1], 16) & 0x100);
     const x = Number(video.match(/ stick:(\d+),/)?.[1]);
-    return {at:performance.now(), sound:audio.currentTime, ticks, driver, chained, modules, a, x};
+    const memory = probe('heap', heap);
+    return {at:performance.now(), sound:audio.currentTime, ticks, driver, chained, modules, a, x, memory};
   }
   function steer(x) {
     m.simulateInput(0, 16, x > 0 ? 32767 : 0);
@@ -92,7 +110,7 @@ export function startGameplay() {
     list.length = keep;
   };
   prune(before.sound);
-  m.simulateInput(0, 8, 1);
+  probe('button', () => m.simulateInput(0, 8, 1));
   let lastChange = start, nextSecond = 1;
   window.enduranceWindow = async index => {
     const direction = index % 2 ? -1 : 1;
@@ -100,7 +118,7 @@ export function startGameplay() {
     // Reverse each 30-second pattern so the expected SI stick alternates.
     // Absolute deadlines keep CDP/memory sampling inside continuous play.
     for (const [step, x] of [0, -direction, 0, direction].entries()) {
-      steer(x);
+      probe('stick', () => steer(x));
       const end = index * 30 + [5, 12, 21, 30][step];
       while (nextSecond <= end) {
         const target = start + nextSecond++ * 1000;
@@ -109,7 +127,7 @@ export function startGameplay() {
         if (performance.now() - target >= 1000) continue;
         ++samples;
         longest = Math.max(longest, performance.now() - lastChange);
-        if (changed()) {
+        if (probe('canvas', changed)) {
           ++changes;
           lastChange = performance.now();
         }
@@ -118,7 +136,7 @@ export function startGameplay() {
     const after = snapshot();
     const seconds = (after.at - before.at) / 1000;
     const intervals = window.scheduledAudio(audio);
-    const coverage = window.enduranceCoverage({from:before.sound, to:after.sound, intervals});
+    const coverage = probe('schedule', () => window.enduranceCoverage({from:before.sound, to:after.sound, intervals}));
     prune(after.sound);
     const driver = {};
     for (const key of ['submitted','rejected','restarts','resets','suspended'])
@@ -126,13 +144,15 @@ export function startGameplay() {
     const result = {
       seconds, wallSeconds:(after.at - start) / 1000,
       speedPercent:100 * (after.ticks - before.ticks) / (486000000 * seconds),
-      chained:after.chained - before.chained,
+      chained:after.chained - before.chained, memory:after.memory,
       input:{a:after.a, x:after.x, expectedX:128 + direction * 101},
       video:{samples, changes, longestUnchangedMs:Math.round(Math.max(longest, after.at - lastChange))},
       audio:{...coverage, driver}
     };
+    if (index + 1 === windowCount) probe('free', () => c._free(ptr));
     before = after;
     return result;
   };
-  return {epoch, modules:before.modules, audioRate:audio.sampleRate, wasmBytes:c.HEAPU8.byteLength};
+  return {epoch, modules:before.modules, audioRate:audio.sampleRate,
+    wasmBytes:c.HEAPU8.byteLength, memory:before.memory};
 }
