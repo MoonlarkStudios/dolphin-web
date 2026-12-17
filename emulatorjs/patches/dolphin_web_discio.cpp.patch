@@ -1,31 +1,37 @@
 # wasm-dolphin/core/upstream/dolphin_web_discio.cpp
 # SHA256 3840d0126a482a3a09bdc877639512d897f5ccded5345c9afcf488cb2577e275
-# Guest profiling only. Record the guest window and replay controller polls.
+# The regular worker excludes the upstream test bindings and guest profiling hooks.
 --- a/dolphin_web_discio.cpp
 +++ b/dolphin_web_discio.cpp
-@@ -721,4 +721,5 @@
+@@ -721,4 +721,7 @@
  }  // namespace
 
++#ifndef DOLPHIN_WEB_REGION_RUNTIME
 +#include "guest-profile.h"
++#endif
  extern "C"
  {
-@@ -1012,4 +1013,5 @@
+@@ -1012,4 +1015,7 @@
  void DolphinWeb_HarnessOnStateLoaded()
  {
++#ifndef DOLPHIN_WEB_REGION_RUNTIME
 +  guest_profile::restore();
++#endif
    s_harness_vi_since_load = 0;
    s_harness_load_generation.fetch_add(1, std::memory_order_release);
-@@ -1104,4 +1106,7 @@
+@@ -1103,4 +1109,7 @@
+ #if defined(DOLPHIN_WEB_DET_TRACE) && DOLPHIN_WEB_DET_TRACE
    DetTraceOnViOutput(s_harness_vi_since_boot);
- #endif
++#endif
 +#if defined(DOLPHIN_BROWSER_CLOCK) && defined(DOLPHIN_GUEST_REGION_FE)
 +  guest_pictures::scanout(xfb, width, stride, height);
-+#endif
+ #endif
    if (!s_harness_enabled.load(std::memory_order_relaxed))
-     return;
-@@ -1960,4 +1965,5 @@
+@@ -1960,4 +1969,7 @@
      const std::lock_guard<std::mutex> lock(s_input_state_mutex);
      poll = s_pad_latches[pad_num].Poll(ticks, [pad_num, ticks] { return ReadPadForPoll(pad_num, ticks); });
++#ifndef DOLPHIN_WEB_REGION_RUNTIME
 +    guest_profile::apply(pad_num, poll);
++#endif
    }
    const InputStateSnapshot& input = poll.input;

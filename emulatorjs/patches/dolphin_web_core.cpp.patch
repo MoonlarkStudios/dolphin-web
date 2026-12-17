@@ -1,11 +1,25 @@
 # wasm-dolphin/core/upstream/dolphin_web_core.cpp
 # SHA256 c9fe8f882df26ec00a32ad8bac90940a27ee79754a37931c310ec2dc0fb435d5
-# Guest profiling only. Record the guest window and replay controller polls.
+# The regular worker excludes the upstream test bindings and guest profiling hooks.
 --- a/dolphin_web_core.cpp
 +++ b/dolphin_web_core.cpp
-@@ -1432,4 +1432,5 @@
+@@ -1217,4 +1217,5 @@
+ }
+
++#ifndef DOLPHIN_WEB_REGION_RUNTIME
+ // The first name of GameConfigValue (the ABI manifest lists it).
+ #ifdef __EMSCRIPTEN__
+@@ -1260,4 +1261,5 @@
+   out[2] = s_alert_relay.dropped;
+ }
++#endif
+
+ #ifdef __EMSCRIPTEN__
+@@ -1432,4 +1434,7 @@
  int BootDisc(const char* path)
  {
++#ifndef DOLPHIN_WEB_REGION_RUNTIME
 +  guest_profile::boot();
++#endif
    if (!path)
    {

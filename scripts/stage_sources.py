@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 
 # These are all the files the patches may change. The regular worker
-# shares the staged interpreter with the probes, without their defines.
+# shares the staged entrypoint and interpreter without enabling profiling.
 GROUPS = {
     'guest': (
         'wasm-dolphin/core/upstream/dolphin_web_core.cpp',

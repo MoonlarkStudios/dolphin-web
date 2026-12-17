@@ -51,11 +51,17 @@ function(add_retroarch target directory response)
 endfunction()
 
 # Resolve the shared interpreter before the core archive. The regular
-# worker links the original entrypoint and has no test includes.
+# worker excludes test entrypoints and includes no profiling headers.
 set(guest "${out}/guest")
 set(interpreter "${guest}/CachedInterpreter.cpp")
 set_source_files_properties("${interpreter}" PROPERTIES GENERATED TRUE)
-add_retroarch(dolphin_emulatorjs "${out}" "${frontend}" "${interpreter}" ${sources})
+set(entrypoint "${guest}/dolphin_web_core.cpp")
+get_filename_component(upstream "${DOLPHIN_WASM_CORE_SOURCE}" DIRECTORY)
+set_source_files_properties("${entrypoint}" PROPERTIES GENERATED TRUE
+  INCLUDE_DIRECTORIES "${upstream}")
+list(REMOVE_ITEM sources "${DOLPHIN_WASM_CORE_SOURCE}")
+set(probe "${entrypoint}")
+add_retroarch(dolphin_emulatorjs "${out}" "${frontend}" "${entrypoint}" "${interpreter}" ${sources})
 target_compile_definitions(dolphin_emulatorjs PRIVATE DOLPHIN_WEB_REGION_RUNTIME=1)
 target_include_directories(dolphin_emulatorjs PRIVATE "${RETRO_ROOT}/compiler/runtime")
 target_compile_options(dolphin_emulatorjs PRIVATE
@@ -63,11 +69,6 @@ target_compile_options(dolphin_emulatorjs PRIVATE
 
 # Isolate test instrumentation in separate targets. Let Ninja track the
 # adapter, headers and archives on every build, including profile-only runs.
-set(probe "${guest}/dolphin_web_core.cpp")
-get_filename_component(upstream "${DOLPHIN_WASM_CORE_SOURCE}" DIRECTORY)
-set_source_files_properties("${probe}" PROPERTIES GENERATED TRUE
-  INCLUDE_DIRECTORIES "${upstream};${RETRO_ROOT}/test")
-list(REMOVE_ITEM sources "${DOLPHIN_WASM_CORE_SOURCE}")
 function(add_guest_worker target directory response)
   add_retroarch(${target} "${directory}" "${response}" "${probe}" "${interpreter}" ${sources})
   target_compile_definitions(${target} PRIVATE DOLPHIN_GUEST_PROFILE)
@@ -98,6 +99,7 @@ endfunction()
 
 function(add_guest_standalone target directory)
   add_web_executable(${target} "${probe}" ${ARGN})
+  target_include_directories(${target} PRIVATE "${RETRO_ROOT}/test")
   set_target_properties(${target} PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${directory}" OUTPUT_NAME dolphin-core-upstream LINK_OPTIONS "${standalone_options}")
   target_link_options(${target} PRIVATE --emit-symbol-map)
@@ -113,4 +115,3 @@ add_guest_variant(fp DOLPHIN_GUEST_DIRECT_FP)
 add_guest_variant(guard DOLPHIN_GUEST_FP_GUARD)
 add_guest_variant(fallback DOLPHIN_GUEST_FP_FALLBACK)
 add_guest_variant(regions DOLPHIN_GUEST_REGIONS)
-target_include_directories(dolphin_guest_regions PRIVATE "${RETRO_ROOT}/test")
