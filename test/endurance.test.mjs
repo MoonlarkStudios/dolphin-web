@@ -5,7 +5,8 @@ import {runInNewContext} from 'node:vm';
 import {mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {options, release, rss, summarize} from './endurance.mjs';
+import {EventEmitter} from 'node:events';
+import {options, release, rss, summarize, failureSignal, observeFailures} from './endurance.mjs';
 import {startGameplay} from './endurance-session.mjs';
 import {audioCoverage} from './audio-schedule.mjs';
 
@@ -168,4 +169,24 @@ test('a failed fence preserves the thrown signal, stops on first failure and nev
   const broken = session();
   broken.c._DolphinWeb_HeapStats = () => 0;
   await assert.rejects(broken.win.enduranceWindow(0), /\[endurance:heap\] Error: Missing/);
+});
+
+test('failure details preserve late pthread signals and bounded code frames without copying content', () => {
+  const page = new EventEmitter(), events = [];
+  observeFailures(page, events);
+  const host = failureSignal(Error('page.evaluate: [endurance:checkpoint-fence] unwind'));
+  assert.equal(host.kind, 'unwind');
+  assert.equal(host.operation, 'checkpoint-fence');
+  page.emit('console', {text:() => 'arbitrary private content'});
+  assert.equal(events.length, 0);
+  page.emit('console', {text:() => 'worker sent an error! blob:private:1: RuntimeError: unreachable'});
+  page.emit('pageerror', {stack:'RuntimeError: memory access out of bounds in private' +
+    '\n at wasm://wasm/abc123:wasm-function[314]:0xf00'.repeat(15)});
+  for (let i = 0; i < 12; ++i) page.emit('pageerror', Error('private'));
+  assert.equal(events.length, 8);
+  assert.equal(events[0].kind, 'unreachable');
+  assert.equal(events[1].kind, 'memory access out of bounds');
+  assert.deepEqual(events[1].frames[0], {module:'abc123', fn:314, offset:'0xf00'});
+  assert.equal(events[1].frames.length, 10);
+  assert.ok(!JSON.stringify(events).includes('private'));
 });

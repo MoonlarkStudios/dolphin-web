@@ -101,7 +101,41 @@ export function summarize(windows) {
     memory, failures};
 }
 
-async function run(browser, url, {disc, save, seconds}, emit) {
+// A trapped pthread can signal the main thread before Chromium delivers
+// its actual exception. Keep both signals without logging console payloads,
+// paths or game content. Wasm function indices match the build's symbols.
+export function failureSignal(value) {
+  const text = String(value?.stack || value?.message || value).slice(0, 8192);
+  const operation = text.match(/\[endurance:([a-z-]{1,24})\]/)?.[1];
+  const kind = ['unwind', 'out of memory', 'cannot enlarge memory', 'allocation failed',
+    'bad_alloc', 'memory access out of bounds', 'table index is out of bounds',
+    'function signature mismatch', 'unreachable', 'maximum call stack', 'stack overflow',
+    'aborted(', 'runtimeerror', 'rangeerror', 'typeerror', 'worker sent an error!',
+    'dolphin libretro:', 'continuity lost', 'timeout'].find(t => text.toLowerCase().includes(t));
+  const frames = [];
+  for (const [, module, fn, offset] of text.matchAll(/(?:wasm:\/\/wasm\/([\da-f]+):)?wasm-function\[(\d+)\]:(0x[\da-f]+)/gi)) {
+    frames.push({module, fn:Number(fn), offset});
+    if (frames.length === 10) break;
+  }
+  return {operation, kind:kind ?? 'other', frames};
+}
+
+export function observeFailures(page, events) {
+  const record = (source, detail) => {
+    if (events.length < 8) events.push({source, ...failureSignal(detail)});
+  };
+  // Playwright delivers worker exceptions as page errors. The Emscripten
+  // error handler also reports a worker crash through printErr.
+  page.on('pageerror', error => record('pageerror', error));
+  page.on('crash', () => record('renderer', 'crash'));
+  page.on('console', msg => {
+    const text = msg.text();
+    if (/worker sent an error!|Dolphin Libretro:|block not installed|Aborted\(|Failed to start game/.test(text))
+      record('console', text);
+  });
+}
+
+async function run(browser, url, {disc, save, seconds}, emit, diagnostic) {
   await requireHardware(browser, true);
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   let error, archives = 0;
@@ -112,14 +146,14 @@ async function run(browser, url, {disc, save, seconds}, emit) {
     return route.abort();
   });
   const page = await ctx.newPage();
-  page.on('pageerror', () => error = 'Uncaught page error');
+  observeFailures(page, diagnostic.events);
+  const verify = () => {
+    if (error || diagnostic.events.length || archives !== 1)
+      throw Error(error ?? (diagnostic.events.length ? 'Browser reported a failure' : 'Expected one regular archive'));
+  };
   page.on('response', res => {
     if (res.status() >= 400) error = 'HTTP ' + res.status();
     if (res.url() === url + core && res.status() === 200) ++archives;
-  });
-  page.on('console', msg => {
-    if (/Dolphin Libretro:|block not installed|Aborted\(|Failed to start game/.test(msg.text()))
-      error = 'Core reported a failure';
   });
   const cdp = await ctx.newCDPSession(page);
   const system = await browser.newBrowserCDPSession();
@@ -139,11 +173,13 @@ async function run(browser, url, {disc, save, seconds}, emit) {
     null, {timeout:90000});
   if (await page.locator('output').textContent() !== 'Running') throw Error('Worker startup failed');
   emit({event:'booted'});
+  diagnostic.stage = 'compiler';
   await page.waitForFunction(() => {
     const state = window.EJS_emulator?.Module?.dolphinRegions?.()?.state;
     return (state && state !== 'preparing') || window.EJS_emulator?.failedToStart;
   }, null, {timeout:180000, polling:500});
-  if (error || archives !== 1) throw Error(error ?? 'Expected one regular archive');
+  verify();
+  diagnostic.stage = 'restore';
   await page.evaluate(() => {
     if (window.EJS_emulator?.Module?.dolphinRegions?.()?.state !== 'ready')
       throw Error('Compiler preparation failed');
@@ -151,13 +187,19 @@ async function run(browser, url, {disc, save, seconds}, emit) {
   });
   await page.locator('#save').setInputFiles(save);
   await page.evaluate(restoreGame);
+  verify();
+  diagnostic.stage = 'baseline';
   const initial = await page.evaluate(startGameplay, seconds / 30);
   emit({event:'restored', ...initial, memory:{...initial.memory, ...await memory()}});
   const windows = [];
   for (let i = 0; i < seconds / 30; ++i) {
+    verify();
+    diagnostic.stage = 'playback';
+    diagnostic.index = i + 1;
     const row = await page.evaluate(index => window.enduranceWindow(index), i);
+    diagnostic.stage = 'memory';
     Object.assign(row.memory, await memory());
-    if (error || archives !== 1) throw Error(error ?? 'Archive reloaded');
+    verify();
     windows.push(row);
     emit({event:'window', index:i + 1, ...row});
   }
@@ -175,14 +217,22 @@ async function main() {
   const {routes, version, manifestSha256} = release(config.bundle);
   const server = await serveFiles(routes, 0, {blobScripts:true});
   const emit = event => console.log(JSON.stringify(event));
+  const diagnostic = {stage:'launch', events:[]};
   let browser, timer;
   try {
     browser = await chromium.launch(chromiumOptions());
     emit({event:'start', version, manifestSha256, browser:browser.version(), seconds:config.seconds});
     // Page timers cannot interrupt a stuck synchronous Wasm call.
-    await Promise.race([run(browser, server.url, config, emit), new Promise((_, reject) => {
+    diagnostic.stage = 'boot';
+    await Promise.race([run(browser, server.url, config, emit, diagnostic), new Promise((_, reject) => {
       timer = setTimeout(() => reject(Error('Endurance deadline exceeded')), (config.seconds + 360) * 1000);
     })]);
+  } catch (error) {
+    // The worker exception may arrive after a fence has thrown "unwind".
+    // Let pending events through before closing. Never poll or retry the guest.
+    await new Promise(resolve => setTimeout(resolve, 500));
+    emit({event:'failure', ...diagnostic, error:failureSignal(error)});
+    throw error;
   } finally {
     clearTimeout(timer);
     await browser?.close();
