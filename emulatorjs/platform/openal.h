@@ -28,7 +28,7 @@ EMSCRIPTEN_KEEPALIVE int DolphinGuestRefill(int enabled)
 void Browser_ClearAudio(void)
 {
    al_t *al = browser_output;
-   audio_clock = (browser_audio_clock){0};
+   audio_clock = (browser_audio_clock){0, false};
    if (!al) return;
    alSourceStop(al->source);
    alSourcei(al->source, AL_BUFFER, 0);
@@ -68,6 +68,13 @@ static int browser_audio_scheduled(al_t *al)
 }
 
 #ifdef DOLPHIN_GUEST_SERVICE
+// Browser-thread only. Record the staging packet before mixing and
+// reconstruct actual output from driver writes after resampling.
+static struct {
+   unsigned accepted, credit;
+   int partial;
+} service;
+
 // Referenced only by the separate admission probe. Completing one packet
 // can improve lead during a stall. Don't advance the field clock here.
 unsigned DolphinGuestServiceFrames(unsigned limit)
@@ -86,7 +93,19 @@ unsigned DolphinGuestServiceFrames(unsigned limit)
    const unsigned frames = ((256 - partial) * 48000 + al->rate - 1) / al->rate;
    if (frames > limit || frames != browser_audio_fit(frames, 48000, al->rate,
          al->res_ptr * OPENAL_BUFSIZE / 4, partial)) return 0;
+   service.partial = partial;
+   service.accepted = audio_stats.submitted - audio_stats.rejected;
    return frames;
+}
+
+// Pass the outstanding source-frame balance through one synchronous
+// frontend call. The trial remains the sole owner of the balance.
+unsigned DolphinGuestServiceDemand(unsigned (*demand)(unsigned), unsigned nominal, unsigned prepaid)
+{
+   service.credit = prepaid;
+   const unsigned total = demand(nominal);
+   service.credit = 0;
+   return total;
 }
 #endif
 
@@ -94,9 +113,23 @@ unsigned Browser_AudioDemand(unsigned nominal, int source_rate)
 {
    al_t *al = browser_output;
    if (!al || audio_stats.asleep || al->is_paused) return nominal;
-   const int scheduled = browser_audio_scheduled(al);
+   int scheduled = browser_audio_scheduled(al);
    const int capacity = al->num_buffers * OPENAL_BUFSIZE / 4;
-   const int partial = al->tmpbuf_ptr / 4;
+   const int actual_partial = al->tmpbuf_ptr / 4;
+   int partial = actual_partial;
+#ifdef DOLPHIN_GUEST_SERVICE
+   if (service.credit && audio_clock.started)
+   {
+      // The completed packets joined the tail. Removing their full length
+      // from the current lead (down to zero) also handles playback into or
+      // beyond those packets. Without service the old partial would remain
+      // staged. Recover that view before *both* reserve and demand decisions.
+      const unsigned accepted = audio_stats.submitted - audio_stats.rejected - service.accepted;
+      const int appended = service.partial + (int)accepted - actual_partial;
+      scheduled = scheduled > appended ? scheduled - appended : 0;
+      partial = service.partial;
+   }
+#endif
    unsigned desired = browser_audio_frames(&audio_clock, nominal, source_rate, al->rate,
          scheduled, partial, capacity);
 #ifdef DOLPHIN_GUEST_REFILL
@@ -105,10 +138,15 @@ unsigned Browser_AudioDemand(unsigned nominal, int source_rate)
       desired = browser_audio_refill(&audio_clock, ordinary, nominal, source_rate,
             al->rate, scheduled, partial, capacity);
 #endif
-   const unsigned frames = browser_audio_fit(desired, source_rate, al->rate,
-         al->res_ptr * OPENAL_BUFSIZE / 4, partial);
+   // Return the whole field grant. Only its unpaid part needs real slots.
+   unsigned reserved = 0;
+#ifdef DOLPHIN_GUEST_SERVICE
+   reserved = service.credit < desired ? service.credit : desired;
+#endif
+   const unsigned frames = reserved + browser_audio_fit(desired - reserved, source_rate, al->rate,
+         al->res_ptr * OPENAL_BUFSIZE / 4, actual_partial);
    // If there will be no write, still detect suspension and clear stale audio.
-   if (!frames && !browser_accept_audio(0)) return nominal;
+   if (frames == reserved && !browser_accept_audio(0)) return nominal;
    if (frames < desired) ++audio_stats.limited;
 #ifdef DOLPHIN_GUEST_REFILL
    if (frames > ordinary) ++boosts;

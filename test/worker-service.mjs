@@ -27,6 +27,8 @@ export function readService() {
 
 export function checkService(s, mode) {
   const counts = (...ns) => ns.every(n => Number.isSafeInteger(n) && n >= 0);
+  // This replay keeps the port's rate trim at zero. The 384-frame cap
+  // spans up to three 128-frame hops per FIFO, including partial pulls.
   const valid = (early, all) => early && all &&
     counts(early.fresh, all.fresh, all.replayed, all.stale) && all.fresh + all.replayed + all.stale > 0 &&
     early.fresh <= Math.min(all.fresh, 3 * s.pulls) && early.replayed === 0 && early.stale === 0;

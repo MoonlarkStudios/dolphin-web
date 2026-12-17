@@ -1,40 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Drive the actual OpenAL adapter with a six-packet queue. Model a cached
-// processed count that becomes current only when querying the source clock.
-#include <assert.h>
-#include <stdbool.h>
-#include <string.h>
-
-typedef float ALfloat;
-typedef unsigned ALuint;
-enum { AL_SEC_OFFSET, AL_BUFFER, OPENAL_BUFSIZE = 1024 };
-typedef struct {
-   int rate, num_buffers, res_ptr, tmpbuf_ptr;
-   ALuint source, buffers[12], res_buf[12];
-   bool is_paused;
-} al_t;
-static al_t *browser_output;
-static bool running = true, sampled;
-static int played;
-#define EM_ASM_INT(...) (running)
-#define EMSCRIPTEN_KEEPALIVE
-static void alSourceStop(ALuint source) { assert(source == 1); }
-static void alSourcei(ALuint source, int key, int value) {
-   assert(source == 1 && key == AL_BUFFER && value == 0);
-}
-static void alGetSourcef(ALuint source, int key, ALfloat *result) {
-   assert(source == 1 && key == AL_SEC_OFFSET);
-   *result = (ALfloat)played / browser_output->rate;
-   sampled = true;
-}
-static void al_unqueue_buffers(al_t *al) {
-   assert(sampled);
-   sampled = false;
-   al->res_ptr += played / 256;
-   played %= 256;
-}
-
-#include "../emulatorjs/platform/openal.h"
+#include "openal-fixture.h"
 
 int main(void) {
    al_t device = {.source = 1, .rate = 48000, .num_buffers = 6, .tmpbuf_ptr = 80 * 4};

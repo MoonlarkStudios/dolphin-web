@@ -57,13 +57,20 @@ test('joined execution isolates nested calls and rejects invalid exits', t => {
     assert.equal(spawnSync(exe, [mode]).status, 91, mode);
 });
 
-test('OpenAL handles partial packets, suspension under pressure and recovery', t => {
+function openalFixture(t) {
   const dir = fixture(t);
   mkdirSync(join(dir, 'emscripten'));
-  writeFileSync(join(dir, 'emscripten/emscripten.h'), '// Emulated by openal.c\n');
+  writeFileSync(join(dir, 'emscripten/emscripten.h'), '// Emulated by openal-fixture.h\n');
+  return dir;
+}
+
+test('OpenAL handles partial packets, suspension under pressure and recovery', t => {
+  const dir = openalFixture(t);
   for (const flags of [[], ['-DDOLPHIN_GUEST_REFILL'], ['-DDOLPHIN_GUEST_REFILL', '-DDOLPHIN_GUEST_SERVICE']]) {
     const exe = join(dir, flags.length ? 'probe' : 'openal');
     execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', ...flags, '-I', dir, 'test/openal.c', '-o', exe]);
     execFileSync(exe);
   }
 });
+test('an early worker pull is charged once before fitting actual OpenAL slots',
+  t => runFixture(t, 'worker-openal', ['-I', openalFixture(t)]));

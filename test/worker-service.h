@@ -11,6 +11,7 @@
 #include "mixer-provenance.h"
 
 extern "C" unsigned DolphinGuestServiceFrames(unsigned limit);
+extern "C" unsigned DolphinGuestServiceDemand(unsigned (*demand)(unsigned), unsigned nominal, unsigned prepaid);
 
 namespace worker_service {
 namespace mp = mixer_provenance;
@@ -80,8 +81,8 @@ struct Trial {
       // reserve (56 ms) would have less than one playable field left.
       ++current.slices;
       // The mixer advances both game FIFOs together. Restrict this
-      // experiment to scenes feeding both. Never manufacture a packet
-      // by relying on a rewind or on pre-restore history in either one.
+      // experiment to scenes feeding both. The tags check upcoming
+      // dequeues, not the windows already resident in the interpolator.
       const auto dma_windows = mp::fifos[0].fresh_windows();
       const auto stream_windows = mp::fifos[1].fresh_windows();
       const auto windows = std::min(dma_windows, stream_windows);
@@ -122,6 +123,12 @@ struct Trial {
     debited += charge;
     prepaid -= charge;
     return demand - charge;
+  }
+
+  unsigned field_frames(unsigned nominal, unsigned (*demand)(unsigned)) {
+    if (!demand) return remaining(nominal);
+    if (!prepaid) return demand(nominal);
+    return remaining(DolphinGuestServiceDemand(demand, nominal, prepaid));
   }
 };
 

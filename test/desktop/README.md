@@ -726,13 +726,20 @@ snapshots across slices or interpret a zero as proof the guest was idle.
 
 Only `pull` can advance audio. `pulls` counts early batches sized to
 complete one packet, at most one per delayed admission. The resampler
-can change the actual output. `frames` and `debited` must match. Unpaid
-frames block another advance. `dma` and `stream` count actual dequeues during
+can change the actual output. The next ordinary grant is calculated
+against the lead and partial packet that would remain without the
+advance. Only unpaid frames need space in the real output queue.
+`frames` and `debited` must match. Unpaid frames block another advance.
+`dma` and `stream` count actual dequeues during
 early pulls, while `allDma` and `allStream` include ordinary pulls through
 the first 300 admissions. There are no new advances after that point.
 A final balance can still reduce the next ordinary pull. Check for
 displaced repeats and stale reads alongside the startup and gameplay
-schedule gaps. Fresh input can be silent.
+schedule gaps. The guard checks upcoming dequeues. Existing interpolation
+windows can still contain earlier samples, and short pulls can use those
+alone. Fresh input can be silent. The service lead check also counts as
+a poll even when no packet is sent. Compare total gaps independently of
+the empty-queue bins.
 
 ### Trace unmatched returns and repeated pictures
 

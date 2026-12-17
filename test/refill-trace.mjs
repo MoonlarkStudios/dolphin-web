@@ -47,7 +47,8 @@ export function observeRefillTrace() {
     if (active) append(events.fences, {at, end:clock.currentTime, caller});
     return result;
   };
-  // SEC_OFFSET is read by Browser_AudioDemand and al_write. Its absence
+  // SEC_OFFSET is read by Browser_AudioDemand, al_write and the optional
+  // service lead check (even when no early batch is sent). Its absence
   // means no such poll reached the browser, not where the worker stopped.
   // The pinned driver queries SOURCE_STATE after each packet submission.
   AL.getSourceParam = function query(api, id, param) {

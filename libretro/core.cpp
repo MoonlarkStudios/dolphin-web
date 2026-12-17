@@ -167,9 +167,10 @@ void mix_audio() {
   sample_remainder += sample_rate * (pal ? 1 : 1001);
   const unsigned nominal = sample_remainder / numerator;
   sample_remainder %= numerator;
-  unsigned frames = host.audio_frames ? host.audio_frames(nominal) : nominal;
 #ifdef DOLPHIN_GUEST_SERVICE
-  frames = worker_service::trial.remaining(frames);
+  const unsigned frames = worker_service::trial.field_frames(nominal, host.audio_frames);
+#else
+  const unsigned frames = host.audio_frames ? host.audio_frames(nominal) : nominal;
 #endif
   if (!frames) return;
   static std::array<int16_t, 4096 * 2> pcm;
