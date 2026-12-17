@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {test} from 'node:test';
+import {version as releaseVersion} from '../scripts/player-package.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
@@ -8,7 +9,27 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {bundle} from '../scripts/bundle-emulatorjs.mjs';
+import {buildRecord, verifiedOutputs} from '../scripts/player-build.mjs';
 import {frontendData} from '../scripts/serve-emulatorjs.mjs';
+
+test('a clean link binds the exact staged resources to its integration revision', t => {
+  const root = mkdtempSync(join(tmpdir(), 'player-link-'));
+  t.after(() => rmSync(root, {recursive:true, force:true}));
+  const file = join(root, 'worker.js');
+  writeFileSync(file, 'initial');
+  const inputs = new Map([['/data/worker.js', file], ['/disc.js', Buffer.from('disc')]]);
+  const source = 'sha256:' + 'a'.repeat(64);
+  const record = buildRecord(source, inputs);
+  assert.throws(() => buildRecord('', inputs), /committed/);
+  assert.throws(() => verifiedOutputs('sha256:' + 'b'.repeat(64), inputs, record), /changed/);
+  const snapshot = verifiedOutputs(source, new Map([...inputs].reverse()), record);
+  inputs.delete('/disc.js');
+  assert.throws(() => verifiedOutputs(source, inputs, record), /changed/);
+  inputs.set('/disc.js', Buffer.from('disc'));
+  writeFileSync(file, 'other');
+  assert.throws(() => verifiedOutputs(source, inputs, record), /changed/);
+  assert.equal(snapshot.get('/data/worker.js').toString(), 'initial');
+});
 
 test('player package covers only declared frontend files and refuses replacement', t => {
   const root = mkdtempSync(join(tmpdir(), 'dolphin-bundle-'));
@@ -20,7 +41,7 @@ test('player package covers only declared frontend files and refuses replacement
   const assets = new Map([['/data/loader.js',source]]);
   bundle(out, assets);
   assert.deepEqual(JSON.parse(readFileSync(join(out, 'manifest.json'))), {
-    version:'4.2.3-3', files:{'data/loader.js':'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'}
+    version:releaseVersion, files:{'data/loader.js':'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'}
   });
   assert.equal(readFileSync(join(out, 'data/loader.js'), 'utf8'), 'abc');
   assert.throws(() => bundle(out, assets), /EEXIST/);

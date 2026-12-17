@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {test} from 'node:test';
+import {version as releaseVersion} from '../scripts/player-package.mjs';
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 import {mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync} from 'node:fs';
@@ -72,26 +73,26 @@ test('only verified release entries and the local demo are served', t => {
     JSON.stringify({version, files:{...files, ...other}}));
   publish('4.2.3-1');
   assert.throws(() => release(dir), /optimized/);
-  publish('4.2.3-3', {'data/../outside.js':files[core]});
+  publish(releaseVersion, {'data/../outside.js':files[core]});
   assert.throws(() => release(dir), /route/);
   mkdirSync(join(dir, 'licenses'));
   writeFileSync(join(dir, 'licenses/libretro.txt'), 'abc');
   writeFileSync(join(dir, 'sources.json'), 'abc');
   for (const entry of ['sources.json', 'licenses/libretro.txt']) {
-    publish('4.2.3-3', {[entry]:files[core]});
+    publish(releaseVersion, {[entry]:files[core]});
     assert.throws(() => release(dir), /provenance/);
   }
-  publish('4.2.3-3', {'sources.json':'wrong'});
+  publish(releaseVersion, {'sources.json':'wrong'});
   assert.throws(() => release(dir), /checksum/);
-  publish('4.2.3-3', {'licenses/../data/loader.txt':files[core]});
+  publish(releaseVersion, {'licenses/../data/loader.txt':files[core]});
   assert.throws(() => release(dir), /route/);
   symlinkSync(join(dir, 'licenses'), join(dir, 'data/link'));
-  publish('4.2.3-3', {'data/link/test.js':files[core]});
+  publish(releaseVersion, {'data/link/test.js':files[core]});
   assert.throws(() => release(dir), /symlinks/);
   symlinkSync(join(dir, 'private.iso'), join(dir, 'data/file.js'));
-  publish('4.2.3-3', {'data/file.js':files[core]});
+  publish(releaseVersion, {'data/file.js':files[core]});
   assert.throws(() => release(dir), /symlinks/);
-  publish('4.2.3-3', {'sources.json':files[core], 'licenses/libretro.txt':files[core]});
+  publish(releaseVersion, {'sources.json':files[core], 'licenses/libretro.txt':files[core]});
   assert.deepEqual([...release(dir).routes.keys()], ['/', '/player.js', '/' + core]);
   symlinkSync(dir, join(dir, 'link'));
   assert.throws(() => release(join(dir, 'link') + '/'), /release directory/);

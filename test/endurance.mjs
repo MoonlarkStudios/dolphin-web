@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-import {createHash} from 'node:crypto';
-import {lstatSync, readFileSync, statSync} from 'node:fs';
-import {join, resolve} from 'node:path';
+import {core, verifyPackage} from '../scripts/player-package.mjs';
+import {readFileSync, statSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {serveFiles} from '../scripts/serve.mjs';
 import {chromiumOptions, requireHardware} from './chromium.mjs';
@@ -9,7 +8,6 @@ import {observeAudioSchedule, audioCoverage} from './audio-schedule.mjs';
 import {restoreGame, startGameplay} from './endurance-session.mjs';
 import {observeDisplay} from './endurance-display.mjs';
 
-const core = 'data/cores/dolphin-thread-wasm.data';
 function toggle(name, value = '0') {
   if (value !== '0' && value !== '1') throw Error(name + ' must be 0 or 1');
   return value === '1';
@@ -33,37 +31,10 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
 // Only public bundle files and the normal demo entry point go on loopback.
 // File inputs in a fresh browser context carry the disc and save.
 export function release(directory) {
-  const root = resolve(directory);
-  if (!lstatSync(root).isDirectory()) throw Error('Expected a release directory');
-  function regularFile(name) {
-    let path = root;
-    const parts = name.split('/');
-    for (const [i, part] of parts.entries()) {
-      path = join(path, part);
-      const stat = lstatSync(path);
-      const expected = i === parts.length - 1 ? stat.isFile() : stat.isDirectory();
-      if (!expected) throw Error('Expected a regular release file without symlinks');
-    }
-    return path;
-  }
-  const manifest = readFileSync(regularFile('manifest.json'));
-  const {version, files} = JSON.parse(manifest);
-  if (version !== '4.2.3-3' || !files?.[core]) throw Error('Expected optimized EmulatorJS 4.2.3-3');
-  const routes = new Map([['/', 'emulatorjs/index.html'], ['/player.js', 'emulatorjs/player.js']]);
-  for (const [name, hash] of Object.entries(files)) {
-    const metadata = /^(?:sources\.json|licenses\/[a-z0-9-]+\.txt)$/.test(name);
-    const asset = /^(?:disc\.js|data\/(?:[\w.-]+\/)*[\w.-]+\.(?:js|css|json|data|wasm))$/.test(name);
-    if (!(asset || metadata) || name.split('/').some(part => part === '.' || part === '..'))
-      throw Error('Invalid bundle route');
-    const path = regularFile(name);
-    if (createHash('sha256').update(readFileSync(path)).digest('hex') !== hash)
-      throw Error('Bundle checksum mismatch');
-    if (!metadata) routes.set('/' + name, path);
-  }
-  if (!Object.hasOwn(files, 'sources.json') ||
-      !Object.keys(files).some(name => name.startsWith('licenses/')))
-    throw Error('Missing release provenance or license notices');
-  return {routes, version, manifestSha256:createHash('sha256').update(manifest).digest('hex')};
+  const verified = verifyPackage(directory);
+  const routes = new Map([['/', 'emulatorjs/index.html'], ['/player.js', 'emulatorjs/player.js'],
+    ...verified.routes]);
+  return {...verified, routes};
 }
 
 // Linux RSS includes shared pages. Keep renderer and GPU processes separate

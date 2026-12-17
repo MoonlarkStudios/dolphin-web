@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tomllib
 
 
@@ -18,8 +19,10 @@ INPUTS = ['browser', 'compiler', 'emulatorjs', 'engine', 'libretro', 'platform',
           'src', 'package.json', 'package-lock.json', 'tsconfig.json']
 
 
-def integration_identity(folder):
+def integration_identity(folder, *, allow_dirty=False):
     if git(folder, 'status', '--porcelain', '--untracked-files=all', '--', *INPUTS, ':(exclude)**/*.md'):
+        if allow_dirty:
+            return None
         raise ValueError('Commit the integration inputs before generating source metadata')
     tree = subprocess.check_output(['git', '-C', folder, 'ls-tree', '-r', '-z', 'HEAD', '--', *INPUTS])
     records = [row for row in tree.split(b'\0') if row and not row.endswith(b'.md')]
@@ -129,4 +132,11 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:] == ['--build-revision']:
+        # A local development build may be dirty. It cannot be packaged.
+        identity = integration_identity('.', allow_dirty=True)
+        print(identity['revision'] if identity else '')
+    elif len(sys.argv) == 1:
+        main()
+    else:
+        raise SystemExit('Expected no arguments or --build-revision')

@@ -45,7 +45,7 @@
     "check:upstream": "python3 -B scripts/build-emulatorjs.py --check",
     "test:dispatch": "python3 -B test/dispatch/run.py",
     "check:upgrade": "npm run check:upstream && npm test && npm run inspect:emulatorjs && npm run inspect:libretro && npm run test:emulatorjs-build && python3 -B scripts/stage_sources.py verify && node --test test/upgrade.mjs test/pacing-wasm.mjs && npm run test:dispatch",
-    "build:emulatorjs": "npm run compile && npm run build:region-policy && npm run build:libretro && python3 -B scripts/build-emulatorjs.py && node scripts/stage-emulatorjs.mjs && node scripts/package-emulatorjs.mjs",
+    "build:emulatorjs": "node scripts/player-build.mjs",
     "demo:emulatorjs": "node scripts/serve-emulatorjs.mjs",
     "bundle:emulatorjs": "node scripts/bundle-emulatorjs.mjs",
     "inspect:retroarch": "node scripts/emulatorjs.mjs --retroarch",
