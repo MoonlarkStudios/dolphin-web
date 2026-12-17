@@ -4,12 +4,12 @@ import {comparePlans, regionShare} from './compare-regions.mjs';
 import {checkScheduler, pairedControls, schedulerTrials} from './compare-scheduler.mjs';
 
 export const compilerProbes = new Map([['fe','region-fe'], ['msr','region-msr'], ['xer','region-xer'],
-  ['returns','region-returns'], ['rfi','region-rfi'], ['unmatched','region-unmatched']]);
+  ['returns','region-returns'], ['rfi','region-rfi'], ['unmatched','region-unmatched'], ['continue','region-continue']]);
 export const compilerPairs = new Map([['region-msr',['fe','msr']], ['region-returns',['xer','returns']],
   ['region-unmatched',['rfi','unmatched']],
   ...Array.from(pairedControls, ([probe, control]) => [compilerProbes.get(probe), [control,probe]])]);
 
-function checkCpu(thread) {
+export function checkCpu(thread) {
   // The trace counts microseconds. Periods subdivide the exact same fields.
   if (thread.periods?.length !== 6 || thread.periods.some(p => p.all.fields !== 240) ||
       ['cpuMs','wallMs'].some(key => {
@@ -85,6 +85,7 @@ export function compilerComparison(candidate = 'region-msr') {
         ...((paired || attribution) && scheduled && {pass}),
         ...(paired && diagnostic && {calls, stops, notEntry, chained}),
         ...(arm === 'rfi' && diagnostic && {rfi:g.regions.rfi}),
+        ...(arm === 'continue' && diagnostic && {rfi:g.regions.rfi, continuation:g.regions.continuation}),
         ...(diagnostic ? {chainMissing, chainBreaks, transitions, ...(boundaries && {boundaries}),
           nonIdleRegionPercent:regionShare(g.regions)} :
           {cpuMs:g.thread.all.cpuMs, wallMs:g.wallMs, prepareMs:p.ms})};

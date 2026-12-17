@@ -24,13 +24,13 @@ export function playbackEnv(parent, arm, disc, state, diagnostic = false) {
     ...(config && {BENCH_DISPLAY:'1', BENCH_QUEUE:'bounded', BENCH_SPLIT:split, BENCH_AUDIO_START:audio})};
 }
 
-function snapshot(path) {
+export function snapshot(path) {
   const s = statSync(path, {bigint:true});
   if (!s.isFile()) throw Error('Expected a regular file');
   return [s.dev, s.ino, s.size, s.mtimeNs].join('/');
 }
 
-function frozenBuild(variant) {
+export function frozenBuild(variant) {
   const host = 'libretro-build/host-regions/';
   const probes = compilerPairs.get(variant)?.map(arm => compilerProbes.get(arm)) ?? [variant];
   if (variant === 'region-unmatched') probes.push('region-xer');

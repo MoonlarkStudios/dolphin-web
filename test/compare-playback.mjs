@@ -23,6 +23,14 @@ export const settings = new Map([
 export function checkReplay(row, reference, cadence, variant, mode = 'on') {
   if (cadence === 'stress') checkPlaybackStress(row, reference, variant, mode);
   else checkRegionReplay(row, reference, mode, variant, cadenceFields(cadence));
+  checkClock(row, mode);
+  const {audioUnderruns, firstFiveSeconds} = row.profile;
+  if (!Number.isSafeInteger(audioUnderruns) || !Number.isSafeInteger(firstFiveSeconds) ||
+      firstFiveSeconds < 0 || firstFiveSeconds > audioUnderruns)
+    throw Error('Incomplete playback diagnostics');
+}
+
+export function checkClock(row, mode) {
   const g = row.guest;
   const sum = key => g.periods.reduce((n,p) => n + p[key], 0);
   if (g.warmup !== 300 || g.mask !== 0x8270000 || !Number.isSafeInteger(g.polls) || g.polls <= 0 ||
@@ -37,10 +45,7 @@ export function checkReplay(row, reference, cadence, variant, mode = 'on') {
       g.guestSeconds !== g.ticks / 486000000 || row.seconds !== g.wallMs / 1000 ||
       row.speedPercent !== (mode === 'diagnostic' ? null : g.guestSeconds * 100 / row.seconds))
     throw Error('Inconsistent playback clock or controller evidence');
-  const {audioUnderruns, firstFiveSeconds} = row.profile;
   if (row.profile.includesWarmup !== true || row.profile.captureVideo !== false ||
-      !Number.isSafeInteger(audioUnderruns) || !Number.isSafeInteger(firstFiveSeconds) ||
-      firstFiveSeconds < 0 || firstFiveSeconds > audioUnderruns ||
       !Number.isFinite(g.thread.all.wallMs) || g.thread.all.wallMs <= 0 ||
       !Number.isFinite(g.thread.all.cpuMs) || g.thread.all.cpuMs <= 0)
     throw Error('Incomplete playback diagnostics');

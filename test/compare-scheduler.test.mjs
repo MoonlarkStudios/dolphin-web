@@ -7,6 +7,9 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {checkScheduler, schedulerTrials} from './compare-scheduler.mjs';
 import {compilerComparison} from './compare-msr.mjs';
+import {hostComparison, hostTrials} from './compare-hosts.mjs';
+import {checkReplay} from './compare-playback.mjs';
+import {checkHosts} from './host-suite.mjs';
 import {guestThreads} from './guest-trace.mjs';
 import {replayTrial} from './playback-fixture.mjs';
 import {checkReturnCampaigns, checkRfi, checkUnmatched, checkXer, checkSuite, playbackEnv} from './playback-suite.mjs';
@@ -29,7 +32,7 @@ test('stress pairs reverse around both cadences with unique report names', () =>
 });
 
 function capture(scene, arm, suffix, cpus) {
-  const row = replayTrial(scene, 'region-' + arm, {fe:23, msr:25, xer:26, returns:27, rfi:28, unmatched:29}[arm]);
+  const row = replayTrial(scene, 'region-' + arm, {fe:23, msr:25, xer:26, returns:27, rfi:28, unmatched:29, continue:30}[arm]);
   row.guest.hash = scene.charCodeAt(0);
   if (arm === 'xer') row.preparation.prepared.bytes++;
   if (suffix?.endsWith('-2')) row.preparation.prepared.ms++;
@@ -370,5 +373,70 @@ test('unmatched plan shape and byte counts follow RFI even where the XER plan di
       change(row.guest);
       return row;
     }, probes));
+  }
+});
+
+test('continuation diagnostics survive replay validation with both counters required', () => {
+  const row = capture('D','continue','','2-3');
+  diagnostic(row, 'rfi');
+  row.guest.regions.continuation = {escaped:2, resumed:1, escapedAgain:0, notEntry:0};
+  checkReplay(row, row, 'stress', row.variant, 'diagnostic');
+  delete row.guest.regions.continuation;
+  assert.throws(() => checkReplay(row, row, 'stress', row.variant, 'diagnostic'), /continuation/);
+});
+
+function hostRow({scene, arm, target, suffix, cpus}) {
+  const row = capture(scene, arm, suffix, cpus);
+  row.target = target;
+  row.profile.presentation = {new:100, older:0, newHz:50};
+  Object.assign(row.guest, {slowFields:0, fieldP99Ms:20});
+  if (target === 'emulatorjs-worker') {
+    delete row.guest.thread.admission;
+    delete row.guest.thread.repeatContext;
+    row.profile.run = {calls:42, workerCalls:42};
+    row.profile.audio = {buffers:50, nonSilent:42, seconds:31, gapsOver1Ms:2, uncoveredMs:4, worstGapMs:3};
+  }
+  return row;
+}
+
+test('host trials retain both masks and compilers, reverse the stress order and pin the same work', () => {
+  const trials = hostTrials(schedule.affinity);
+  const sequence = trials.map(({target, arm, cpus}) => target + arm + cpus);
+  assert.equal(trials.length, 48);
+  assert.equal(new Set(trials.map(r => r.file)).size, 48);
+  assert.equal(new Set(sequence.slice(0,8)).size, 8);
+  assert.deepEqual(sequence.slice(-8).reverse(), sequence.slice(0,8));
+  const compare = hostComparison();
+  compare(trials[0], hostRow(trials[0]));
+  for (const corrupt of [row => row.profile.run.workerCalls--, row => row.profile.audio.nonSilent = 0,
+    row => row.guest.thread.scheduler.cpusAllowedList = '2-5', row => row.guest.hash++,
+    row => row.preparation.prepared.bytes++, row => row.guest.dispatch++,
+    row => row.target = 'direct', row => row.guest.thread.pictures.fresh.fields--]) {
+    const sample = hostRow(trials[1]);
+    corrupt(sample);
+    assert.throws(() => compare(trials[1], sample));
+  }
+});
+
+test('the offline host check rejects reordered, missing and changed captures', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'paired-hosts-'));
+  try {
+    const reports = hostTrials(schedule.affinity).map((trial, i) => {
+      const data = JSON.stringify({...hostRow(trial), bootMs:i});
+      writeFileSync(join(dir, trial.file), data);
+      return [trial.file, createHash('sha256').update(data).digest('hex')];
+    });
+    const save = rows => writeFileSync(join(dir, 'suite.json'), JSON.stringify({reports:rows,
+      affinity:schedule.affinity, build:'f'.repeat(64), inputs:'a'.repeat(64)}));
+    save(reports.slice(1));
+    assert.throws(() => checkHosts(dir), /Missing/);
+    save(reports.toReversed());
+    assert.throws(() => checkHosts(dir), /order/);
+    save(reports);
+    assert.equal(checkHosts(dir).length, 48);
+    writeFileSync(join(dir, reports[0][0]), '{}');
+    assert.throws(() => checkHosts(dir), /changed/);
+  } finally {
+    rmSync(dir, {recursive:true, force:true});
   }
 });

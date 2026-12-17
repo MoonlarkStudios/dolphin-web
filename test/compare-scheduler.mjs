@@ -22,7 +22,7 @@ function parseCpus(value, size) {
 }
 
 // Adjacent compiler versions measured on every scene and affinity.
-export const pairedControls = new Map([['xer','msr'], ['rfi','xer']]);
+export const pairedControls = new Map([['xer','msr'], ['rfi','xer'], ['continue','rfi']]);
 
 export function schedulerTrials(affinity, candidate = 'msr', diagnostic = false) {
   if (!Array.isArray(affinity) || affinity.length !== 2) throw Error('Missing scheduler affinity pair');
@@ -69,8 +69,14 @@ export function schedulerTrials(affinity, candidate = 'msr', diagnostic = false)
 const close = (a, b) => Math.abs(a - b) < 1e-6;
 
 export function checkScheduler(thread, cpus, options) {
-  const {all, scheduler:s, repeatContext, pictures} = thread;
   validateRepeatContext(thread, options);
+  return checkAffinity(thread, cpus);
+}
+
+// The linked worker has no browser timer admission records. Both hosts
+// still need the same task-level CPU bounds and the exact requested mask.
+export function checkAffinity(thread, cpus) {
+  const {all, scheduler:s, repeatContext, pictures} = thread;
   if (!s || s.cpusAllowedList !== cpus ||
       !Number.isSafeInteger(s.polls) || s.polls < 4 || !Number.isFinite(s.pollCpuMs) || s.pollCpuMs < 0 ||
       ![s.startBracketMs,s.endBracketMs].every(n => Number.isFinite(n) && n > 0 && n <= 250) ||

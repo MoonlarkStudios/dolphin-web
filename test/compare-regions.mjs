@@ -8,10 +8,11 @@ import {browserVariants} from '../scripts/browser-engine.mjs';
 
 // Require complete preparation for this experiment. A valid partial plan in
 // the player is not interchangeable with a fully admitted benchmark arm.
-function directEvidence({guest, gpu, preparation}, mode, fresh) {
+export function checkInstalledReplay({guest, gpu, preparation, target}, mode, fresh) {
   const {regions:r, thread} = guest;
   const pictures = thread.pictures;
-  if (guest.recovery !== false || guest.syncBudgetUs !== 0 || !thread.admission ||
+  if (guest.recovery !== false || guest.syncBudgetUs !== 0 ||
+      (target === 'emulatorjs-worker' ? thread.admission !== undefined : !thread.admission) ||
       thread.all.cpuProfile || pictures?.fresh?.fields !== fresh ||
       pictures.duplicate?.fields !== 1440 - fresh || ['noOutput','pending'].some(k => pictures[k]?.fields !== 0) ||
       !gpu?.direct || ['readbacks','missPipe','missBg','skipDraw'].some(k => gpu[k] !== 0))
@@ -64,8 +65,9 @@ function checkRegionEvidence(row, reference, mode, variant, fresh) {
   const legacyMsr = variant === 'region-msr' && stats?.boundaries === undefined;
   // The first dispatch campaign predates the RI breakdown. New live captures require it.
   checkRegions(stats, mode, {modes:scan, archived:true, transitions:!legacy && probe?.transitions,
-    boundaries:!legacyMsr && probe?.boundaries, returns:probe?.returns, rfi:probe?.rfi, unmatched:probe?.unmatched});
-  if (direct) directEvidence(row, mode, fresh);
+    boundaries:!legacyMsr && probe?.boundaries, returns:probe?.returns, rfi:probe?.rfi, unmatched:probe?.unmatched,
+    continuation:probe?.continuation});
+  if (direct) checkInstalledReplay(row, mode, fresh);
 }
 
 // A half-rate fixture must be selected ahead of time. Never infer a lower
