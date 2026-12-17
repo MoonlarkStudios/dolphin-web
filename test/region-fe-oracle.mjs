@@ -9,6 +9,8 @@ import {checkXer} from './region-xer-cases.mjs';
 import {checkReturns} from './region-return-cases.mjs';
 import {checkRfi} from './region-rfi-cases.mjs';
 import {checkUnmatched} from './region-unmatched-cases.mjs';
+import {checkContinuation} from './region-continuation-cases.mjs';
+import {pairedInstaller} from './region-pair.mjs';
 
 const comparisons = new Map([
   [undefined, {names:['regions','region-fe'], label:'FE'}],
@@ -16,13 +18,14 @@ const comparisons = new Map([
   ['--xer', {names:['region-msr','region-xer'], label:'XER', check:checkXer}],
   ['--returns', {names:['region-xer','region-returns'], label:'returns', check:checkReturns}],
   ['--rfi', {names:['region-xer','region-rfi'], label:'RFI', check:checkRfi}],
+  ['--continue', {names:['region-rfi','region-continue'], label:'continuation', check:checkContinuation}],
   ['--unmatched', {names:['region-rfi','region-unmatched'], label:'unmatched', check:checkUnmatched}]
 ]);
 const args = process.argv.slice(2).filter(arg => arg !== '--no-fprf');
 assert.ok(args.length <= 1 && comparisons.has(args[0]), 'Select a single compiler comparison');
 const {names, label, check} = comparisons.get(args[0]);
-const unmatched = check === checkUnmatched;
-const rfi = check === checkRfi || unmatched;
+const sharedCompiler = check === checkUnmatched || check === checkContinuation;
+const rfi = check === checkRfi || sharedCompiler;
 const guardedMsr = names[0] !== 'regions';
 const probes = verifyProbeSet(names);
 const source = pathToFileURL((process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin') + '/');
@@ -30,7 +33,7 @@ const upstream = file => import(new URL(file, source));
 const {loadAotCore, bigEndian, HELPER_SIGNATURES, ORACLE_CODE:pc, STOP} =
   await upstream('tests/helpers/aot-core-equivalence.mjs');
 const {PRODUCTION_DISABLE_MASK} = await upstream('tests/helpers/jit-oracle.mjs');
-const {assembleRegion} = await upstream('src/aot-region-module.js');
+const {assembleRegion, regionHeapOfBytes, patchRegionHeap} = await upstream('src/aot-region-module.js');
 const {regionHash} = await upstream('src/aot-plan.js');
 const mask = PRODUCTION_DISABLE_MASK;
 assert.ok(mask & (1 << 18)); // Chain cache.
@@ -56,8 +59,8 @@ for (const c of [baseline, core]) {
   c.module._DolphinWeb_SetFprfForTest(Number(fprf));
 }
 const old = identity(baseline), current = identity(core);
-if (unmatched) {
-  // The observer reads the existing return protocol. Its compiler is unchanged.
+if (sharedCompiler) {
+  // Both experiments consume the existing return protocol without changing codegen.
   assert.deepEqual(old, current);
 } else {
   assert.notEqual(old.version, current.version);
@@ -216,7 +219,7 @@ function install(region, layout, cpu = core) {
 core.setRegionsEnabled(true);
 core.setRegionChaining(true);
 // Deliberately corrupt a layout bit when both probes use the same compiler.
-install(first, unmatched ? (old.layout ^ 1) >>> 0 : old.layout);
+install(first, sharedCompiler ? (old.layout ^ 1) >>> 0 : old.layout);
 assert.equal(core.regionCount(), 0);
 const skipped = m._DolphinWeb_AotRegionsSkippedMmu();
 core.setMMUMode(true);
@@ -272,7 +275,8 @@ function checkNested(outer, leafProgram, cases, prepare) {
 
 if (check) {
   const {makeRng, randomState} = await upstream('tests/helpers/jit-oracle.mjs');
-  check({baseline, core, mask, modes, pc, state, compile, compare, install, checkNested, makeRng, randomState});
+  const pair = sharedCompiler && pairedInstaller({baseline, core, compile, install, regionHeapOfBytes, patchRegionHeap});
+  check({baseline, core, mask, modes, pc, state, compile, compare, install, checkNested, makeRng, randomState, pair});
 }
 console.log(trials, 'region ' + label, 'trials matched, fprf=' + fprf);
 assert.ok(probes.equals(verifyProbeSet(names)), 'Probes changed during the oracle run');

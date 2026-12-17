@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import assert from 'node:assert/strict';
+
+export function checkContinuation({baseline, core, mask, modes, pc, state, compare, pair, makeRng, randomState}) {
+  const m = core.module;
+  const outer = pc + 0x10000, middle = outer + 0x100, leaf = middle + 0x100;
+  const landing = outer + 0x1000, absent = landing + 0x100, lazy = landing + 0x200;
+  const loop = landing + 0x300, terminal = landing + 0x500, setup = landing + 0x600;
+  const addi = 0x38630001, blr = 0x4e800020, mtlr5 = 0x7ca803a6;
+  pair(outer, [0x48000101, addi, 0x480003f8]); // bl middle, addi, b out
+  pair(middle, [0x7cc802a6, 0x480000fd, addi, 0x7cc803a6, blr]); // save LR, bl leaf
+  pair(leaf, [mtlr5, blr]);
+  pair(landing, [addi, 0x480000fc]); // b absent
+  pair(lazy, [0xfc22182a, 0x480000fc]); // fadd
+  pair(loop, [0x48000101, addi, 0x480003f8]);
+  pair(loop + 0x100, [mtlr5, blr]); // a second escape, back to loop
+  pair(terminal, [0x4c000064]); // rfi
+
+  function returning(target, fe = 0x900, pending = 0) {
+    const words = state(fe, {pending});
+    words[5] = target;
+    return words;
+  }
+
+  // One candidate dispatch equals one or two control invocations. Compare
+  // with the interpreter as well, including NPC and every charged cycle.
+  function dispatch(words, steps, end, {at = outer, budget = 1000, resume = false,
+    missed = false, stops = 0, escapes = 1, prepare} = {}) {
+    compare(words, steps, () => {
+      baseline.loadState(words, at);
+      baseline.setDowncount(budget);
+      assert.equal(baseline.dispatchRegion(), 1);
+      if (resume) {
+        assert.equal(baseline.pc(), (words[5] & ~3) >>> 0);
+        assert.equal(baseline.dispatchRegion(), Number(!missed));
+      }
+      core.regionStats(0);
+      m._DolphinWeb_RegionCallStats(1);
+      try {
+        m._DolphinWeb_RegionCallDepthForTest(9); // never inherit an old stack
+        assert.equal(core.dispatchRegion(), 1);
+        assert.equal(core.pc(), end);
+        assert.deepEqual(core.state(), baseline.state());
+        assert.equal(core.downcount(), baseline.downcount());
+        assert.equal(m._DolphinWeb_RegionCallDepthForTest(-1), 0);
+        const ptr = m._DolphinWeb_RegionCallStats(-1) >>> 0;
+        const calls = new Uint32Array(m.HEAPU8.buffer, ptr, 6);
+        assert.equal(calls[3], escapes);
+        const stats = core.regionStats();
+        assert.equal(stats.regionCalls, 1 + Number(resume));
+        assert.equal(stats.regionNotEntry, Number(missed));
+        assert.equal(stats.regionStops, stops);
+        assert.equal(stats.regionCycles, budget - core.downcount());
+      } finally {
+        m._DolphinWeb_RegionCallStats(0);
+      }
+    }, budget, at, prepare);
+  }
+
+  for (const fe of [0, ...modes]) {
+    dispatch(returning(landing, fe), 7, absent, {resume:true});
+    dispatch(returning(absent, fe), 5, absent);
+    // The return to the outer caller skips a frame but never escapes.
+    dispatch(returning(outer + 4, fe), 7, outer + 0x400, {escapes:0});
+    // A second escape must yield to the interpreter loop even with ample budget.
+    dispatch(returning(loop, fe), 8, loop, {resume:true, escapes:2});
+  }
+
+  // Test different incoming GPRs, masked LR bits, carry/overflow and
+  // conditional state. A resumed invocation must use the actual PC.
+  const rng = makeRng(0x5c01);
+  for (let i = 0; i < 128; ++i) {
+    const words = randomState(rng);
+    words[33] &= 0x7fffffff; // SO clear
+    words[36] = 0;
+    words[37] = 0x2032 | rng.pick([0, ...modes]);
+    words[5] = landing + (i & 3);
+    dispatch(words, 7, absent, {resume:true});
+  }
+
+  // Exhaust the slice in the last block of each call, then leave one cycle.
+  // Each mtlr costs two cycles, so the first escape requires more than
+  // six cycles and the second more than ten. A block can overshoot zero.
+  for (const budget of [4, 5, 6])
+    dispatch(returning(landing), 5, landing, {budget, escapes:0});
+  for (const budget of [7, 8])
+    dispatch(returning(landing), 7, absent, {budget, resume:true});
+  for (const budget of [8, 9, 10, 11])
+    dispatch(returning(loop), 8, loop, {budget, resume:true, escapes:budget > 10 ? 2 : 1});
+
+  // An interrupt masked by EE still requires normal dispatch. FE is off,
+  // so the initial region-entry check alone cannot enforce this.
+  for (const pending of [1, 4, 5]) dispatch(returning(landing, 0, pending), 5, landing);
+  const noFp = returning(lazy);
+  noFp[37] &= ~0x2000;
+  dispatch(noFp, 5, lazy, {resume:true, missed:true});
+
+  // Exercise the redispatch switch, the slow lookup and module entry.
+  try {
+    m._SetCachedInterpreterDisableMask(mask | (1 << 15));
+    dispatch(returning(landing), 5, landing);
+    m._SetCachedInterpreterDisableMask(mask & ~((1 << 16) | (1 << 18)));
+    dispatch(returning(landing), 7, absent, {resume:true});
+  } finally {
+    m._SetCachedInterpreterDisableMask(mask);
+  }
+
+  // Restore derived state separately before interpreter and compiled runs.
+  for (const cpu of [baseline, core])
+    cpu.load(setup, Uint8Array.of(0x7c,0xa0,0x01,0x24, 0x7c,0x00,0x02,0x64)); // mtmsr r5, tlbie
+  function prime() {
+    const words = state(0);
+    words[5] = words[37];
+    for (const cpu of [baseline, core]) {
+      cpu.loadState(words, setup);
+      assert.equal(cpu.interpretOne(), 0);
+      assert.equal(cpu.module._DolphinGuestPageTablePending(), 0);
+    }
+  }
+  function defer() {
+    prime();
+    const words = state(0);
+    words[37] &= ~0x10;
+    for (const cpu of [baseline, core]) {
+      cpu.loadState(words, setup + 4);
+      assert.equal(cpu.interpretOne(), 0);
+      assert.equal(cpu.module._DolphinGuestPageTablePending(), 1);
+    }
+  }
+  dispatch(returning(landing), 5, landing, {prepare:defer});
+
+  // A terminal return or synchronous trap must never take the new edge.
+  for (const user of [false, true]) {
+    const words = state(user ? 0x4000 : 0);
+    words[37] &= ~2;
+    words[240] = landing;
+    words[241] = state(0)[37];
+    const end = user ? 0x700 : landing;
+    dispatch(words, 1, end, {at:terminal, prepare:prime, stops:Number(user), escapes:0});
+    words[5] = terminal;
+    dispatch(words, 6, end, {resume:true, prepare:prime, stops:Number(user)});
+  }
+
+  // Warm the lookup, clear verification and reverify only the callers.
+  // The continuation must not reverify a target or follow a stale handle.
+  dispatch(returning(landing), 7, absent, {resume:true, prepare:prime});
+  for (const cpu of [baseline, core]) cpu.unverifyRegions();
+  const restored = state(0);
+  restored[5] = restored[34];
+  dispatch(restored, 2, restored[34], {at:leaf, escapes:0});
+  restored[5] = middle + 8;
+  dispatch(restored, 7, restored[34], {at:middle, escapes:0});
+  dispatch(returning(landing), 5, landing);
+  dispatch(returning(landing), 5, landing);
+  dispatch(state(0), 2, absent, {at:landing, escapes:0});
+  dispatch(returning(landing), 7, absent, {resume:true});
+  for (const cpu of [baseline, core]) {
+    cpu.load(landing, Uint8Array.of(0x38,0x63,0,2));
+    cpu.invalidate(landing, 4);
+  }
+  dispatch(returning(landing), 5, landing);
+  assert.equal(core.dispatchRegion(), 0);
+}

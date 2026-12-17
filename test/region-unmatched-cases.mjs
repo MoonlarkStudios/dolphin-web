@@ -5,7 +5,7 @@ const empty = {continued:0, notEntry:0, stops:0, escaped:0, rfi:0, unknown:0,
   live:0, verified:0, guardReady:0, ready:0, sites:0, top1:0, top8:0, top64:0,
   direct:0, indirect:0, other:0, unavailable:0, frameMisses:0, depthCap:0};
 
-export function checkUnmatched({baseline, core, pc, state, compile, compare, install}) {
+export function checkUnmatched({baseline, core, pc, state, compile, compare, pair}) {
   const m = core.module;
   assert.equal(baseline.module._DolphinGuestUnmatchedSnapshot, undefined);
   function snapshot(reset = false) {
@@ -24,33 +24,6 @@ export function checkUnmatched({baseline, core, pc, state, compile, compare, ins
   const outer = pc + 0x10000, middle = outer + 0x100, leaf = middle + 0x100;
   const landing = outer + 0x1000, absent = landing + 0x100, terminal = landing + 0x200;
   const addi = 0x38630001, blr = 0x4e800020, rfi = 0x4c000064;
-  baseline.setRegionsEnabled(true);
-  baseline.setRegionChaining(true);
-  // In a browser each CPU runs in its own worker. The upstream allocator
-  // stores free funcref slots and pending fragment handles on globalThis.
-  // Keep those per table when installing both engines in one Node realm.
-  const slots = [], fragments = new Map();
-  function inControlTable(action) {
-    const {_dolphinFreeTableSlots:free, _dolphinRegionFragments:pending} = globalThis;
-    globalThis._dolphinFreeTableSlots = slots;
-    globalThis._dolphinRegionFragments = fragments;
-    try {
-      return action();
-    } finally {
-      globalThis._dolphinFreeTableSlots = free;
-      globalThis._dolphinRegionFragments = pending;
-    }
-  }
-  // No embedded heap addresses in these register-only modules. The emitted
-  // code and entries must match even though each CPU gets its own instance.
-  function pair(at, program) {
-    const control = inControlTable(() => compile(program, at, baseline, true));
-    const probe = compile(program, at, core, true);
-    assert.deepEqual(probe.entries, control.entries);
-    assert.deepEqual(probe.bytes, control.bytes);
-    inControlTable(() => install(control, undefined, baseline));
-    install(probe);
-  }
   pair(outer, [0x48000101, addi, 0x480003f8]); // bl middle, then addi and branch out
   pair(middle, [0x7cc802a6, 0x480000fd, addi, 0x7cc803a6, blr]); // save LR in r6, bl leaf
   pair(leaf, [0x7ca803a6, blr]); // mtlr r5, blr
