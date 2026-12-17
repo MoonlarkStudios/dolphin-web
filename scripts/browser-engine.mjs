@@ -26,6 +26,7 @@ export const browserVariants = new Map([
   ['region-xer', {mode:26, linked:true, build:'direct-regions', transitions:true, boundaries:true}],
   ['region-returns', {mode:27, linked:true, build:'direct-regions', transitions:true, boundaries:true, returns:true}],
   ['region-rfi', {mode:28, linked:true, build:'direct-regions', transitions:true, boundaries:true, rfi:true}],
+  ['region-continue', {mode:30, linked:true, build:'direct-regions', transitions:true, boundaries:true, rfi:true, continuation:true}],
   ['region-unmatched', {mode:29, linked:true, build:'direct-regions', transitions:true, boundaries:true, rfi:true, unmatched:true}]
 ]);
 

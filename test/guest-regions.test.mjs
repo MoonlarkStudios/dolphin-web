@@ -63,6 +63,10 @@ test('the target selects the region binary and only the diagnostic can count sca
   for (const mode of ['off', 'on', undefined])
     assert.throws(() => regionMode(mode, {...opts, variant:unmatched}), /BENCH_REGIONS/);
   assert.throws(() => resolve('region-unmatched', 'webgpu'), /BENCH_VARIANT/);
+  const continuation = resolve('region-continue', 'direct');
+  assert.deepEqual(continuation, {...rfi, mode:30, continuation:true});
+  for (const mode of ['on', 'diagnostic'])
+    assert.equal(regionMode(mode, {...opts, variant:continuation}), mode);
 });
 
 test('only diagnostic FE trials report both complete transition histograms', () => {
@@ -166,6 +170,23 @@ test('unmatched diagnostics reconcile status totals, reachability and destinatio
   assert.throws(() => check(), /unmatched/);
   assert.throws(() => checkRegions({...base, unmatched:sample}, 'diagnostic', {rfi:true}), /unmatched/);
   assert.throws(() => checkRegions(snapshots(true), 'on', flags), /unmatched/);
+});
+
+test('bounded continuations never account for more than one additional invocation', () => {
+  const flags = {rfi:true, continuation:true};
+  const base = {...diagnostic(), calls:10, stops:1, notEntry:1, chained:5,
+    rfi:{completed:1, slow:1, trapped:1, interpreted:0}};
+  const valid = {escaped:5, resumed:4, escapedAgain:2, notEntry:1};
+  const check = (continuation, overrides) => checkRegions({...base, continuation, ...overrides}, 'diagnostic', flags);
+  check(valid);
+  check({...valid, escaped:0, resumed:0, escapedAgain:0, notEntry:0});
+  for (const change of [{escaped:4, resumed:5}, {escaped:7}, {resumed:2}, {escapedAgain:3},
+    {notEntry:2}, {resumed:4.5}, {pc:0}])
+    assert.throws(() => check({...valid, ...change}), /continuation/);
+  assert.throws(() => check(valid, {chained:3}), /continuation/);
+  assert.throws(() => check(undefined), /continuation/);
+  assert.throws(() => checkRegions({...base, continuation:valid}, 'diagnostic', {rfi:true}), /continuation/);
+  assert.throws(() => checkRegions({...snapshots(true), continuation:valid}, 'on', flags), /continuation/);
 });
 
 test('rfi diagnostics reconcile completions and helper stops independently of cached callbacks', () => {

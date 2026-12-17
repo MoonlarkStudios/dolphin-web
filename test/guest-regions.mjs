@@ -122,7 +122,22 @@ function checkUnmatched(r) {
   checkConcentration(u.sites, u.escaped, u.top1, u.top8, u.top64, 'unmatched concentration');
 }
 
-export function checkRegions(r, mode, {modes = false, transitions, boundaries, returns, rfi, unmatched, archived} = {}) {
+function checkContinuation(r) {
+  const c = r.continuation;
+  const keys = ['escaped','resumed','escapedAgain','notEntry'];
+  if (!c || Array.isArray(c) || Object.keys(c).length !== keys.length ||
+      !keys.every(k => Object.hasOwn(c, k) && count(c[k])))
+    throw Error('Invalid continuation counters');
+  // Each escaped first call may start at most one more invocation. A
+  // second escape always returns to dispatch, even with budget remaining.
+  if (c.resumed > Math.min(c.escaped, r.chained) || c.escapedAgain + c.notEntry > c.resumed ||
+      c.notEntry > r.notEntry || c.escaped + c.resumed > r.calls ||
+      c.escaped + c.escapedAgain > r.calls - r.notEntry - r.stops - r.rfi.completed)
+    throw Error('Inconsistent continuation counters');
+}
+
+export function checkRegions(r, mode, {modes = false, transitions, boundaries, returns, rfi, unmatched,
+  continuation, archived} = {}) {
   if (!mode && r === undefined) return;
   const on = mode !== 'off', diagnostic = mode === 'diagnostic';
   if (!r || !mode || r.diagnostic !== diagnostic)
@@ -138,6 +153,7 @@ export function checkRegions(r, mode, {modes = false, transitions, boundaries, r
   if ((returns && !diagnostic) || (!returns && 'returns' in r)) throw Error('Unexpected region returns');
   if (!(rfi && diagnostic) && 'rfi' in r) throw Error('Unexpected rfi counters');
   if (unmatched ? !diagnostic || !rfi : 'unmatched' in r) throw Error('Unexpected unmatched counters');
+  if (continuation && diagnostic ? !rfi || unmatched : 'continuation' in r) throw Error('Unexpected continuation counters');
   if (modes) {
     const {scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp} = r.modes ?? {};
     if (!diagnostic || ![scans, fe, otherwise, mapped, verified, enabled, pending, partial, fp].every(count) ||
@@ -176,4 +192,5 @@ export function checkRegions(r, mode, {modes = false, transitions, boundaries, r
   if (returns) checkReturns(r, archived);
   if (rfi) checkRfi(r);
   if (unmatched) checkUnmatched(r);
+  if (continuation) checkContinuation(r);
 }

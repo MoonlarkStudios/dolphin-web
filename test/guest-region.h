@@ -98,6 +98,9 @@ extern "C" void DolphinGuestRegionBegin(int diagnostic) {
   guest_region::diagnostic = diagnostic != 0;
 #ifdef DOLPHIN_GUEST_REGION_RFI
   guest_rfi::begin(guest_region::diagnostic);
+#ifdef DOLPHIN_GUEST_REGION_CONTINUE
+  guest_continuation::counts = {};
+#endif
 #endif
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
   guest_unmatched::counts.begin(guest_region::diagnostic, guest_unmatched::frames());
@@ -141,6 +144,9 @@ extern "C" void DolphinGuestRegionFinish() {
   if (!guest_region::diagnostic) return;
 #ifdef DOLPHIN_GUEST_REGION_RFI
   guest_rfi::report(false);
+#ifdef DOLPHIN_GUEST_REGION_CONTINUE
+  guest_continuation::report();
+#endif
 #endif
 #ifdef DOLPHIN_GUEST_REGION_UNMATCHED
   guest_unmatched::report(false);
