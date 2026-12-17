@@ -43,8 +43,8 @@ function fakeWorker(policy) {
       assert.equal(AL.getSourceParam('alGetSourcef', 1, 0x1024), 17);
       if (submit) AL.getSourceParam('alGetSourcei', 1, 0x1010);
     },
-    end() {
-      this.profile(() => {}); // The final profile fence can complete in the same quantum.
+    end(profile = true) {
+      if (profile) this.profile(() => {}); // The final profile fence can complete in the same quantum.
       const result = window.finishRefill();
       assert.equal(core._DolphinWeb_Loop, loop);
       assert.equal(core._DolphinWeb_Profile, guarded);
@@ -156,4 +156,11 @@ test('offline checks reject incomplete, inconsistent and unexpected worker trace
   }
   for (const bad of [{seconds:2}, {uncoveredMs:1}])
     assert.throws(() => checkRefillTrace(replay('low'), {...gameplay,...bad}, true), /trace/);
+});
+
+test('the default profile trace still requires a profiling fence', () => {
+  const worker = fakeWorker('normal');
+  worker.start();
+  assert.throws(() => worker.end(false), /Incomplete OpenAL/);
+  assert.throws(() => observeRefillTrace('unknown'), /Unknown OpenAL/);
 });

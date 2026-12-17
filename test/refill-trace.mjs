@@ -2,7 +2,8 @@
 // Install after observeRefill, only in extra diagnostic replays. All hooks
 // run on the browser thread and use its existing OpenAL context clock.
 // Nothing here reads PCM, polls the core or schedules another audio node.
-export function observeRefillTrace() {
+export function observeRefillTrace(mode = 'profile') {
+  if (mode !== 'profile' && mode !== 'release') throw Error('Unknown OpenAL refill trace mode');
   const core = window.EJS_emulator.Module;
   const {AL, presentation} = core;
   const ctx = AL.currentCtx, clock = ctx.audioCtx;
@@ -90,7 +91,7 @@ export function observeRefillTrace() {
     AL.scheduleContextAudio = scheduleContextAudio;
     const refill = finishRefill();
     if (failed || AL.currentCtx !== ctx || ctx.sources[source.id] !== source ||
-        !events.fences.some(f => f.caller === 'profileMs'))
+        (mode === 'profile' && !events.fences.some(f => f.caller === 'profileMs')))
       throw Error('Incomplete OpenAL refill trace');
     return {...refill, events};
   };
