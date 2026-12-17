@@ -1,8 +1,8 @@
 // Run all players from one process so every invocation receives the same
 // disc and raw checkpoint. Never infer file identity from the controller hash.
 import {spawnSync} from 'node:child_process';
-import {mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {readFileSync, realpathSync, statSync} from 'node:fs';
+import {desktopSession, executable} from './session.mjs';
 import {browserPlayer, checkPictures, compareMatched, comparePlayers, compareSync, compareTimers, desktopMetrics,
   directTarget, matchedTargets, players, syncModes} from './metrics.mjs';
 import {parseSyncBudget} from '../sync-budget.mjs';
@@ -26,8 +26,6 @@ if (variants[0] === '--direct') variants.shift();
 if (directOnly && sampleCpu) throw Error('Direct comparisons require tracing without CPU sampling');
 const targets = matched ? matchedTargets(variants) :
   directOnly ? [directTarget(variants)] : players(unlimited, variants, direct);
-const dir = 'emulatorjs-build/desktop';
-const exe = join(dir, 'runtime/dolphin-emu-nogui');
 const env = {...process.env};
 for (const key of Object.keys(env)) if (key.startsWith('BENCH_')) delete env[key];
 const sources = ['GAMECUBE_DISC', 'GAMECUBE_STATE'].map(key => {
@@ -72,50 +70,11 @@ function launch(executable, args, overrides, timeout) {
 }
 
 function desktop() {
-  const user = mkdtempSync(join(dir, 'session-'));
+  const session = desktopSession(env, unlimited);
   try {
-    const config = join(user, 'Config');
-    mkdirSync(config);
-    writeFileSync(join(config, 'Dolphin.ini'), `[Core]
-CPUCore = 1
-CPUThread = True
-SyncOnSkipIdle = ${unlimited ? 'True' : 'False'}
-FastDiscSpeed = True
-AccurateFmadds = False
-PrecisionFrameTiming = False
-OverclockEnable = True
-Overclock = 1
-SIDevice0 = 6
-SIDevice1 = 6
-SIDevice2 = 6
-SIDevice3 = 6
-EmulationSpeed = ${unlimited ? 0 : 1}
-DSPHLE = True
-SkipIPL = True
-[DSP]
-DSPThread = False
-Backend = Cubeb
-Volume = 0
-[Display]
-RenderWindowWidth = 640
-RenderWindowHeight = 480
-`);
-    writeFileSync(join(config, 'GFX.ini'), `[Hardware]
-VSync = False
-[Settings]
-InternalResolution = 1
-AspectRatio = 3
-ShaderCompilationMode = 0
-ShaderCompilerThreads = 0
-ShaderPrecompilerThreads = 0
-[Hacks]
-SkipDuplicateXFBs = False
-`);
-    const output = launch(exe, ['--user', realpathSync(user), '--platform', 'x11', '-v', 'Vulkan',
-      '-e', env.GAMECUBE_DISC, '-s', env.GAMECUBE_STATE], {DOLPHIN_DESKTOP_REPLAY:'1'}, 90000);
-    return desktopMetrics(output, unlimited);
+    return desktopMetrics(launch(executable, session.args, {DOLPHIN_DESKTOP_REPLAY:'1'}, 90000), unlimited);
   } finally {
-    rmSync(user, {recursive:true, force:true});
+    session.close();
   }
 }
 

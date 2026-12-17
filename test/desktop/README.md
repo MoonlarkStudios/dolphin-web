@@ -1,7 +1,7 @@
 # Comparing native Dolphin with the browser players
 
-The native comparison uses two NTSC GameCube scenes at one new picture per
-field. The [five-scene suite](#compare-direct-playback) exercises browser
+The original native comparison uses two NTSC GameCube scenes at one new picture per
+field. The [paired worker comparison](#pair-native-and-emulatorjs-worker-playback) uses five scenes. The [five-scene suite](#compare-direct-playback) exercises browser
 playback on Linux x86-64 at multiple cadences. Supply your own disc and
 a trusted raw state from the pinned browser player. Keep the state, disc
 and raw reports private. Use an isolated machine with no competing builds
@@ -56,6 +56,35 @@ Append `trace` after the order to collect Chromium's emulation-thread CPU
 clock for the same VI window, for example
 `npm run --silent bench:desktop -- unlimited forward trace`. Compare these
 trials separately. The native probe uses the thread CPU clock in both modes.
+
+### Pair native and EmulatorJS worker playback
+
+Use the verified desktop build above and the `build:guest-hosts` worker
+archives with the five [playback inputs](#compare-direct-playback). Supply
+canonical nested Linux CPU masks for two and four distinct physical cores.
+Use a new private output directory for each campaign.
+
+```sh
+DOLPHIN_LINUX_GPU=1 node test/desktop/matched-hosts.mjs run "$OUT" "$INPUTS" 2-3 2-5
+node test/desktop/matched-hosts.mjs check "$OUT"
+```
+
+The runner alternates the first player within 12 pairs and repeats D at
+the end in reverse order. Both players enable idle synchronization. Native
+JIT64 uses Dolphin's 1× throttle. EmulatorJS runs mode 30 with normal audio
+and RetroArch pacing. Both measure the same 1,440 fields after 300 warmup
+fields. The offline check reconciles the six periods, controller poll count
+and input hash, arithmetic, installation, core affinity and audio evidence.
+It checks the recorded input and build digests without reopening private
+files. Keep the suite directory private.
+
+`guestSecondsPerWallSecond` shows paced progress. `cpuRatio` divides
+worker emulation-thread CPU milliseconds per guest second by the native
+value. It excludes other threads and GPU work. RetroArch's field timer
+remains active, so this comparison cannot establish uncapped throughput.
+`repeated` counts observed duplicate presentations. C and E normally
+repeat 720 times. Native callbacks can straddle sample boundaries by one
+swap. A pending swap is excluded from the duplicate count.
 
 ### Include the direct browser host
 

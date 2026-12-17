@@ -6,15 +6,22 @@ const fields = 1440, period = 240, frequency = 486000000;
 
 // Accept only one completed capture. Boot, failed restore and teardown output
 // must never be mistaken for a short (and therefore "fast") sample.
-export function desktopMetrics(stdout, unlimited) {
+export function desktopProfile(stdout) {
   const prefix = '[desktop-profile]';
   const rows = stdout.split('\n').filter(line => line.startsWith(prefix));
   if (rows.length !== 1) throw Error('Expected a single successful desktop checkpoint replay');
-  const data = JSON.parse(rows[0].slice(prefix.length));
+  return JSON.parse(rows[0].slice(prefix.length));
+}
+
+export function desktopMetrics(stdout, unlimited) {
+  return desktopResult(desktopProfile(stdout), unlimited);
+}
+
+export function desktopResult(data, unlimited, idleSync = unlimited) {
   const {samples, timeline, polls, hash, warmup, fused, speed, syncOnIdle, adapter} = data;
   if (data.cpu !== 'JIT64' || data.renderer !== 'Vulkan' || data.dualCore !== true ||
       data.frequency !== frequency || ![0, 1].includes(fused) || speed !== (unlimited ? 0 : 1) ||
-      syncOnIdle !== unlimited || typeof adapter !== 'string' || !adapter.trim() ||
+      syncOnIdle !== idleSync || typeof adapter !== 'string' || !adapter.trim() ||
       /llvmpipe|lavapipe|swiftshader|software/i.test(adapter))
     throw Error('Unexpected desktop CPU, Vulkan adapter or pacing configuration');
   if (data.fields !== fields || warmup !== 300 || !Array.isArray(samples) || samples.length !== 7 ||
@@ -34,7 +41,7 @@ export function desktopMetrics(stdout, unlimited) {
     const newPresents = s.newPresents - first.newPresents;
     if (ticks <= 0 || cpuMs <= 0 || newPresents <= 0 || newPresents > s.presents - first.presents)
       throw Error('Missing desktop CPU or video progress');
-    return {ticks, cpuMs, newPresents};
+    return {ticks, cpuMs, wallMs:s.wall - first.wall, presents:s.presents - first.presents, newPresents};
   });
   const total = key => periods.reduce((n, p) => n + p[key], 0);
   const wallMs = timeline.at(-1) - timeline[0];
@@ -43,7 +50,7 @@ export function desktopMetrics(stdout, unlimited) {
   return {
     target:'desktop', speedPercent:100 * guestSeconds / (wallMs / 1000),
     guest:{fields, warmup, polls, hash, fused, speed, syncOnIdle, periods, wallMs, guestSeconds,
-      cpuMs:total('cpuMs'), newPresents:total('newPresents'),
+      cpuMs:total('cpuMs'), presents:total('presents'), newPresents:total('newPresents'),
       fieldP99Ms:gaps[Math.ceil(.99 * fields) - 1],
       slowFields:gaps.filter(ms => ms > 2000 * guestSeconds / fields).length}
   };
