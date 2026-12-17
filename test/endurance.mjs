@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {createHash} from 'node:crypto';
-import {readFileSync, statSync} from 'node:fs';
-import {join} from 'node:path';
+import {lstatSync, readFileSync, statSync} from 'node:fs';
+import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {serveFiles} from '../scripts/serve.mjs';
 import {chromiumOptions, requireHardware} from './chromium.mjs';
@@ -21,19 +21,33 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
 
 // Only public bundle files and the normal demo entry point go on loopback.
 // File inputs in a fresh browser context carry the disc and save.
-export function release(root) {
-  const manifest = readFileSync(join(root, 'manifest.json'));
+export function release(directory) {
+  const root = resolve(directory);
+  if (!lstatSync(root).isDirectory()) throw Error('Expected a release directory');
+  function regularFile(name) {
+    let path = root;
+    const parts = name.split('/');
+    for (const [i, part] of parts.entries()) {
+      path = join(path, part);
+      const stat = lstatSync(path);
+      const expected = i === parts.length - 1 ? stat.isFile() : stat.isDirectory();
+      if (!expected) throw Error('Expected a regular release file without symlinks');
+    }
+    return path;
+  }
+  const manifest = readFileSync(regularFile('manifest.json'));
   const {version, files} = JSON.parse(manifest);
   if (version !== '4.2.3-2' || !files?.[core]) throw Error('Expected optimized EmulatorJS 4.2.3-2');
   const routes = new Map([['/', 'emulatorjs/index.html'], ['/player.js', 'emulatorjs/player.js']]);
   for (const [name, hash] of Object.entries(files)) {
-    if (!/^(?:disc\.js|data\/(?:[\w.-]+\/)*[\w.-]+\.(?:js|css|json|data|wasm))$/.test(name) ||
-        name.split('/').some(part => part === '.' || part === '..'))
+    const metadata = /^(?:sources\.json|licenses\/[a-z0-9-]+\.txt)$/.test(name);
+    const asset = /^(?:disc\.js|data\/(?:[\w.-]+\/)*[\w.-]+\.(?:js|css|json|data|wasm))$/.test(name);
+    if (!(asset || metadata) || name.split('/').some(part => part === '.' || part === '..'))
       throw Error('Invalid bundle route');
-    const path = join(root, name);
+    const path = regularFile(name);
     if (createHash('sha256').update(readFileSync(path)).digest('hex') !== hash)
       throw Error('Bundle checksum mismatch');
-    routes.set('/' + name, path);
+    if (!metadata) routes.set('/' + name, path);
   }
   return {routes, version, manifestSha256:createHash('sha256').update(manifest).digest('hex')};
 }
@@ -120,11 +134,12 @@ async function run(browser, url, {disc, save, seconds}, emit) {
   await page.locator('footer input[type=file]').setInputFiles(disc);
   await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
     null, {timeout:90000});
+  if (await page.locator('output').textContent() !== 'Running') throw Error('Worker startup failed');
+  emit({event:'booted'});
   await page.waitForFunction(() => {
     const state = window.EJS_emulator?.Module?.dolphinRegions?.()?.state;
     return (state && state !== 'preparing') || window.EJS_emulator?.failedToStart;
-  },
-  null, {timeout:180000, polling:500});
+  }, null, {timeout:180000, polling:500});
   if (error || archives !== 1) throw Error(error ?? 'Expected one regular archive');
   await page.evaluate(() => {
     if (window.EJS_emulator?.Module?.dolphinRegions?.()?.state !== 'ready')
@@ -150,8 +165,8 @@ async function run(browser, url, {disc, save, seconds}, emit) {
 
 async function main() {
   const config = options(process.env);
-  const size = statSync(config.save).size;
-  if (size <= 28 || size > 64 * 1024 * 1024 - 28 || !statSync(config.disc).isFile())
+  const save = statSync(config.save);
+  if (!save.isFile() || save.size <= 28 || save.size > 64 * 1024 * 1024 - 28 || !statSync(config.disc).isFile())
     throw Error('Invalid disc or checkpoint');
   const {chromium} = await import('playwright');
   const {routes, version, manifestSha256} = release(config.bundle);
