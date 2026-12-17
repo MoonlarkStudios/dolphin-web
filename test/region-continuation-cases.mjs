@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 export function checkContinuation({baseline, core, mask, modes, pc, state, compare, pair, compile, install,
   makeRng, randomState}) {
   const m = core.module;
+  assert.equal(baseline.module._DolphinGuestChainForTest, undefined);
   const outer = pc + 0x10000, middle = outer + 0x100, leaf = middle + 0x100;
   const landing = outer + 0x1000, absent = landing + 0x100, lazy = landing + 0x200;
   const loop = landing + 0x300, terminal = landing + 0x500, setup = landing + 0x600;
@@ -16,7 +17,7 @@ export function checkContinuation({baseline, core, mask, modes, pc, state, compa
   pair(loop, [0x48000101, addi, 0x480003f8]);
   pair(loop + 0x100, [mtlr5, blr]); // a second escape, back to loop
   pair(terminal, [0x4c000064]); // rfi
-  const collide = landing + 8192 * 4; // same RegionLookupSlot as landing
+  const collide = landing + 16384 * 4; // aliases both lookup and chain slots
   pair(collide, [0x38630003, 0x480000fc]);
 
   function returning(target, fe = 0x900, pending = 0) {
@@ -81,6 +82,65 @@ export function checkContinuation({baseline, core, mask, modes, pc, state, compa
     dispatch(returning(absent), 5, absent, {sampleEvery});
   }
 
+  // Resolve without invoking the result. The hook signs the actual
+  // function-table index negative on a full lookup. Even a refused hit
+  // must leave the entire CPU state and cycle budget alone.
+  const cache = 1 << 18, fragments = 1 << 16;
+  function lookup(at, bits, words = state(0), budget = 1000, reason = 'chained') {
+    let handle;
+    compare(words, 0, () => {
+      const before = core.regionChainStats();
+      m._SetCachedInterpreterDisableMask(bits);
+      try {
+        handle = m._DolphinGuestChainForTest();
+      } finally {
+        m._SetCachedInterpreterDisableMask(mask);
+      }
+      assert.equal(core.pc(), at);
+      assert.equal(core.regionChainStats()[reason], before[reason] + 1);
+      assert.equal(handle !== 0, reason === 'chained');
+    }, budget, at);
+    return handle;
+  }
+
+  const fragment = lookup(landing, mask & ~cache);
+  assert.ok(fragment < 0);
+  assert.equal(Math.abs(lookup(landing, mask)), -fragment);
+  // A disabled cache cannot pre-fill a slot or evict its current owner.
+  const other = lookup(collide, mask & ~cache);
+  assert.notEqual(fragment, other);
+  assert.equal(lookup(landing, mask), -fragment);
+  assert.equal(lookup(collide, mask), other);
+  assert.equal(lookup(collide, mask), -other);
+  assert.equal(lookup(landing, mask), fragment);
+  assert.equal(lookup(landing, mask), -fragment);
+
+  // Change the target policy with a warm entry and no code invalidation.
+  const moduleEntry = lookup(landing, mask & ~(fragments | cache));
+  assert.ok(moduleEntry < 0);
+  assert.notEqual(fragment, moduleEntry);
+  assert.equal(lookup(landing, mask & ~fragments), moduleEntry);
+  assert.equal(lookup(landing, mask & ~fragments), -moduleEntry);
+  assert.equal(lookup(landing, mask), fragment);
+  assert.equal(lookup(landing, mask), -fragment);
+
+  const noIr = state(0), noDr = state(0), so = state(0);
+  noIr[37] &= ~0x20;
+  noDr[37] &= ~0x10;
+  so[33] = 0x80000000;
+  for (const bits of [mask, mask & ~cache]) {
+    lookup(absent, bits, state(0), 1000, 'noRegion');
+    for (const budget of [-1, 0]) lookup(landing, bits, state(0), budget, 'outOfTime');
+    for (const words of [noIr, noDr, so, state(1), state(0x900, {fpscr:128}), state(0x900, {pending:4})])
+      lookup(landing, bits, words, 1000, 'refused');
+    for (const enable of [core.setRegionsEnabled, core.setRegionChaining]) {
+      enable(false);
+      try { lookup(landing, bits, state(0), 1000, 'refused'); }
+      finally { enable(true); }
+    }
+  }
+  assert.equal(lookup(landing, mask), -fragment);
+
   for (const fe of [0, ...modes]) {
     dispatch(returning(landing, fe), 7, absent, {resume:true});
     dispatch(returning(absent, fe), 5, absent);
@@ -130,8 +190,10 @@ export function checkContinuation({baseline, core, mask, modes, pc, state, compa
   try {
     m._SetCachedInterpreterDisableMask(mask | (1 << 15));
     dispatch(returning(landing), 5, landing);
-    m._SetCachedInterpreterDisableMask(mask & ~((1 << 16) | (1 << 18)));
-    dispatch(returning(landing), 7, absent, {resume:true});
+    for (const bits of [mask, mask & ~fragments, mask & ~cache, mask & ~(fragments | cache), mask]) {
+      m._SetCachedInterpreterDisableMask(bits);
+      dispatch(returning(landing), 7, absent, {resume:true});
+    }
   } finally {
     m._SetCachedInterpreterDisableMask(mask);
   }
@@ -176,6 +238,7 @@ export function checkContinuation({baseline, core, mask, modes, pc, state, compa
   // The continuation must not reverify a target or follow a stale handle.
   dispatch(returning(landing), 7, absent, {resume:true, prepare:prime});
   for (const cpu of [baseline, core]) cpu.unverifyRegions();
+  for (const bits of [mask, mask & ~cache]) lookup(landing, bits, state(0), 1000, 'refused');
   const restored = state(0);
   restored[5] = restored[34];
   dispatch(restored, 2, restored[34], {at:leaf, escapes:0});
@@ -189,6 +252,7 @@ export function checkContinuation({baseline, core, mask, modes, pc, state, compa
     cpu.load(landing, Uint8Array.of(0x38,0x63,0,2));
     cpu.invalidate(landing, 4);
   }
+  for (const bits of [mask, mask & ~cache]) lookup(landing, bits, state(0), 1000, 'refused');
   dispatch(returning(landing), 5, landing);
   // Verification must drop the old module, including its real fragment
   // slot. Keep the candidate's table isolated from the control engine.
@@ -203,7 +267,7 @@ export function checkContinuation({baseline, core, mask, modes, pc, state, compa
   install(compile([0x38630002, 0x480000fc], landing, core, true));
   assert.ok(free() < released);
   try {
-    for (const bits of [mask, mask & ~(1 << 16), mask])
+    for (const bits of [mask, mask & ~fragments, mask])
       compare(state(0), 2, () => {
         m._SetCachedInterpreterDisableMask(bits);
         assert.equal(core.dispatchRegion(), 1);
