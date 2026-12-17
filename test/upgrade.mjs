@@ -81,11 +81,16 @@ test('each instrumented binary has a verified package and stays out of the regul
     execFileSync(process.execPath, ['test/guest-oracle.mjs', ...enabled.map(([name]) => name)], {stdio:'inherit'});
   if (workerRegions.some(name => includes({folder:name + '/'}))) {
     const binaries = [production, baseline];
-    for (const name of workerRegions) {
-      const variant = guestVariant(name, {guest:true, targets:['emulatorjs-worker'], control:'sync-idle'});
+    const variants = [...workerRegions];
+    if (includes({folder:'region-service/'})) variants.push('region-service');
+    for (const name of variants) {
+      const service = name === 'region-service';
+      const variant = guestVariant(service ? 'region-rfi' : name,
+        {guest:true, targets:['emulatorjs-worker'], control:'sync-idle'});
+      if (service) variant.folder = 'region-service/';
       guestAssets({linked:true, trace:true, variant, regions:'on'});
       const dir = guest + variant.folder;
-      await inspectRetroArch(dir + 'dolphin-thread-wasm.data', dir);
+      await inspectRetroArch(dir + 'dolphin-thread-wasm.data', dir, service);
       const binary = readFileSync(dir + 'dolphin_libretro.wasm');
       assert.ok(binaries.every(previous => !binary.equals(previous)), name);
       binaries.push(binary);
@@ -118,7 +123,7 @@ test('only guest builds carry field timing marks and only the linked probe can m
   for (const script of [out + 'dolphin_libretro.js', 'libretro-build/runtime/dolphin_libretro.js',
       'dist/cores/dolphin/dolphin-core-upstream.js']) {
     assert.doesNotMatch(readFileSync(script, 'utf8'),
-      /dolphin\.(field|break|resume|enter)\.|dolphinGuestTrace|_DolphinGuestRefill/, script);
+      /dolphin\.(field|break|resume|enter)\.|dolphinGuestTrace|_DolphinGuest(?:Refill|Service)/, script);
   }
   const linked = readFileSync(guest + 'dolphin_libretro.js', 'utf8');
   const standalone = readFileSync(guest + 'dolphin-core-upstream.js', 'utf8');

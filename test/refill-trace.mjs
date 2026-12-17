@@ -210,7 +210,7 @@ export function summarizeRefillTrace(events, intervals, start, from, to) {
 
 export function checkRefillTrace(refill, gameplay, expected = false) {
   const trace = refill?.trace;
-  if (!expected) return requireTrace(trace === undefined);
+  if (!expected) return requireTrace(trace === undefined && refill?.service === undefined);
   requireTrace(trace && gameplay);
   function checkFences(fences, gap) {
     requireTrace(fences && count(fences.count) && callers.every(k => valid(fences[k])) &&

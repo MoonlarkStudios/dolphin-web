@@ -64,6 +64,11 @@ export function loadGuestAssets(read, {linked, trace = false, sampleCpu = false,
     const archives = workerRegions.map(name => digests[name + '/dolphin-thread-wasm.data']);
     if (archives.some(hash => !hash) || new Set(archives).size !== archives.length)
       throw Error('Missing or repeated worker archive. Run npm run build:guest-hosts.');
+    if (folder === 'region-service/') {
+      const service = digests[folder + 'dolphin-thread-wasm.data'];
+      if (!service || archives.includes(service))
+        throw Error('Missing or repeated service archive. Build and package with --guest-profile --hosts --service.');
+    }
   }
   const assets = new Map();
   function verified(name) {

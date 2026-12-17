@@ -11,6 +11,7 @@ import {observeWorkerOutput, prepareWorkerRegions, serveWorkerRegions} from './w
 import { observeAudioSchedule, summarizeAudio } from './audio-schedule.mjs';
 import {observeRefill} from './refill.mjs';
 import {checkRefillTrace, observeRefillTrace} from './refill-trace.mjs';
+import {serviceMode, selectService, readService, checkService} from './worker-service.mjs';
 import {preViBudget} from './guest-deadline.mjs';
 import { measureSegments, segmentCount, summarizeStability } from './stability.mjs';
 import { guestAssets, guestControls, guestVariant, dispatchVariants, compareGuest, measureGuest } from './guest.mjs';
@@ -93,6 +94,8 @@ if (refillTrace !== undefined && (refillTrace !== '1' || !refill))
 const lateProfile = process.env.BENCH_LATE_PROFILE;
 if (lateProfile !== undefined && (lateProfile !== '1' || !refillTrace))
   throw Error('Use BENCH_LATE_PROFILE=1 only for separate refill diagnostics');
+const service = serviceMode(process.env.BENCH_SERVICE, {variant, refill, refillTrace, lateProfile});
+const archive = service ? {...variant, folder:'region-service/'} : variant;
 const queue = queueMode(process.env.BENCH_QUEUE, display);
 const split = process.env.BENCH_SPLIT;
 const audioStart = process.env.BENCH_AUDIO_START;
@@ -275,7 +278,7 @@ async function trial(target, url, browser) {
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   const errors = [];
   const {assets, symbols} = target === 'direct' ? directAssets() :
-    guest ? guestAssets({linked, trace:traceGuest, sampleCpu, variant, regions}) : {};
+    guest ? guestAssets({linked, trace:traceGuest, sampleCpu, variant:archive, regions}) : {};
   if (control === 'replay-4') installReplayBudget(assets);
   const result = Promise.withResolvers();
   let optionalCacheAbsent = false;
@@ -410,6 +413,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const screen = display && await traceDisplay(page, trace);
   if (refill) await page.evaluate(observeRefill, refill);
   if (refillTrace) await page.evaluate(observeRefillTrace);
+  if (service) await page.evaluate(selectService, service);
   const output = continuity && await traceAudio(page, trace, browserHost);
   const finishTrace = screen?.finish ?? output?.finish ?? trace;
   const readAudio = () => page.evaluate(() => {
@@ -444,6 +448,10 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   if (refill) {
     const {refill:result, gameplay} = metrics.profile.continuity;
     checkRefillTrace(result, gameplay, Boolean(refillTrace));
+    if (service) {
+      result.service = await page.evaluate(readService);
+      checkService(result.service, service);
+    }
   }
   if (workerRegions) {
     metrics.profile.presentation = summarizePresentation(metrics.profile.presentation);

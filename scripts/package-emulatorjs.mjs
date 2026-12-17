@@ -7,6 +7,9 @@ import { standaloneFiles, standaloneVariants, workerRegions } from './guest-vari
 
 const guest = process.argv.includes('--guest-profile');
 const dispatch = process.argv.includes('--dispatch');
+const service = process.argv.includes('--service');
+if (service && !(guest && process.argv.includes('--hosts')))
+  throw Error('--service requires --guest-profile --hosts');
 const standalone = [''];
 for (const {build, folder} of standaloneVariants.values()) {
   if (!process.argv.includes('--' + build)) continue;
@@ -17,7 +20,7 @@ if (dispatch && !guest) throw Error('--dispatch requires --guest-profile');
 const root = resolve('emulatorjs-build', guest ? 'guest' : '.');
 const archive = 'dolphin-thread-wasm.data';
 
-async function packageCore(out) {
+async function packageCore(out, serviceProbe) {
   const files = ['dolphin_libretro.js', 'dolphin_libretro.wasm', 'core.json', 'build.json', 'license.txt'];
   copyFileSync('emulatorjs/core.json', resolve(out,'core.json'));
   copyFileSync('vendor/ejs-build/build.json', resolve(out,'build.json'));
@@ -27,7 +30,7 @@ async function packageCore(out) {
   try {
     const staged = resolve(temp, archive);
     execFileSync('7z', ['a','-t7z','-mx=1',staged, ...files], {cwd:out,stdio:'inherit'});
-    await inspectRetroArch(staged, out);
+    await inspectRetroArch(staged, out, serviceProbe);
     renameSync(staged,resolve(out,archive));
   } finally {
     rmSync(temp, {recursive:true, force:true});
@@ -40,7 +43,8 @@ if (process.argv.includes('--hosts')) {
   if (!guest) throw Error('--hosts requires --guest-profile');
   folders.push(...workerRegions.map(name => name + '/'));
 }
-for (const folder of folders) await packageCore(resolve(root, folder));
+if (service) folders.push('region-service/');
+for (const folder of folders) await packageCore(resolve(root, folder), folder === 'region-service/');
 if (guest) {
   // The guest runner reads the linker's map locally. Never ship it to the browser.
   const artifacts = standalone.flatMap(folder => standaloneFiles.map(file => folder + file));

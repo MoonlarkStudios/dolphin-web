@@ -694,6 +694,46 @@ writes and `guest.thread.xfb` for FIFO copies. The first match after the swap
 different questions. See the [copy classifications](../../ARCHITECTURE.md#repeated-pictures).
 Mode 30 reports `guest.regions.continuation` only with diagnostic counters.
 
+#### Diagnose worker audio during admission waits
+
+For separate startup diagnostics, finish the timing suite first. The
+following commands add a dedicated worker archive with the mode 28 compiler,
+instrumented mixer and a choice of observing or serving delayed admissions.
+Keep both reports outside the suite directory.
+
+```sh
+python3 -B scripts/build-emulatorjs.py --guest-profile --hosts --service
+node scripts/package-emulatorjs.mjs --guest-profile --hosts --service
+for mode in observe pull; do
+  GAMECUBE_DISC="$INPUTS/D.iso" GAMECUBE_STATE="$INPUTS/D.sav" \
+    DOLPHIN_LINUX_GPU=1 BENCH_PROFILE=guest BENCH_TRACE=1 BENCH_HOLD_A=1 \
+    BENCH_PICTURES=1 BENCH_CONTROL=sync-idle BENCH_VARIANT=region-rfi \
+    BENCH_REGIONS=on BENCH_SCHEDULER=1 BENCH_REFILL=normal BENCH_REFILL_TRACE=1 \
+    BENCH_SERVICE="$mode" taskset -c 2,3 node test/benchmark.mjs emulatorjs-worker \
+    > "$OUT/service-$mode.json"
+done
+```
+
+Read `profile.continuity.refill.service`. Both arms slice the first 300
+worker admissions after restore. `peak` records the longest wait and its
+zero-based admission index. `dmaPublished` and `streamPublished` count
+accepted source windows during that wait. `pairedReady` is the largest
+number of consecutive unseen windows sampled together on both FIFOs.
+It excludes the newest publication and any pre-restore overlap. Each
+window allows 128 source frames at 48 kHz under this conservative policy.
+Multiplying by 128/48 gives a simultaneous budget in ms. Do not sum
+snapshots across slices or interpret a zero as proof the guest was idle.
+
+Only `pull` can advance audio. `pulls` counts early batches sized to
+complete one packet, at most one per delayed admission. The resampler
+can change the actual output. `frames` and `debited` must match. Unpaid
+frames block another advance. `dma` and `stream` count actual dequeues during
+early pulls, while `allDma` and `allStream` include ordinary pulls through
+the first 300 admissions. There are no new advances after that point.
+A final balance can still reduce the next ordinary pull. Check for
+displaced repeats and stale reads alongside the startup and gameplay
+schedule gaps. Fresh input can be silent.
+
 ### Trace unmatched returns and repeated pictures
 
 Follow the [scheduler prerequisites](#trace-runnable-waits-and-picture-repeats).

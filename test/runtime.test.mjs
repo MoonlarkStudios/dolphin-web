@@ -110,6 +110,13 @@ test('the ABI check resolves minified function exports and rejects dangling bind
   assert.ok(!abi.dolphinMissing.includes('BootDisc'));
   assert.ok(abi.libretroMissing.includes('retro_run'));
   assert.ok(abi.emulatorJsMissing.includes('simulate_input'));
+  const select = 'Module["_DolphinGuestService"]=wasmExports["a"];';
+  const report = 'Module["_DolphinGuestServiceStats"]=wasmExports["a"];';
+  for (const binding of [select, report]) {
+    assert.throws(() => inspectBindings(wasm, binding), /service binding/);
+    assert.throws(() => inspectBindings(wasm, binding, [], true), /service binding/);
+  }
+  assert.doesNotThrow(() => inspectBindings(wasm, select + report, [], true));
 });
 
 test('the Libretro check includes the complete v1 surface, including optional stubs', async () => {
