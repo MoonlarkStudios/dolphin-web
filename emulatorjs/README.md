@@ -80,7 +80,7 @@ standalone demo server and the package. The embedding player owns the HTML,
 input, save identity and startup hooks. Serve the contents under one path
 on the isolated player origin and configure the loader to use its `data/`.
 
-`manifest.json` records the frontend and integration revision plus SHA-256
+`manifest.json` records the package version and per-file SHA-256
 digests for local consistency checks. Use a trusted local build. These hashes
 do not authenticate a third-party download. Keep packages and game data
 outside Git. This development export does not prepare a distribution release.
@@ -96,6 +96,31 @@ The archive excludes local timestamps and uses uniform file permissions.
 The loader’s numeric cache key derives from the archive digest. Verify
 the SHA-256 of the generated `manifest.json` when pinning an integration.
 Compiler, platform or toolchain differences can still change binary output.
+
+### Qualify a local player package
+
+Pull request checks exercise a synthetic archive, the Rust policy and
+source-level tests. Qualify the linked worker separately on Linux with
+the pinned upstream checkout. Record the tool versions used for both
+builds. The reference environment uses Node 24.22.0, Rust 1.93.0 and
+7-Zip 26.06. Keep the prepared vendor dependencies and local build
+outputs separate for each checkout.
+
+1. Follow [Build and play](#build-and-play) in a clean checkout. Run
+   `npm run test:emulatorjs-build` and stage the normal worker with
+   `npm run bundle:emulatorjs -- "$FIRST"`. Use an absolute, new directory.
+2. Repeat from a second clean checkout of the same revision and identical
+   toolchains, targeting `"$SECOND"`. Compare both directories with
+   `diff -qr "$FIRST" "$SECOND"`. Investigate any difference before
+   treating the builds as interchangeable. Repacking the same linked
+   files tests the archiver alone.
+3. Run the [compiler comparisons](../test/desktop/README.md) using the
+   matching direct and worker probes. Include the bounded continuation,
+   unmatched return and interrupt-return differential tests. Run
+   `npm run check:upgrade` with the required linked targets available.
+4. Run [continuous gameplay](../test/endurance.md) against the exact
+   normal package, then check save, quit and resume in the embedding
+   player. Record the manifest digest along with the outcome.
 
 ## Verify with a local game
 

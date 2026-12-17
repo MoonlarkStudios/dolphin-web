@@ -62,7 +62,7 @@ engine implementation. A session loads only one of those builds.
 
 ### First ROMD integration checkpoint
 
-The [ROMD demo](https://github.com/MoonlarkStudios/romd/pull/278) uses its existing EmulatorJS player with a versioned
+The [ROMD integration](https://github.com/MoonlarkStudios/romd/pull/278) uses its existing EmulatorJS player with a versioned
 [RetroArch package](emulatorjs/README.md#build-and-play) and the Dolphin
 Libretro core. The direct host stays available for controlled measurements
 and isolating regressions. Keep guest execution and compiler changes in
@@ -72,17 +72,18 @@ state. The browser platform owns worker scheduling, WebGPU presentation
 and audio output. ROMD owns content authorization, profile selection,
 save identity and launch controls.
 
-Qualify the first demo independently of the compiler experiments.
+Check the installed package and the consumer flow together.
 
-1. Enable the package behind an opt-in flag on a supported desktop
-   browser. Start with the existing block compiler and a qualified renderer.
-   Keep the package version and save format fixed for the whole session.
+1. Stage the verified local package before building the player. Confirm
+   the player advertises Dolphin automatically and omits it in a build
+   without that package. Use an isolated desktop browser with WebGPU.
 2. Launch scene A from the library under a test profile. Confirm that
    controller input changes visible gameplay and that sound is audible.
 3. Save at a recognizable point. Advance, close the player, relaunch from
    the library under the same profile and restore. Verify the saved point,
    controller and sound again. Check that a different profile cannot see
-   the save and that disabling the flag hides this launch option.
+   the save. Verify that compiled transfers advance before and after
+   restore. Rehearse an upgrade with the previous compatible save format.
 4. Before promoting a compiler change, replay all five checkpoints through
    both hosts with matching compiler settings. Compare guest work, fresh
    pictures, audio continuity and state round trips. Keep that comparison
