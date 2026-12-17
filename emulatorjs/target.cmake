@@ -40,16 +40,17 @@ file(READ "${DOLPHIN_WASM_JIT_CACHE_PRE_JS}" jit)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${DOLPHIN_WASM_JIT_CACHE_PRE_JS}")
 file(GENERATE OUTPUT "${out}/jit.js" CONTENT ";\n${jit}")
 list(REMOVE_ITEM options "--pre-js" "${DOLPHIN_WASM_JIT_CACHE_PRE_JS}")
-function(add_retroarch target directory)
+set(frontend "${out}/emulatorjs.rsp")
+function(add_retroarch target directory response)
   add_web_executable(${target} ${ARGN})
   set_target_properties(${target} PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${directory}" OUTPUT_NAME dolphin_libretro LINK_OPTIONS "${options}")
-  target_link_options(${target} PRIVATE "--pre-js" "${out}/jit.js" "@${out}/emulatorjs.rsp")
+  target_link_options(${target} PRIVATE "--pre-js" "${out}/jit.js" "@${response}")
   set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS
-    "${out}/emulatorjs.rsp" "${out}/jit.js" "${RETRO_ROOT}/emulatorjs/startup.js")
+    "${response}" "${out}/jit.js" "${RETRO_ROOT}/emulatorjs/startup.js")
 endfunction()
 
-add_retroarch(dolphin_emulatorjs "${out}" ${sources})
+add_retroarch(dolphin_emulatorjs "${out}" "${frontend}" ${sources})
 
 # Isolate test instrumentation in separate targets. Let Ninja track the
 # adapter, headers and archives on every build, including profile-only runs.
@@ -63,19 +64,19 @@ list(REMOVE_ITEM sources "${DOLPHIN_WASM_CORE_SOURCE}")
 # archive. Other targets keep the original object from that archive.
 set(interpreter "${guest}/CachedInterpreter.cpp")
 set_source_files_properties("${interpreter}" PROPERTIES GENERATED TRUE)
-function(add_guest_worker target directory)
-  add_retroarch(${target} "${directory}" "${probe}" "${interpreter}" ${sources})
+function(add_guest_worker target directory response)
+  add_retroarch(${target} "${directory}" "${response}" "${probe}" "${interpreter}" ${sources})
   target_compile_definitions(${target} PRIVATE DOLPHIN_GUEST_PROFILE)
   target_include_directories(${target} PRIVATE "${RETRO_ROOT}/test")
 endfunction()
-add_guest_worker(dolphin_guest_linked "${guest}")
+add_guest_worker(dolphin_guest_linked "${guest}" "${frontend}")
 
 # Optional comparisons. Keep the transition counters out of BOTH timed
 # executables. The fork supplies the direct callback arm and its inline hint.
-add_guest_worker(dolphin_guest_direct "${guest}/direct")
+add_guest_worker(dolphin_guest_direct "${guest}/direct" "${frontend}")
 target_compile_options(dolphin_guest_direct PRIVATE
   -UDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH -DDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH=1)
-add_guest_worker(dolphin_guest_transitions "${guest}/transitions")
+add_guest_worker(dolphin_guest_transitions "${guest}/transitions" "${frontend}")
 target_compile_definitions(dolphin_guest_transitions PRIVATE DOLPHIN_GUEST_TRANSITIONS)
 
 # Take the switches from the matching direct build, including its guest
@@ -83,7 +84,7 @@ target_compile_definitions(dolphin_guest_transitions PRIVATE DOLPHIN_GUEST_TRANS
 function(add_retroarch_probe name)
   set(direct dolphin_browser_${name})
   set(target dolphin_guest_${name})
-  add_guest_worker(${target} "${guest}/${name}")
+  add_guest_worker(${target} "${guest}/${name}" "${guest}/worker.rsp")
   get_target_property(flags ${direct} COMPILE_DEFINITIONS)
   list(FILTER flags INCLUDE REGEX "^DOLPHIN_(GUEST_|BROWSER_CLOCK)")
   target_compile_definitions(${target} PRIVATE DOLPHIN_GUEST_RETROARCH ${flags})

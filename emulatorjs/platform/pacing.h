@@ -9,6 +9,12 @@ typedef struct {
    bool started;
 } browser_audio_clock;
 
+static inline int browser_audio_target(const browser_audio_clock *clock, int rate, int capacity)
+{
+   const int target = (int)(rate * (38 + clock->reserve_ms) / 1000);
+   return target > capacity - 256 ? capacity - 256 : target;
+}
+
 // At mix time, aim to have one field left on the output clock. A partial
 // packet counts towards the next write but cannot protect this deadline.
 // Grow the reserve quickly at low water, then give back 1 ms per guest
@@ -30,8 +36,7 @@ static inline unsigned browser_audio_frames(browser_audio_clock *clock, unsigned
 
    // The queue holds stereo output frames. Bound demand in source frames
    // and leave one packet free for the resampler and delivery jitter.
-   int target = (int)(rate * (38 + clock->reserve_ms) / 1000);
-   if (target > capacity - 256) target = capacity - 256;
+   const int target = browser_audio_target(clock, rate, capacity);
    const int buffered = scheduled + partial;
    int error = (int)((int64_t)(target - buffered) * source_rate / rate) - (int)nominal;
    // A stalled producer cannot refill a nearly empty queue with small
@@ -45,6 +50,29 @@ static inline unsigned browser_audio_frames(browser_audio_clock *clock, unsigned
    if (error < -128)
       return nominal - (-error - 128 < limit ? -error - 128 : limit);
    return nominal;
+}
+
+// Guest worker experiment. Cover the next two field deadlines when less
+// than a field is playable, including the first pull after a restore. Round
+// up to a whole OpenAL packet, never past the existing adaptive target.
+// Convert only the missing frames back to mixer units. The resampler can
+// still vary the actual output, so observe the queue again on every pull.
+static inline unsigned browser_audio_refill(const browser_audio_clock *clock,
+      unsigned desired, unsigned nominal, int source_rate, int rate,
+      int scheduled, int partial, int capacity)
+{
+   if (source_rate <= 0 || rate <= 0 || capacity < 1024) return desired;
+   const int64_t field = (int64_t)nominal * rate;
+   if ((int64_t)scheduled * source_rate >= field) return desired;
+
+   const int target = browser_audio_target(clock, rate, capacity);
+   const int available = (target - scheduled) / 256;
+   if (available <= 0) return desired;
+   const int64_t need = (2 * field + source_rate - 1) / source_rate - scheduled;
+   const int64_t packets = (need + 255) / 256;
+   const int64_t missing = 256 * (packets < available ? packets : available) - partial;
+   const int64_t source = (missing * source_rate + rate - 1) / rate;
+   return source > desired ? (unsigned)source : desired;
 }
 
 // A partly played packet still occupies a slot. Use only reclaimed slots

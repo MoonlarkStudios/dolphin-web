@@ -85,9 +85,11 @@ settings = ['HAVE_THREADS=1', 'HAVE_7ZIP=0', 'HAVE_CHD=0', 'HAVE_OPENGLES3=1', '
 # across pinned source, toolchain or frontend configuration changes.
 key = hashlib.sha256(json.dumps([read('git', 'rev-parse', 'HEAD', cwd=ra),
     read(em / 'emcc', '--version'), str(em), settings]).encode()).hexdigest()[:16]
-run('make', '-f', 'Makefile.emulatorjs', '-f', root / 'emulatorjs/dolphin.mk',
-    '-j' + jobs, 'frontend', 'CC=emcc', 'CXX=em++', 'LD=em++', *settings,
-    f'OBJDIR={out}/wasm-obj/{key}', f'OUT={out}', f'DOLPHIN_BUILD={cmake}', cwd=ra)
+objects = out / 'wasm-obj' / key
+frontend = ['make', '-f', 'Makefile.emulatorjs', '-f', root / 'emulatorjs/dolphin.mk',
+            '-j' + jobs, 'CXX=em++', 'LD=em++', *settings,
+            f'OUT={out}', f'DOLPHIN_BUILD={cmake}']
+run(*frontend, 'frontend', 'CC=emcc', f'OBJDIR={objects}', cwd=ra)
 
 args = (out / 'frontend.rsp').read_text().split()
 for path in ['platform/loop.c', 'dolphin.c']:
@@ -117,6 +119,17 @@ for name in ['library_rwebcam.js', 'library_platform_emscripten.js']:
 # CMake owns the actual executable and upstream link dependencies. The
 # response file is also the relink stamp for the rebuilt frontend objects.
 (out / 'emulatorjs.rsp').write_text(shlex.join(args) + '\n')
+if options.hosts:
+    # Only guest worker probes link the refill switch. Compile just that
+    # driver again with the same pinned rules and an independent object.
+    audio = 'audio/drivers/openal.o'
+    probes = objects / 'refill'
+    if args.count(str(objects / audio)) != 1:
+        raise SystemExit('Expected one OpenAL object in the RetroArch link.')
+    run(*frontend, probes / audio, 'CC=emcc -DDOLPHIN_GUEST_REFILL', f'OBJDIR={probes}', cwd=ra)
+    args[args.index(str(objects / audio))] = str(probes / audio)
+    folder.mkdir(exist_ok=True)
+    (folder / 'worker.rsp').write_text(shlex.join(args) + '\n')
 if options.guest_profile:
     stage_sources(root, source, out, 'guest')
     # Separate links keep peak LTO memory bounded on smaller build hosts.

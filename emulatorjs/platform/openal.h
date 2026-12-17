@@ -12,6 +12,19 @@ static struct {
 } audio_stats;
 static browser_audio_clock audio_clock;
 
+#ifdef DOLPHIN_GUEST_REFILL
+// Only the dedicated worker probes expose this switch. The harness sets
+// the policy on the browser thread before requesting the replay restore.
+static bool low_water;
+static unsigned boosts;
+EMSCRIPTEN_KEEPALIVE int DolphinGuestRefill(int enabled)
+{
+   if (!browser_output || (enabled != 0 && enabled != 1)) return 0;
+   low_water = enabled != 0;
+   return 1;
+}
+#endif
+
 void Browser_ClearAudio(void)
 {
    al_t *al = browser_output;
@@ -55,13 +68,22 @@ unsigned Browser_AudioDemand(unsigned nominal, int source_rate)
    al_unqueue_buffers(al);
    const int capacity = al->num_buffers * OPENAL_BUFSIZE / 4;
    const int partial = al->tmpbuf_ptr / 4;
-   const unsigned desired = browser_audio_frames(&audio_clock, nominal, source_rate, al->rate,
+   unsigned desired = browser_audio_frames(&audio_clock, nominal, source_rate, al->rate,
          scheduled, partial, capacity);
+#ifdef DOLPHIN_GUEST_REFILL
+   const unsigned ordinary = desired;
+   if (low_water)
+      desired = browser_audio_refill(&audio_clock, ordinary, nominal, source_rate,
+            al->rate, scheduled, partial, capacity);
+#endif
    const unsigned frames = browser_audio_fit(desired, source_rate, al->rate,
          al->res_ptr * OPENAL_BUFSIZE / 4, partial);
    // If there will be no write, still detect suspension and clear stale audio.
    if (!frames && !browser_accept_audio(0)) return nominal;
    if (frames < desired) ++audio_stats.limited;
+#ifdef DOLPHIN_GUEST_REFILL
+   if (frames > ordinary) ++boosts;
+#endif
    if (frames > nominal + nominal / 3) ++audio_stats.refills;
    if (frames > nominal) audio_stats.added += frames - nominal;
    else audio_stats.trimmed += nominal - frames;
@@ -72,8 +94,15 @@ const char *Browser_AudioStats(void)
 {
    static char json[256];
    snprintf(json, sizeof(json),
-         "{\"submitted\":%u,\"rejected\":%u,\"suspended\":%u,\"restarts\":%u,"
+         "{"
+#ifdef DOLPHIN_GUEST_REFILL
+         "\"lowWater\":%s,\"boosts\":%u,"
+#endif
+         "\"submitted\":%u,\"rejected\":%u,\"suspended\":%u,\"restarts\":%u,"
          "\"resets\":%u,\"added\":%u,\"trimmed\":%u,\"limited\":%u,\"refills\":%u,\"rate\":%d}",
+#ifdef DOLPHIN_GUEST_REFILL
+         low_water ? "true" : "false", boosts,
+#endif
          audio_stats.submitted, audio_stats.rejected, audio_stats.suspended,
          audio_stats.restarts, audio_stats.resets, audio_stats.added, audio_stats.trimmed,
          audio_stats.limited, audio_stats.refills, browser_output ? browser_output->rate : 0);

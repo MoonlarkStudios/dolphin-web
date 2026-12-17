@@ -10,13 +10,14 @@ typedef unsigned ALuint;
 enum { AL_SEC_OFFSET, AL_BUFFER, OPENAL_BUFSIZE = 1024 };
 typedef struct {
    int rate, num_buffers, res_ptr, tmpbuf_ptr;
-   ALuint source, buffers[6], res_buf[6];
+   ALuint source, buffers[12], res_buf[12];
    bool is_paused;
 } al_t;
 static al_t *browser_output;
 static bool running = true, sampled;
 static int played;
 #define EM_ASM_INT(...) (running)
+#define EMSCRIPTEN_KEEPALIVE
 static void alSourceStop(ALuint source) { assert(source == 1); }
 static void alSourcei(ALuint source, int key, int value) {
    assert(source == 1 && key == AL_BUFFER && value == 0);
@@ -61,4 +62,26 @@ int main(void) {
    assert(audio_stats.refills == 1 && audio_clock.reserve_ms > 0);
    Browser_ClearAudio();
    assert(!audio_clock.started && !audio_clock.reserve_ms);
+#ifdef DOLPHIN_GUEST_REFILL
+   assert(strstr(Browser_AudioStats(), "\"lowWater\":false,\"boosts\":0"));
+   assert(!DolphinGuestRefill(-1) && !DolphinGuestRefill(2));
+   assert(DolphinGuestRefill(1));
+   device.num_buffers = 10;
+   device.rate = 44100;
+   Browser_ClearAudio(); // Restore clears the reserve but keeps the selected policy.
+   assert(Browser_AudioDemand(801, 48000) == 1672); // Six packets from an empty queue.
+   assert(strstr(Browser_AudioStats(), "\"lowWater\":true,\"boosts\":1"));
+   device.res_ptr = 4;
+   assert(Browser_AudioDemand(801, 48000) == 534); // Normal correction at healthy lead.
+   assert(boosts == 1);
+   device.is_paused = true;
+   Browser_ClearAudio();
+   assert(Browser_AudioDemand(801, 48000) == 801 && !audio_clock.started);
+   device.is_paused = false;
+   assert(DolphinGuestRefill(0));
+   assert(Browser_AudioDemand(801, 48000) == 1068); // Exact baseline after disabling.
+   assert(strstr(Browser_AudioStats(), "\"lowWater\":false,\"boosts\":1"));
+#else
+   assert(!strstr(Browser_AudioStats(), "lowWater") && !strstr(Browser_AudioStats(), "boosts"));
+#endif
 }

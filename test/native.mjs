@@ -59,7 +59,9 @@ test('OpenAL handles partial packets, suspension under pressure and recovery', t
   const dir = fixture(t);
   mkdirSync(join(dir, 'emscripten'));
   writeFileSync(join(dir, 'emscripten/emscripten.h'), '// Emulated by openal.c\n');
-  const exe = join(dir, 'openal');
-  execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', '-I', dir, 'test/openal.c', '-o', exe]);
-  execFileSync(exe);
+  for (const flags of [[], ['-DDOLPHIN_GUEST_REFILL']]) {
+    const exe = join(dir, flags.length ? 'probe' : 'openal');
+    execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', ...flags, '-I', dir, 'test/openal.c', '-o', exe]);
+    execFileSync(exe);
+  }
 });
