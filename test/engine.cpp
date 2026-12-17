@@ -183,13 +183,13 @@ static void queued_execution() {
   dolphin_engine::SlotWait wait;
   frozen = true;
   const double start = elapsed;
-  assert(wait.poll() == wait.pending && elapsed == start + 1000);
+  assert(wait.poll(&full) == wait.pending && full && elapsed == start + 1000);
   assert(dolphin_engine_ready() && hook->full());
   assert(dolphin_engine_mix(pcm, 2, &count) == DOLPHIN_OK && count == 1);
   assert(pcm[0] == 12 && pcm[1] == -34 && pcm[2] == 45 && pcm[3] == 56 && !idle);
   frozen = false;
   assert(wait.poll() == DOLPHIN_OK && !hook->full());
-  assert(wait.poll() == DOLPHIN_OK && elapsed == start + 2000);
+  assert(wait.poll(&full) == DOLPHIN_OK && !full && elapsed == start + 2000);
   assert(dolphin_engine_continue() == DOLPHIN_OK);
 
   uint8_t bytes[sizeof(state)];

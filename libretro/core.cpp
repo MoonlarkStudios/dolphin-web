@@ -16,6 +16,9 @@
 #ifdef DOLPHIN_GUEST_PROFILE
 #include "guest-controls.h"
 #endif
+#ifdef DOLPHIN_GUEST_SERVICE
+#include "worker-service.h"
+#endif
 
 namespace {
 constexpr unsigned max_width = 720, max_height = 576;
@@ -164,7 +167,10 @@ void mix_audio() {
   sample_remainder += sample_rate * (pal ? 1 : 1001);
   const unsigned nominal = sample_remainder / numerator;
   sample_remainder %= numerator;
-  const unsigned frames = host.audio_frames ? host.audio_frames(nominal) : nominal;
+  unsigned frames = host.audio_frames ? host.audio_frames(nominal) : nominal;
+#ifdef DOLPHIN_GUEST_SERVICE
+  frames = worker_service::trial.remaining(frames);
+#endif
   if (!frames) return;
   static std::array<int16_t, 4096 * 2> pcm;
   uint32_t mixed;
@@ -194,12 +200,20 @@ bool output(RunTimer& timer) {
     present();
     timer.mark(profile.video);
     mix_audio();
+#ifdef DOLPHIN_GUEST_SERVICE
+    worker_service::finish_field();
+#endif
   });
 }
 } // namespace
 
 // Keep the ordinary C ABI visible even with the fork's whole-program LTO.
 #define ENTRY extern "C" EMSCRIPTEN_KEEPALIVE
+
+#ifdef DOLPHIN_GUEST_SERVICE
+ENTRY int DolphinGuestService(int mode) { return worker_service::request(mode); }
+ENTRY const char* DolphinGuestServiceStats() { return worker_service::report(); }
+#endif
 
 ENTRY unsigned retro_api_version() { return RETRO_API_VERSION; }
 ENTRY void retro_set_environment(retro_environment_t cb) { environment = cb; }
@@ -293,7 +307,12 @@ ENTRY void retro_run() {
     // run without blocking the browser at the first boundary. The engine
     // publishes locked snapshots and the mixer supports concurrent pulls.
     uint32_t was_full;
+#ifdef DOLPHIN_GUEST_SERVICE
+    const auto slot = worker_service::wait(&was_full, host, batch, emscripten_get_now);
+    if (slot == DOLPHIN_REJECTED) shutdown("Worker audio service failed");
+#else
     const auto slot = dolphin_engine_wait_slot(&was_full);
+#endif
     if (slot != DOLPHIN_OK) {
       if (slot == DOLPHIN_FIELD_TIMEOUT) shutdown("Direct video queue stalled");
       return;
@@ -424,6 +443,9 @@ ENTRY bool retro_unserialize(const void* data, size_t size) {
       header.length > size - sizeof(header)) return false;
   const auto* payload = static_cast<const uint8_t*>(data) + sizeof(header);
   if (!accepted(dolphin_engine_load(payload, header.length))) return false;
+#ifdef DOLPHIN_GUEST_SERVICE
+  worker_service::restore();
+#endif
   // The frontend clock continues across a rewind. Preserve the fractional
   // output sample and discard any duplicate image from the previous timeline.
   pixels.fill(0);

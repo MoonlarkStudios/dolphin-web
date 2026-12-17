@@ -9,7 +9,8 @@ namespace dolphin_engine {
 class SlotWait {
 public:
   static constexpr dolphin_status pending = -1;
-  dolphin_status poll();
+  // Pass was_full on the first poll to retain the unsliced admission metric.
+  dolphin_status poll(uint32_t* was_full = nullptr);
 
 private:
   double deadline = 0;

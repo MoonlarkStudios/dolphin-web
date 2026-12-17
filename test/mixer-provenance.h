@@ -45,7 +45,7 @@ public:
     const uint32_t next = counts[published].load(std::memory_order_relaxed) + 1;
     tags[slot].store(next, std::memory_order_relaxed);
     counts[published].store(next, std::memory_order_relaxed);
-    head.store((slot + 1) % slots, std::memory_order_relaxed);
+    head.store((slot + 1) % slots, std::memory_order_release);
   }
   void drop() { counts[dropped].fetch_add(1, std::memory_order_relaxed); }
 
@@ -58,6 +58,23 @@ public:
     const auto next = head.load(std::memory_order_relaxed);
     if (next == slots || tail == slots || !(rate > 0)) return 0;
     return ((next + slots - tail) % slots) * 128000.0 / rate;
+  }
+
+  // Serialized consumer only. Ignore the newest tag, which can precede
+  // the mixer's actual head publication. A rewind can leave old windows
+  // behind the read cursor. Depth alone would mistake those for new PCM.
+  unsigned fresh_windows() const {
+    const auto next = head.load(std::memory_order_acquire);
+    if (next == slots || tail == slots || !(rate > 0 && rate <= 48000)) return 0;
+    const auto depth = (next + slots - tail) % slots;
+    unsigned fresh = 0;
+    while (fresh + 1 < depth) {
+      const auto slot = (tail + fresh) % slots;
+      const auto tag = tags[slot].load(std::memory_order_relaxed);
+      if (tag <= startup || seen[slot] == tag) break;
+      ++fresh;
+    }
+    return fresh;
   }
 
   // Single mixer consumer. A fill can still copy the last fresh window.

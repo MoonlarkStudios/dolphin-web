@@ -28,6 +28,8 @@ test('C frontend drives real engine commands against a fake guest', async t => {
 test('adapter handles late control and both GameCube gates', t => runFixture(t, 'adapter'));
 test('mixer distinguishes fresh input, rewinds and stale slots across restores',
   t => runFixture(t, 'mixer-provenance', ['-pthread']));
+test('worker audio advances only fresh input between admission slices',
+  t => runFixture(t, 'worker-service'));
 test('field control drains both slots and fences guest stops before resuming',
   t => runFixture(t, 'field-control', ['-pthread']));
 test('XFB scanouts bracket queued copies across swap boundaries', t => runFixture(t, 'guest-xfb'));
@@ -59,7 +61,7 @@ test('OpenAL handles partial packets, suspension under pressure and recovery', t
   const dir = fixture(t);
   mkdirSync(join(dir, 'emscripten'));
   writeFileSync(join(dir, 'emscripten/emscripten.h'), '// Emulated by openal.c\n');
-  for (const flags of [[], ['-DDOLPHIN_GUEST_REFILL']]) {
+  for (const flags of [[], ['-DDOLPHIN_GUEST_REFILL'], ['-DDOLPHIN_GUEST_REFILL', '-DDOLPHIN_GUEST_SERVICE']]) {
     const exe = join(dir, flags.length ? 'probe' : 'openal');
     execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', ...flags, '-I', dir, 'test/openal.c', '-o', exe]);
     execFileSync(exe);

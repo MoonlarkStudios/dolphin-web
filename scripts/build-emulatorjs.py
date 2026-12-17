@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--guest-profile', action='store_true', help='Build isolated guest-timed test binaries')
 parser.add_argument('--hosts', action='store_true', help='Compare region builds in the RetroArch worker')
+parser.add_argument('--service', action='store_true', help='Also build the worker admission audio diagnostic')
 parser.add_argument('--dispatch', action='store_true', help='Include the guest dispatch experiments')
 parser.add_argument('--fast', action='store_true', help='Include the standalone block exit experiment')
 parser.add_argument('--codegen', action='store_true', help='Include the byte swap and FP helper experiments')
@@ -19,6 +20,8 @@ parser.add_argument('--regions', action='store_true', help='Instrument the stand
 parser.add_argument('--fetch', action='store_true', help='Fetch missing pinned EmulatorJS sources and exit')
 parser.add_argument('--check', action='store_true', help='Verify the pinned checkouts and integration patches')
 options = parser.parse_args()
+if options.service and not options.hosts:
+    parser.error('--service requires --guest-profile --hosts')
 for group in ['hosts', 'dispatch', 'fast', 'codegen', 'guard', 'regions']:
     if getattr(options, group) and not options.guest_profile:
         parser.error(f'--{group} requires --guest-profile')
@@ -130,6 +133,13 @@ if options.hosts:
     args[args.index(str(objects / audio))] = str(probes / audio)
     folder.mkdir(exist_ok=True)
     (folder / 'worker.rsp').write_text(shlex.join(args) + '\n')
+    if options.service:
+        # No service symbol or extra mixer instrumentation in the timed workers.
+        service = objects / 'service'
+        run(*frontend, service / audio, 'CC=emcc -DDOLPHIN_GUEST_REFILL -DDOLPHIN_GUEST_SERVICE',
+            f'OBJDIR={service}', cwd=ra)
+        args[args.index(str(probes / audio))] = str(service / audio)
+        (folder / 'service.rsp').write_text(shlex.join(args) + '\n')
 if options.guest_profile:
     stage_sources(root, source, out, 'guest')
     # Separate links keep peak LTO memory bounded on smaller build hosts.
@@ -144,6 +154,8 @@ if options.guest_profile:
         targets.append('dolphin_guest_regions')
     if options.hosts:
         targets.extend(['dolphin_guest_region-rfi', 'dolphin_guest_region-continue'])
+    if options.service:
+        targets.append('dolphin_guest_region-service')
     if options.dispatch:
         targets.extend(['dolphin_guest_direct', 'dolphin_guest_transitions'])
     for target in targets:

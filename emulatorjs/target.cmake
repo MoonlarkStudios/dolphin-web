@@ -81,10 +81,10 @@ target_compile_definitions(dolphin_guest_transitions PRIVATE DOLPHIN_GUEST_TRANS
 
 # Take the switches from the matching direct build, including its guest
 # clock and picture hooks. RetroArch still owns the frontend timer and loop.
-function(add_retroarch_probe name)
-  set(direct dolphin_browser_${name})
+function(add_retroarch_probe name base response)
+  set(direct dolphin_browser_${base})
   set(target dolphin_guest_${name})
-  add_guest_worker(${target} "${guest}/${name}" "${guest}/worker.rsp")
+  add_guest_worker(${target} "${guest}/${name}" "${guest}/${response}.rsp")
   get_target_property(flags ${direct} COMPILE_DEFINITIONS)
   list(FILTER flags INCLUDE REGEX "^DOLPHIN_(GUEST_|BROWSER_CLOCK)")
   target_compile_definitions(${target} PRIVATE DOLPHIN_GUEST_RETROARCH ${flags})

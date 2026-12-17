@@ -81,6 +81,25 @@ int main(void) {
    assert(DolphinGuestRefill(0));
    assert(Browser_AudioDemand(801, 48000) == 1068); // Exact baseline after disabling.
    assert(strstr(Browser_AudioStats(), "\"lowWater\":false,\"boosts\":1"));
+#ifdef DOLPHIN_GUEST_SERVICE
+   // Early service requests at most one packet and never advance the clock.
+   assert(DolphinGuestServiceFrames(384) == 279);
+   assert(!DolphinGuestServiceFrames(278));
+   device.tmpbuf_ptr = 72 * 4;
+   assert(DolphinGuestServiceFrames(384) == 201);
+   device.res_ptr = 7;
+   assert(!DolphinGuestServiceFrames(384)); // Already one field of lead.
+   played = 256;
+   assert(DolphinGuestServiceFrames(384) == 201 && device.res_ptr == 8);
+   assert(!audio_clock.reserve_ms && boosts == 1);
+   running = false;
+   assert(!DolphinGuestServiceFrames(384));
+   running = true;
+   assert(DolphinGuestRefill(1) && !DolphinGuestServiceFrames(384));
+   assert(DolphinGuestRefill(0));
+   Browser_ClearAudio();
+   assert(!DolphinGuestServiceFrames(384));
+#endif
 #else
    assert(!strstr(Browser_AudioStats(), "lowWater") && !strstr(Browser_AudioStats(), "boosts"));
 #endif

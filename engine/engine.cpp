@@ -165,10 +165,12 @@ dolphin_status dolphin_engine_wait_slot(uint32_t* was_full) {
   return DOLPHIN_OK;
 }
 
-dolphin_status dolphin_engine::SlotWait::poll() {
+dolphin_status dolphin_engine::SlotWait::poll(uint32_t* was_full) {
   if (auto status = playable()) return status;
   Command command;
-  if (fields.full()) {
+  const bool full = fields.full();
+  if (was_full) *was_full = full;
+  if (full) {
     const double now = port::now_ms();
     if (!deadline) deadline = now + 10000;
     const double until = now + 8 < deadline ? now + 8 : deadline;

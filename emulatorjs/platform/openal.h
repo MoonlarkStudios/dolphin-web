@@ -53,10 +53,8 @@ static bool browser_accept_audio(size_t bytes)
    return false;
 }
 
-unsigned Browser_AudioDemand(unsigned nominal, int source_rate)
+static int browser_audio_scheduled(al_t *al)
 {
-   al_t *al = browser_output;
-   if (!al || audio_stats.asleep || al->is_paused) return nominal;
    // In Emscripten 5.0.7 AL_BUFFERS_PROCESSED is cached between scheduling
    // passes. AL_SEC_OFFSET advances the source clock and includes processed
    // packets that have not been unqueued yet. Read both before reclaiming.
@@ -66,6 +64,37 @@ unsigned Browser_AudioDemand(unsigned nominal, int source_rate)
    scheduled -= (int)(seconds * al->rate);
    if (scheduled < 0) scheduled = 0;
    al_unqueue_buffers(al);
+   return scheduled;
+}
+
+#ifdef DOLPHIN_GUEST_SERVICE
+// Referenced only by the separate admission probe. Completing one packet
+// can improve lead during a stall. Don't advance the field clock here.
+unsigned DolphinGuestServiceFrames(unsigned limit)
+{
+   al_t *al = browser_output;
+   if (!al || low_water || !audio_clock.started || audio_stats.asleep || al->is_paused ||
+         al->rate < 32000 || al->rate > 96000 ||
+         !EM_ASM_INT({ return Module['AL'].currentCtx.audioCtx.state === 'running'; }))
+      return 0;
+   const int scheduled = browser_audio_scheduled(al);
+   const int capacity = al->num_buffers * OPENAL_BUFSIZE / 4;
+   const int partial = al->tmpbuf_ptr / 4;
+   if (capacity < 1024 || scheduled * 60 >= al->rate ||
+         scheduled + 256 > browser_audio_target(&audio_clock, al->rate, capacity) ||
+         partial >= 256) return 0;
+   const unsigned frames = ((256 - partial) * 48000 + al->rate - 1) / al->rate;
+   if (frames > limit || frames != browser_audio_fit(frames, 48000, al->rate,
+         al->res_ptr * OPENAL_BUFSIZE / 4, partial)) return 0;
+   return frames;
+}
+#endif
+
+unsigned Browser_AudioDemand(unsigned nominal, int source_rate)
+{
+   al_t *al = browser_output;
+   if (!al || audio_stats.asleep || al->is_paused) return nominal;
+   const int scheduled = browser_audio_scheduled(al);
    const int capacity = al->num_buffers * OPENAL_BUFSIZE / 4;
    const int partial = al->tmpbuf_ptr / 4;
    unsigned desired = browser_audio_frames(&audio_clock, nominal, source_rate, al->rate,
