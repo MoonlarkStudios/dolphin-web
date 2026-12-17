@@ -5,7 +5,11 @@ import {readFileSync} from 'node:fs';
 const policy = new WebAssembly.Module(readFileSync(new URL(
   '../target/wasm32-unknown-unknown/release/region_policy.wasm', import.meta.url)));
 assert.deepEqual(WebAssembly.Module.imports(policy), []);
+assert.deepEqual(WebAssembly.Module.exports(policy).filter(item => item.kind === 'function'),
+  [{name:'region_bytes', kind:'function'}]);
 const {region_bytes:quote, memory} = new WebAssembly.Instance(policy).exports;
+assert.equal(quote.length, 7);
+assert.equal(memory.buffer instanceof SharedArrayBuffer, false);
 const initial = memory.buffer.byteLength;
 const sessionLimit = 192 << 20, jobLimit = 16 << 20, entryLimit = 512 << 10;
 let cases = 0;
