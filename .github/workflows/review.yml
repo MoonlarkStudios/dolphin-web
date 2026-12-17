@@ -25,6 +25,13 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm test
       - run: node --test test/native.mjs
+      - name: Verify deterministic core packaging without a disc
+        run: |
+          if ! command -v 7z >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends p7zip-full
+          fi
+          node --test test/core-archive.mjs
       - name: Check Rust compiler workspace
         working-directory: compiler
         run: |

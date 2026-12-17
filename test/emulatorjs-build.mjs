@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fixture } from './build-fixture.mjs';
@@ -154,25 +154,4 @@ test('the staged module worker discovers code through logical mounted volume rea
   assert.ok(result?.discKey && result.plan.modules.length > 0);
   assert.equal(reads.filter(([offset, length]) => offset === 0x3000 && length === 0x108).length, 1);
   assert.ok(reads.every(([_, length]) => length < image.byteLength));
-});
-
-test('archive and loader cache key ignore paths and mtimes but track core changes', async t => {
-  const {archiveCore} = await import('../scripts/core-archive.mjs');
-  function pack(time, payload, mode = 0o644) {
-    const directory = fixture(t);
-    const out = join(directory, 'core.data');
-    for (const file of ['dolphin_libretro.js', 'dolphin_libretro.wasm', 'core.json', 'build.json', 'license.txt']) {
-      const target = join(directory, file);
-      writeFileSync(target, file === 'dolphin_libretro.js' ? payload : file);
-      chmodSync(target, mode);
-      utimesSync(target, time, time);
-    }
-    const key = archiveCore(directory, out);
-    assert.ok(Number.isSafeInteger(key) && key > 0);
-    return {key, bytes:readFileSync(out)};
-  }
-  const first = pack(1500000000, 'code');
-  assert.deepEqual(first, pack(1700000000, 'code', 0o700));
-  assert.throws(() => pack(1500000000, process.cwd() + '/private'), /Local path/);
-  assert.notEqual(first.key, pack(1500000000, 'other').key);
 });
