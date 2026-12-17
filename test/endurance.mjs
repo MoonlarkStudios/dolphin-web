@@ -103,15 +103,16 @@ export function summarize(windows) {
 
 // A trapped pthread can signal the main thread before Chromium delivers
 // its actual exception. Keep both signals without logging console payloads,
-// paths or game content. Wasm function indices match the build's symbols.
+// paths or game content. Use the matching module to resolve code frames.
 export function failureSignal(value) {
   const text = String(value?.stack || value?.message || value).slice(0, 8192);
   const operation = text.match(/\[endurance:([a-z-]{1,24})\]/)?.[1];
-  const kind = ['unwind', 'out of memory', 'cannot enlarge memory', 'allocation failed',
+  const lower = text.toLowerCase();
+  const kind = ['aborted(oom)', 'out of memory', 'cannot enlarge memory', 'allocation failed',
     'bad_alloc', 'memory access out of bounds', 'table index is out of bounds',
     'function signature mismatch', 'unreachable', 'maximum call stack', 'stack overflow',
-    'aborted(', 'runtimeerror', 'rangeerror', 'typeerror', 'worker sent an error!',
-    'dolphin libretro:', 'continuity lost', 'timeout'].find(t => text.toLowerCase().includes(t));
+    'unwind', 'aborted(', 'runtimeerror', 'rangeerror', 'typeerror', 'worker sent an error!',
+    'dolphin libretro:', 'continuity lost', 'timeout'].find(t => lower.includes(t));
   const frames = [];
   for (const [, module, fn, offset] of text.matchAll(/(?:wasm:\/\/wasm\/([\da-f]+):)?wasm-function\[(\d+)\]:(0x[\da-f]+)/gi)) {
     frames.push({module, fn:Number(fn), offset});

@@ -71,7 +71,8 @@ export function startGameplay(windowCount) {
   let ptr;
   function heap() {
     ptr ??= c._malloc(12);
-    if (!ptr || ptr % 4 || ptr + 12 > c.HEAPU8.byteLength || c._DolphinWeb_HeapStats(ptr, 3) !== 3)
+    if (!Number.isSafeInteger(ptr) || ptr <= 0 || ptr % 4 || ptr + 12 > c.HEAPU8.byteLength ||
+        c._DolphinWeb_HeapStats(ptr, 3) !== 3)
       throw Error('Missing Wasm allocator stats');
     const words = c.HEAPU32, i = ptr / 4;
     return {wasmAllocated:words[i], wasmFree:words[i+1], wasmTop:words[i+2]};

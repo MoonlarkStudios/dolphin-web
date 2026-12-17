@@ -51,6 +51,21 @@ did not finish.
   shared pages. GPU process RSS measures host memory. Keep these series
   separate. Missing RSS is null. The summary tracks the first, last and
   peak post-window samples. A rise alone cannot prove a leak.
+- `wasmAllocated` and `wasmFree` count used and free bytes inside the
+  Wasm allocator arena. `wasmTop` is the current break. The unclaimed
+  space above it is `wasmBytes - wasmTop`. Fragmentation can limit a
+  single allocation. These counters are read under the allocator lock
+  only after the initial and 30-second field fences.
+
+A thrown browser or runtime error ends the run with a `failure` line.
+Check the stage, window index, failing operation and classified events.
+Emscripten can throw `unwind` from a main-thread wait while the crashed
+pthread is still delivering its own error. The runner allows 500 ms for
+pending events before closing, with no retry. It retains at most eight
+browser errors and ten Wasm code frames per signal. Resolve function
+indices against the corresponding module. The pinned fixed heap reports
+`aborted(oom)` when an attempted expansion fails. An `unwind` alone does
+not establish a cause.
 
 A successful run requires positive guest and compiler progress, matching
 SI input, changing pictures and non-silent scheduled audio in every window.

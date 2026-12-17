@@ -177,6 +177,7 @@ test('failure details preserve late pthread signals and bounded code frames with
   const host = failureSignal(Error('page.evaluate: [endurance:checkpoint-fence] unwind'));
   assert.equal(host.kind, 'unwind');
   assert.equal(host.operation, 'checkpoint-fence');
+  assert.equal(failureSignal('RuntimeError: Aborted(OOM). Build with -sASSERTIONS').kind, 'aborted(oom)');
   page.emit('console', {text:() => 'arbitrary private content'});
   assert.equal(events.length, 0);
   page.emit('console', {text:() => 'worker sent an error! blob:private:1: RuntimeError: unreachable'});
