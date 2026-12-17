@@ -112,7 +112,8 @@ test('offline checks require aligned, non-silent gameplay and consistent gap cou
 test('the page copies only the active worklet window and rejects a corrupt render trace', () => {
   const {first, quanta} = pcm();
   const audioTrace = {context:Object.assign(new EventTarget(), {state:'running', sampleRate:48000, currentTime:10}),
-    quanta:new Int32Array(new SharedArrayBuffer(5000 * 4))};
+    quanta:new Int32Array(new SharedArrayBuffer(5000 * 4)),
+    quantumFailure:new Int32Array(new SharedArrayBuffer(5 * 4))};
   audioTrace.quanta.set(quanta, first);
   const window = {};
   const document = {querySelector:() => ({contentWindow:{audioTrace}})};
@@ -131,6 +132,10 @@ test('the page copies only the active worklet window and rejects a corrupt rende
   assert.equal(sample.quanta.length, 750);
   assert.equal(continuitySummary(sample, bounds, true).gameplay.uncoveredMs, 5.33);
   window.beginAudioWindow();
-  audioTrace.quanta[0] = -1;
-  assert.throws(window.finishAudioWindow, /Invalid worklet/);
+  const left = new Float32Array(128);
+  const counts = {consumedFrames:128, underrunFrames:0};
+  recordQuantum(audioTrace.quanta, first * 128, left, left, counts, audioTrace.quantumFailure);
+  recordQuantum(audioTrace.quanta, 3, left, left, counts, audioTrace.quantumFailure);
+  assert.deepEqual([...audioTrace.quantumFailure], [first * 128, 128, 1, 128, 0]);
+  assert.throws(window.finishAudioWindow, /Invalid worklet timing.*duplicate 1/);
 });

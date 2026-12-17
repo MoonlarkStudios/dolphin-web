@@ -6,14 +6,25 @@ import {fieldWindow} from './guest-display.mjs';
 // Only in the Playwright audio worklet. One word per 128-frame quantum
 // covers the 540 s trial deadline at 48 kHz. No sample data leaves the
 // processor, and there are no messages or allocations on the render path.
-export function recordQuantum(trace, frame, left, right, result) {
+export function recordQuantum(trace, frame, left, right, result, failure) {
   const {consumedFrames, underrunFrames} = result;
   const inactive = !consumedFrames && !underrunFrames;
   if (frame % 128 || left.length !== 128 || frame / 128 >= trace.length || trace[frame / 128] ||
       !Number.isInteger(underrunFrames) || underrunFrames < 0 || underrunFrames > 128 ||
       !Number.isInteger(consumedFrames) || consumedFrames < 0 ||
       (!inactive && consumedFrames + underrunFrames !== 128)) {
-    Atomics.store(trace, 0, -1);
+    // Preserve the first fault without allocating, logging, or copying
+    // any PCM on the audio thread. Publish the flag after the details.
+    if (Atomics.load(trace, 0) !== -1) {
+      if (failure) {
+        failure[0] = frame;
+        failure[1] = left.length;
+        failure[2] = trace[frame / 128] ? 1 : 0;
+        failure[3] = consumedFrames;
+        failure[4] = underrunFrames;
+      }
+      Atomics.store(trace, 0, -1);
+    }
     return;
   }
   // A running underrun always zero-fills the tail. A flush or disabled
@@ -39,17 +50,19 @@ export function observeContinuityController(source) {
   const node = 'const node = new AudioWorkletNode(';
   const options = 'processorOptions: { sab: this.workletRing.sab }';
   const prepared = inject(source, node, `const quanta = new Int32Array(new SharedArrayBuffer(204800 * 4));
-      globalThis.audioTrace = {context:this.context, quanta};
+      const quantumFailure = new Int32Array(new SharedArrayBuffer(5 * 4));
+      globalThis.audioTrace = {context:this.context, quanta, quantumFailure};
       ${node}`);
-  return inject(prepared, options, 'processorOptions: { sab: this.workletRing.sab, continuity:quanta }');
+  return inject(prepared, options, 'processorOptions: { sab: this.workletRing.sab, continuity:quanta, quantumFailure }');
 }
 
 export function observeContinuityWorklet(source) {
   const init = 'super(options);';
   const consume = 'consumeAudioPcm(this.ring, left, right, left.length, this.consumeResult);';
-  const prepared = inject(source, init, init + '\n    this.trace = options.processorOptions.continuity;');
+  const prepared = inject(source, init, init + '\n    this.trace = options.processorOptions.continuity;' +
+    '\n    this.quantumFailure = options.processorOptions.quantumFailure;');
   return inject(prepared, consume, consume +
-    '\n    recordQuantum(this.trace, currentFrame, left, right, this.consumeResult);') +
+    '\n    recordQuantum(this.trace, currentFrame, left, right, this.consumeResult, this.quantumFailure);') +
     '\n' + recordQuantum.toString();
 }
 
@@ -81,7 +94,11 @@ export function installAudioWindow(direct) {
         throw Error('Audio context changed during replay');
       const first = Math.floor(clocks[0][1] * 375);
       const last = Math.ceil(clocks.at(-1)[1] * 375);
-      if (direct && Atomics.load(trace.quanta, 0) === -1) throw Error('Invalid worklet timing');
+      if (direct && Atomics.load(trace.quanta, 0) === -1) {
+        const [frame, size, duplicate, consumed, missing] = trace.quantumFailure;
+        throw Error(`Invalid worklet timing at frame ${frame} (start ${first * 128}, capacity ${trace.quanta.length * 128}, ` +
+          `size ${size}, duplicate ${duplicate}, consumed ${consumed}, missing ${missing})`);
+      }
       return {start, finish, clocks, ...(direct ?
         {first, quanta:Array.from(trace.quanta.slice(first, last))} :
         {intervals:window.scheduledAudio(context), refill:window.finishRefill?.()})};
