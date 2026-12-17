@@ -4,11 +4,12 @@ This private prototype builds a threaded EmulatorJS package from the [Dolphin Li
 
 ## Build and play
 
-Use Linux x86-64, Node 22 or newer, npm, Git, GNU Make, Python 3 and 7-Zip (`7z`). Start with the [Libretro source build prerequisites](../libretro/README.md#build-on-linux-x86-64). Complete the pinned Dolphin checkout, upstream reproducible source build, npm setup and header download. Keep `DOLPHIN_SOURCE` set if using a checkout outside `vendor/wasm-dolphin`. The build uses the fork's Emscripten 5.0.7 toolchain.
+Use Linux x86-64, Node 22 or newer, npm, Git, GNU Make, Python 3.11 or newer, Rust 1.85 or newer, and 7-Zip (`7z`). Start with the [Libretro source build prerequisites](../libretro/README.md#build-on-linux-x86-64). Complete the pinned Dolphin checkout, upstream reproducible source build, npm setup and header download. Keep `DOLPHIN_SOURCE` set if using a checkout outside `vendor/wasm-dolphin`. The build uses the fork's Emscripten 5.0.7 toolchain.
 
 From the project root, run the following commands.
 
 ```sh
+rustup target add wasm32-unknown-unknown
 npm run fetch:emulatorjs
 npm run check:upstream
 npm run build:emulatorjs
@@ -41,10 +42,38 @@ The fetch command stages missing [pinned checkouts](revisions.json) in temporary
 
 The archive contains the classic-script runtime, linked WASM, core and build metadata, and license text. The [demo configuration](player.js) selects `dolphin`, threads and WebGL 2, disables cue generation and uses a local blob URL. The [server](../scripts/serve-emulatorjs.mjs) binds to loopback, enables cross-origin isolation and allows the loader's blob script. The [staging script](../scripts/stage-emulatorjs.mjs) skips the CDN update ping, calls the 7z extractor with Emscripten's `ccall`, attaches the canvas before boot, awaits startup and forwards failures to the player. Use the staged frontend with the package. Set `EJS_DEBUG_XX = true` to select the staged sources. Dolphin declines CDN core fallback and uses worker retirement on exit. The vendor checkout stays unchanged.
 
+### Automatic compilation on the WebGPU worker
+
+After a successful worker boot, [the frontend](startup.js) starts
+[disc discovery](region-planner.js) in a dedicated module worker. The
+engine already opened a separate metadata volume for this game. Its
+logical reads handle RVZ, ISO and GCM without downloading a second copy
+or sharing a seek position with the emulated DVD drive. Reads use up to
+256 KiB of Wasm scratch space. Retirement cancels the planner and any
+pending translation work. The embedding player supplies its usual local
+data path and worker configuration. It needs no extra file handle,
+checkpoint or browser automation.
+
+Both browser hosts use the [same translation and installation path](../browser/regions.js)
+and the [Rust admission policy](../compiler/region-policy). The regular
+worker shares the guarded PowerPC compiler and bounded continuation with
+the mode 30 differential build. Only the CPU can install translated code.
+Loading a state clears verification and requires checking guest code again.
+No compiled code is persisted. A missing planner, unavailable Wasm tail
+calls, an unsupported image or a rejected region leaves ordinary block
+execution available.
+
+Read `window.EJS_emulator.Module.dolphinRegions()` on this worker for
+aggregate progress. `preparing` means discovery or translation is underway.
+`ready` means the CPU has received at least one module. A rising `chained`
+count confirms successful transfers, including after a restore.
+`fallback` or `failed` leaves region dispatch disabled. Use the [separate
+comparison builds](../BENCHMARK.md) for detailed execution diagnostics.
+
 ### Stage a versioned local player package
 
 After the normal build, run `npm run bundle:emulatorjs` in the project root.
-This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-1/`.
+This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-2/`.
 Pass `-- /path/to/new-directory` to select another empty destination path.
 The output directory must not exist. The same frontend asset map backs the
 standalone demo server and the package. The embedding player owns the HTML,
@@ -55,6 +84,18 @@ on the isolated player origin and configure the loader to use its `data/`.
 digests for local consistency checks. Use a trusted local build. These hashes
 do not authenticate a third-party download. Keep packages and game data
 outside Git. This development export does not prepare a distribution release.
+
+Bundle from committed build inputs with the pinned upstream build and its
+Cargo registry sources or vendored crates still available. The package
+includes `sources.json` with component revisions, build instructions and
+locked crate checksums, plus legal notices in `licenses/`. See the pinned
+port’s `docs/repro-build.md` for its complete corresponding-source workflow.
+No private paths, disc identifiers or save data belong in the manifest.
+
+The archive excludes local timestamps and uses uniform file permissions.
+The loader’s numeric cache key derives from the archive digest. Verify
+the SHA-256 of the generated `manifest.json` when pinning an integration.
+Compiler, platform or toolchain differences can still change binary output.
 
 ## Verify with a local game
 
@@ -70,7 +111,7 @@ GAMECUBE_DISC=/absolute/path/to/disc.rvz RENDERER=webgpu-readback npm run test:e
 
 Set `DOLPHIN_LINUX_GPU=1` for the headless ANGLE/Vulkan configuration used in the [benchmark](../BENCHMARK.md). The hardware test checks for an accelerated browser, exercises startup with a missing GPU, and requires fresh draws and frames after loading a state. Direct mode also checks the visible canvas, both screenshot sources while paused, the ratio of guest video fields to frontend iterations and the absence of frame readbacks and repeated WebGL texture uploads.
 
-The inspector extracts the JavaScript and WASM from the archive, checks them against the current link outputs and resolves all 29 GameManager functions, 25 Libretro entry points and 11 Dolphin hooks. [Build tests](../test/emulatorjs-build.mjs) cover stale packages and retries using a temporary local Git fixture.
+The inspector extracts the JavaScript and WASM from the archive, checks them against the current link outputs and resolves all 29 GameManager functions, 25 Libretro entry points and the required Dolphin, volume and region hooks. It rejects test-only compiler bindings in the regular package. [Build tests](../test/emulatorjs-build.mjs) cover stale packages and retries using a temporary local Git fixture.
 
 The [browser test](../test/emulatorjs-browser.mjs) uses a temporary Chromium profile restricted to the local server. It checks rejected content, the threaded archive request, PowerPC JIT execution, changing screenshots and nonzero Web Audio buffers. It verifies the GameCube controller bits for keyboard and GameManager input, the reset switch, pause, resume and the applied checkpoint. It checks a toolbar save against another key, reopens the game and induces a core shutdown by removing a required callback. The browser profile and its IndexedDB saves are discarded after the test.
 
@@ -124,7 +165,7 @@ Another core can reuse the scheduler and OpenAL integration with its own bridge.
 ## Qualify an upstream change
 
 1. Update the relevant [frontend pins](revisions.json) or [browser port pin](../scripts/runtime.json) in an isolated build tree. Use the matching upstream toolchain and locked Dolphin patches. Keep generated Python bytecode outside the source checkout by setting `PYTHONDONTWRITEBYTECODE=1` before upstream builds.
-2. Run `npm run check:upstream` after fetching and configuring. Review each affected [patch](patches/) against its original file, then update its SHA-256 and context together. The minified extractor uses a byte prefix recorded in its patch. Source checks validate the whole file. The staging tool applies each [group](../scripts/stage_sources.py) to temporary copies. Profile-only changes stay under the guest build directory. For the [interpreter probe](patches/CachedInterpreter.cpp.patch), verify that the guest resumes through `CachedInterpreter::Run`, that only the ordinary block builder requests emission failure reporting, and that the linked profiler still uses the same compiler settings as the core archive.
+2. Run `npm run check:upstream` after fetching and configuring. Review each affected [patch](patches/) against its original file, then update its SHA-256 and context together. The minified extractor uses a byte prefix recorded in its patch. Source checks validate the whole file. The staging tool applies each [group](../scripts/stage_sources.py) to temporary copies. The regular worker and profile targets share staged source files with separate compile definitions. For the [interpreter patch](patches/CachedInterpreter.cpp.patch), verify that the guest resumes through `CachedInterpreter::Run`, that only the ordinary block builder requests emission failure reporting, and that the linked profiler still uses the same compiler settings as the core archive.
 3. Run `npm run build`, `npm run build:emulatorjs`, `npm run build:guest-profile`, then `npm run check:upgrade`. The last command checks the pins, unit and native tests, archive exports, staged sources, replay modules and profile isolation. It also uses `cc` and the port's Clang to [compare native and WASM pacing decisions](../test/pacing-wasm.mjs) and the port's `em++` to [test block dispatch](../test/desktop/README.md#compare-direct-dispatch-and-block-exits). It requires no game data.
 4. Run the [four renderer checks](#verify-with-a-local-game) and [Libretro probe](../libretro/README.md). Compare [guest replay](../BENCHMARK.md#profiling-by-emulated-field) and [audio continuity](../BENCHMARK.md#measuring-audio-and-presentation) with the prior build using the same local checkpoints. Run one timing trial at a time with all builds stopped.
 

@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { fixture as buildFixture } from './build-fixture.mjs';
 import { runInNewContext } from 'node:vm';
 import { gameManagerBindings } from '../scripts/emulatorjs.mjs';
 
@@ -171,4 +174,52 @@ test('GameManager inspection reads all cwrap functions and rejects empty input',
   const source = 'this.Module.cwrap("load_state", "number", []); this.Module.cwrap("get_disk_count", "number", [])';
   assert.deepEqual(gameManagerBindings(source), ['load_state', 'get_disk_count']);
   assert.throws(() => gameManagerBindings(''), /No GameManager/);
+});
+
+test('regular workers import the local planner after startup and cancel before thread retirement', async t => {
+  // Execute the actual post-script as a module to exercise its dynamic import.
+  // The production script is also used by probe workers without the hook.
+  const dir = buildFixture(t);
+  const gpu = join(dir, 'data/cores/dolphin-webgpu');
+  mkdirSync(gpu, {recursive:true});
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+  writeFileSync(join(gpu, 'mounted-regions.js'), `
+    export function beginMountedRegions(core) {
+      core.events.push('begin');
+      core.started.resolve();
+      return {metrics:() => ({state:'ready', modules:1}), close:() => core.events.push('close')};
+    }
+  `);
+  const script = join(dir, 'runtime.mjs');
+  writeFileSync(script, `
+    const document = {baseURI:import.meta.url, addEventListener() {}, removeEventListener() {}};
+    const globalThis = {EJS_dolphinWebGPU:{worker:true}, EJS_pathtodata:'./data/'};
+    let EJS_Runtime = async core => core;
+    ${post}
+    export default EJS_Runtime;
+  `);
+  const {default:create} = await import(pathToFileURL(script));
+  function worker(mounted) {
+    const events = [];
+    return create({
+      events, started:Promise.withResolvers(), PThread:{terminateAllThreads:() => events.push('retire')},
+      ...(mounted && {_DolphinWeb_RegionTransfers:() => 42}),
+      _DolphinWeb_BindFrontend:() => 1, _DolphinWeb_Ready:() => 1, _DolphinWeb_Loop:() => 1,
+      callMain:() => 0, pauseMainLoop() {}, resumeMainLoop() {}
+    });
+  }
+  const regular = await worker(true);
+  assert.deepEqual(regular.dolphinRegions(), {state:'preparing', chained:42});
+  await regular.callMain([]);
+  await regular.started.promise;
+  assert.deepEqual(regular.dolphinRegions(), {state:'ready', modules:1, chained:42});
+  regular.retireDolphin();
+  regular.retireDolphin();
+  assert.deepEqual(regular.events, ['begin','close','retire']);
+  assert.deepEqual(regular.dolphinRegions(), {state:'closed', chained:0});
+  const probe = await worker(false);
+  await probe.callMain([]);
+  assert.equal(probe.dolphinRegions, undefined);
+  probe.retireDolphin();
+  assert.deepEqual(probe.events, ['retire']);
 });
