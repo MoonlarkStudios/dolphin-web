@@ -127,6 +127,16 @@ transfers. The next restore returned to 149 changes in 149 comparisons.
 The regular package sends no per-swap messages, so this trace alone
 cannot distinguish a static guest image from a presentation fault.
 
+A separate local diagnostic enabled `EJS_dolphinDiagnostics` on the
+same package and sampled the presentation counters at each window
+boundary. All twenty 90-second intervals passed. The worker reported
+107,794 presentations, with no missing pipelines, missing bind groups
+or skipped draws. All 1,780 canvas comparisons changed. The shorter
+interval and per-swap instrumentation both changed the experiment.
+The failure remains unexplained. Preserve the longer replay as a
+regression case and capture the guest image alongside the canvas if
+the problem recurs.
+
 ### WebGPU lifetime regression
 
 On `4.2.3-2`, A stopped after 35 complete windows and D after ten.
