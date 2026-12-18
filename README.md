@@ -1,16 +1,29 @@
 # Dolphin Web
 
-Run local GameCube discs in a desktop browser. This private project uses a
-[pinned Dolphin port](https://github.com/Remenby31/wasm-dolphin/tree/aff2fd53b0a5d28c6615c83607978d6e80bcd54f).
-The host application owns the game library, authorization and save identity.
-The runtime needs no account or backend. No game files are included.
+Dolphin Web runs GameCube games from local disc images in a desktop
+browser. Its primary target is a [threaded EmulatorJS player](emulatorjs/README.md#build-and-play).
+RetroArch runs a Dolphin Libretro core compiled to WebAssembly. A WebGPU
+worker presents frames directly to the browser.
 
-The primary deployment target is the [versioned EmulatorJS package](emulatorjs/README.md#stage-a-versioned-local-player-package).
-It includes RetroArch linked with our Dolphin Libretro core, the browser
-workers and a verified asset manifest. ROMD consumes this package locally.
-The separate `npm run build` command builds the standalone TypeScript
-library. See [deployment targets](ARCHITECTURE.md#deployment-targets)
-for the support and packaging boundaries.
+This is an independent, experimental project built on a
+[pinned wasm-dolphin port](https://github.com/Remenby31/wasm-dolphin/tree/aff2fd53b0a5d28c6615c83607978d6e80bcd54f).
+Bring your own disc images. No games, saves or BIOS files are included.
+You can run the demos locally without an account, ROMD server or remote
+game service.
+
+## What to expect
+
+- **Browser support.** Start with desktop Chromium on Linux x86-64.
+  The threaded player requires a cross-origin isolated page, WebAssembly
+  JSPI, WebGL 2 and a hardware WebGPU adapter for direct presentation.
+  The [local demo](emulatorjs/README.md#build-and-play) supplies the headers.
+- **Playback.** Performance varies by scene and CPU availability.
+  The first checkpoint restore may interrupt audio. Some longer replays
+  have shown unchanged pictures while the guest kept running.
+  See the [hardware measurements](BENCHMARK.md) for test conditions and limits.
+- **Builds.** Build locally from source. The repository does not publish
+  an npm package or ready-to-install emulator. The [versioned bundle](emulatorjs/README.md#stage-a-versioned-local-player-package)
+  includes a manifest for checking the exact files a host loads.
 
 ## Choose a player
 
@@ -20,11 +33,12 @@ for the support and packaging boundaries.
 | Embed the standalone TypeScript library | [Run the local player](#start-the-local-player) or [embed it](#embed) | The default library uses the pinned port’s own host. |
 | Compare execution across frontends | [Build the direct host](browser/README.md) | The reference player shares the engine and compiler with the Libretro core and bypasses RetroArch. |
 
-ROMD chooses the threaded WebGPU worker. A rising
+An embedding application owns the library, authorization and save identity.
+ROMD uses the threaded WebGPU worker. A rising
 [`chained` count](emulatorjs/README.md#automatic-compilation-on-the-webgpu-worker)
 confirms execution entered compiled regions. Device support, scene complexity
 and CPU contention affect playback. The local EmulatorJS demo also offers
-other renderers for diagnosis.
+other renderers for diagnosis. See [deployment targets](ARCHITECTURE.md#deployment-targets) for the boundaries between hosts.
 
 ## Develop and verify
 
@@ -40,10 +54,13 @@ other renderers for diagnosis.
 
 ## Start the local player
 
+This quick start runs the standalone TypeScript demo. To run the
+RetroArch worker, follow [Build and play in EmulatorJS](emulatorjs/README.md#build-and-play).
+
 Use Node 22 or later, npm and Git. From the root of this checkout, run the following once to fetch the pinned fork and build against its verified JS and WASM pair.
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 git init vendor/wasm-dolphin
 git -C vendor/wasm-dolphin fetch --depth=1 https://github.com/Remenby31/wasm-dolphin.git aff2fd53b0a5d28c6615c83607978d6e80bcd54f
 git -C vendor/wasm-dolphin checkout --detach FETCH_HEAD
@@ -126,4 +143,13 @@ GAMECUBE_DISC=/absolute/path/to/disc.rvz RENDERER=software npm run test:browser
 
 Build before the inspection and browser checks. Without a disc, the browser test covers module loading, cross-origin isolation and failure paths. With a disc, it also exercises input, sound, guest clock pause/resume, slot persistence across two sessions, state transfer, cancellation, duplicate mounts and teardown. The test uses a fresh Chromium profile and only permits local demo requests. Use `DOLPHIN_LINUX_GPU=1` for the explicit headless ANGLE/Vulkan test settings on a compatible Linux host. These test flags are not enabled by the library. See [the test driver](test/browser.mjs).
 
-The browser runtime contains upstream GPL code. See [upstream licensing](https://github.com/Remenby31/wasm-dolphin/blob/aff2fd53b0a5d28c6615c83607978d6e80bcd54f/LICENSE), embedded source notices and the corresponding-source procedure in the fork's build guide. This is a private prototype. No npm release or prebuilt runtime is published here.
+## License and credits
+
+Moonlark Studios’ original code in this repository is licensed under the
+[GNU General Public License, version 2](LICENSE) or, at your option, any
+later version (`GPL-2.0-or-later`). Third-party code and adapted upstream
+files retain their respective notices and terms.
+
+This work builds on Dolphin, wasm-dolphin, Libretro, RetroArch, EmulatorJS
+and their contributors. See [third-party notices](THIRD_PARTY.md) for
+pinned sources, component licenses and the limits of the local package.

@@ -2,8 +2,21 @@
 
 Start with a small, observable behavior. Reproduce it with a synthetic
 test when possible. Keep private dumps, states, screenshots, credentials,
-raw measurements and generated runtime binaries out of Git. This private
-checkout prepares local packages only.
+raw measurements and generated runtime binaries out of Git. Build and test the
+player locally. Check the [project license](README.md#license-and-credits)
+and [upstream notices](THIRD_PARTY.md) before adapting third-party code.
+
+## Report a problem
+
+Include the commit or player manifest digest, browser version, operating
+system, renderer, CPU and GPU. Describe the smallest sequence that shows
+the problem. For a restore issue, say whether it happens on a fresh page
+or after loading the same state again. If reporting playback speed, include
+the measurement interval and whether instrumentation was enabled.
+
+Use synthetic fixtures and aggregate timings. Review excerpts for personal
+paths, disc IDs and tokens before posting. Do not upload game images, BIOS
+files, save states, memory dumps or private traces to issues or pull requests.
 
 ## Choose where the change belongs
 
