@@ -3,6 +3,7 @@
   "description": "Embeddable browser host for the pinned wasm-dolphin runtime",
   "version": "0.1.0",
   "private": true,
+  "license": "GPL-2.0-or-later",
   "type": "module",
   "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
   "files": ["dist"],
