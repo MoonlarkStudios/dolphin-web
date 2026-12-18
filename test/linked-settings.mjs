@@ -8,8 +8,10 @@ import {settingsDigest} from '../scripts/game-settings.mjs';
 // The aggregate covers names and contents without listing any game IDs here.
 const digest = '213cbac36858f8d5eec4fc6a7fa5f55954f08054257a93c013e8e7348d4f237c';
 
+export const settingsDirectory = 'libretro-build/gamesettings-' + digest;
+
 export function checkLinkedSettings(wasm) {
-  const dir = 'libretro-build/gamesettings-' + digest;
+  const dir = settingsDirectory;
   assert.equal(settingsDigest(dir), digest);
   const files = readdirSync(dir);
   assert.equal(files.length, 194);

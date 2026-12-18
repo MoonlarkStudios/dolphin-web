@@ -5,6 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fixture } from './build-fixture.mjs';
+import './game-settings-audit.mjs';
 import { checkLinkedSettings } from './linked-settings.mjs';
 
 test('both linked players embed the reviewed Dolphin profile set', () => {
