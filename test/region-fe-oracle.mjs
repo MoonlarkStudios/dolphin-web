@@ -10,6 +10,7 @@ import {checkReturns} from './region-return-cases.mjs';
 import {checkRfi} from './region-rfi-cases.mjs';
 import {checkUnmatched} from './region-unmatched-cases.mjs';
 import {checkContinuation} from './region-continuation-cases.mjs';
+import {checkGather} from './region-gather-cases.mjs';
 import {pairedInstaller} from './region-pair.mjs';
 
 const comparisons = new Map([
@@ -108,7 +109,7 @@ function snapshot() {
       pending:m._DolphinGuestPageTablePending()})};
 }
 let trials = 0;
-function compare(words, steps, run, budget = 1000, at = pc, prepare) {
+function compare(words, steps, run, budget = 1000, at = pc, prepare, inspect) {
   const reset = () => {
     prepare?.();
     core.loadState(words, at);
@@ -117,8 +118,10 @@ function compare(words, steps, run, budget = 1000, at = pc, prepare) {
   reset();
   for (let i = 0; i < steps; ++i) core.interpretOne();
   const expected = snapshot();
+  inspect?.('interpreter');
   reset();
   run();
+  inspect?.('region');
   assert.deepEqual(snapshot(), expected);
   ++trials;
 }
@@ -278,5 +281,6 @@ if (check) {
   const pair = sharedCompiler && pairedInstaller({baseline, core, compile, install, regionHeapOfBytes, patchRegionHeap});
   check({baseline, core, mask, modes, pc, state, compile, compare, install, checkNested, makeRng, randomState, pair});
 }
+if (check === checkContinuation) checkGather({baseline, core, state, compile, compare, pc});
 console.log(trials, 'region ' + label, 'trials matched, fprf=' + fprf);
 assert.ok(probes.equals(verifyProbeSet(names)), 'Probes changed during the oracle run');
