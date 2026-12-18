@@ -753,6 +753,15 @@ continue to use the pinned mixer.
 
 ### Follow the input through the mixer
 
+Dolphin saves each mixer input's divisor and volumes. Its partially filled
+input, resampling windows and rewind history belong to the old timeline.
+After a successful load the [shared engine](engine/engine.cpp) discards
+that history while the guest and output are stopped. Both browser hosts
+use this boundary. Failed loads and saves leave the mixer alone. A pull
+before the first publication emits silence without advancing the read
+cursor. The [native fixture](test/mixer-restore.cpp) checks the staged
+mixer against a fresh one with the same settings, including gap filling.
+
 The [probe](test/mixer-provenance.h) tags each accepted DMA and streaming
 window before the queue head is published. A window contains 256 stereo
 input frames and overlaps the preceding window by 128. The mixing thread
@@ -767,7 +776,7 @@ with worklet frames.
 | Dropped | Rejected publications to a full FIFO |
 | Fresh | First read of a fully post-restore window, which may contain silence |
 | Replayed | Another read of the same tagged window |
-| Stale | Explicit zero replacement, empty slot, untagged history or either of the first two windows that could overlap old input |
+| Stale | Explicit zero replacement, empty slot, untagged history or either of the first two windows, conservatively excluded for comparison with older runs |
 | Skipped | Unseen post-restore windows up to the highest observed tag, excluding the first two and pending future input. A rewind can reduce this gauge. |
 
 Both arms service admission waits. For the first five seconds after

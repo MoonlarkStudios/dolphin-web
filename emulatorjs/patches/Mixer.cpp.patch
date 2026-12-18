@@ -1,66 +1,129 @@
 # wasm-dolphin/vendor/dolphin/Source/Core/AudioCommon/Mixer.cpp
 # SHA256 7971aa1fefadf8b879c1571090b716d2c35b519c2fb2491dcdc862e51803d6de
-# Direct and worker mixer probes only. Observe accepted publications and actual copied windows.
+# Clear host playback history at the timeline boundary. Counters remain probe-only.
 --- a/Mixer.cpp
 +++ b/Mixer.cpp
-@@ -3,4 +3,5 @@
+@@ -3,4 +3,8 @@
 
  #include "AudioCommon/Mixer.h"
++#if defined(DOLPHIN_GUEST_MIXER) || defined(DOLPHIN_GUEST_SERVICE)
++#define DOLPHIN_MIXER_PROBE
 +#include "mixer-provenance.h"
++#endif
 
  #include <algorithm>
-@@ -73,4 +74,7 @@
+@@ -63,4 +67,34 @@
+ }
+
++// Called only after an applied checkpoint with both the CPU and output stopped.
++// DoState restores input divisors and channel volumes, not playback history.
++void Mixer::DiscardQueuedAudio()
++{
++  m_dma_mixer.DiscardQueuedAudio();
++  m_streaming_mixer.DiscardQueuedAudio();
++  m_wiimote_speaker_mixer.DiscardQueuedAudio();
++  m_skylander_portal_mixer.DiscardQueuedAudio();
++  for (auto& mixer : m_gba_mixers)
++    mixer.DiscardQueuedAudio();
++  m_surround_decoder.Clear();
++}
++
++void Mixer::MixerFifo::DiscardQueuedAudio()
++{
++  m_next_buffer.fill({});
++  m_next_buffer_index = 0;
++  m_current_index = 0;
++  m_front.fill({});
++  m_back.fill({});
++  // Gap filling can rewind behind the first fresh granule after restore.
++  m_queue.fill({});
++  m_queue_head.store(0, std::memory_order_relaxed);
++  m_queue_tail.store(0, std::memory_order_relaxed);
++  m_queue_fading.store(false, std::memory_order_relaxed);
++  m_queue_looping.store(false, std::memory_order_relaxed);
++  m_fade_volume = 1.0f;
++  m_quantization_error = {};
++}
++
+ // Executed from sound stream thread
+ void Mixer::MixerFifo::Mix(s16* samples, std::size_t num_samples)
+@@ -73,4 +107,9 @@
    const double out_sample_rate = m_mixer->m_output_sample_rate;
    double in_sample_rate = double(m_input_sample_rate_dividend) / m_input_sample_rate_divisor;
++#ifdef DOLPHIN_MIXER_PROBE
 +  if (auto* probe = mixer_provenance::channel(this == &m_mixer->m_dma_mixer,
 +                                              this == &m_mixer->m_streaming_mixer))
 +    probe->mixing(in_sample_rate);
++#endif
 
    const double emulation_speed = m_mixer->m_config_emulation_speed;
-@@ -467,4 +471,6 @@
+@@ -467,4 +506,8 @@
  void Mixer::MixerFifo::Enqueue()
  {
++#ifdef DOLPHIN_MIXER_PROBE
 +  auto* const probe = mixer_provenance::channel(this == &m_mixer->m_dma_mixer,
 +                                                this == &m_mixer->m_streaming_mixer);
++#endif
    // import numpy as np
    // import scipy.signal as signal
-@@ -525,4 +531,5 @@
+@@ -525,4 +568,7 @@
    if (next_head == m_queue_tail.load(std::memory_order_acquire))
    {
++#ifdef DOLPHIN_MIXER_PROBE
 +    if (probe) probe->drop();
++#endif
      WARN_LOG_FMT(AUDIO,
                   "Granule Queue has completely filled and audio samples are being dropped. "
-@@ -537,4 +544,6 @@
+@@ -537,4 +583,8 @@
      m_queue[head][i] = m_next_buffer[(i + start_index) & GRANULE_MASK] * GRANULE_WINDOW[i];
 
++#ifdef DOLPHIN_MIXER_PROBE
 +  static_assert(MAX_GRANULE_QUEUE_SIZE == mixer_provenance::slots && GRANULE_SIZE == 256);
 +  if (probe) probe->publish(head);
++#endif
    m_queue_head.store(next_head, std::memory_order_release);
    m_queue_fading.store(false, std::memory_order_relaxed);
-@@ -544,4 +553,6 @@
+@@ -544,7 +594,22 @@
  bool Mixer::MixerFifo::Dequeue(Granule* granule)
  {
++#ifdef DOLPHIN_MIXER_PROBE
 +  auto* const probe = mixer_provenance::channel(this == &m_mixer->m_dma_mixer,
 +                                                this == &m_mixer->m_streaming_mixer);
++#endif
    const std::size_t granule_queue_size = m_granule_queue_size.load(std::memory_order_relaxed);
    const std::size_t head = m_queue_head.load(std::memory_order_acquire);
-@@ -585,4 +596,5 @@
+   std::size_t tail = m_queue_tail.load(std::memory_order_acquire);
++
++  // On boot or restore the first pull can precede the first publication.
++  // Never copy an unpublished slot or advance the tail past the producer.
++  if (tail == head)
++  {
++#ifdef DOLPHIN_MIXER_PROBE
++    if (probe) probe->silence();
++#endif
++    granule->fill({});
++    return false;
++  }
+
+   // Checks to see if the queue has gotten too long.
+@@ -585,4 +650,7 @@
      else
      {
++#ifdef DOLPHIN_MIXER_PROBE
 +      if (probe) probe->silence();
++#endif
        std::fill(granule->begin(), granule->end(), StereoPair{0.0f, 0.0f});
        m_queue_fading.store(false, std::memory_order_relaxed);
-@@ -593,5 +605,13 @@
+@@ -593,5 +661,12 @@
 
    *granule = m_queue[tail];
++#ifdef DOLPHIN_MIXER_PROBE
 +  if (probe)
 +  {
-+    // An empty FIFO may still copy its head slot. It was not published
-+    // at the acquire above, even if a concurrent enqueue has tagged it.
-+    if (tail == head) probe->silence();
-+    else probe->consume(tail);
++    probe->consume(tail);
 +    probe->advance(next_tail);
 +  }
++#endif
    m_queue_tail.store(next_tail, std::memory_order_release);
 
    return m_queue_fading.load(std::memory_order_relaxed);

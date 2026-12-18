@@ -16,6 +16,7 @@ GROUPS = {
         'wasm-dolphin/core/upstream/dolphin_web_core.cpp',
         'wasm-dolphin/core/upstream/dolphin_web_discio.cpp',
         'wasm-dolphin/vendor/dolphin/Source/Core/AudioCommon/Mixer.cpp',
+        'wasm-dolphin/vendor/dolphin/Source/Core/AudioCommon/Mixer.h',
         'wasm-dolphin/vendor/dolphin/Source/Core/Core/HW/VideoInterface.cpp',
         'wasm-dolphin/vendor/dolphin/Source/Core/VideoCommon/PixelEngine.cpp',
         'wasm-dolphin/vendor/dolphin/Source/Core/VideoBackends/WebGPU/WebGPUCommandStream.cpp',
@@ -88,10 +89,13 @@ def stage_sources(root, source, out, group):
             return
         if group == 'guest':
             out = out / 'guest'
-        out.mkdir(parents=True, exist_ok=True)
         for path in GROUPS[group]:
             name = Path(path).name
-            target = out / ('replay-base.js' if name == 'upstream-discio-worker.js' else name)
+            target = out / {
+                'upstream-discio-worker.js': 'replay-base.js',
+                'Mixer.h': 'include/AudioCommon/Mixer.h',
+            }.get(name, name)
+            target.parent.mkdir(parents=True, exist_ok=True)
             data = (scratch / name).read_bytes()
             if not target.is_file() or target.read_bytes() != data:
                 target.write_bytes(data)

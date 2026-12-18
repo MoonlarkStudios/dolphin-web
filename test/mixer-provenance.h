@@ -20,8 +20,8 @@ class Fifo {
   std::array<std::atomic<uint32_t>, slots> tags{};
   std::array<std::atomic<uint32_t>, metric_count> counts{};
   std::array<uint32_t, slots> seen{}; // consumer only
-  // MixerFifo::DoState leaves a partially filled input window. The first
-  // two enqueues may overlap pre-restore input. Treat both conservatively.
+  // Keep the same two-window exclusion for comparisons with older players
+  // that retained the partially filled input window across a restore.
   static constexpr uint32_t startup = 2;
   uint32_t highest = startup; // consumer only
   std::atomic<uint32_t> head{slots};
