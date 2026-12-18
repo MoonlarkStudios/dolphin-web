@@ -64,7 +64,7 @@ export function verifyProbeSet(names, read = readFileSync) {
 export const timerScripts = ['worker.js', 'control.js', 'runtime.js', 'frame.js'];
 export function checkStagedTimer(read = readFileSync, regions = false) {
   const host = regions ? 'libretro-build/host-regions/' : 'libretro-build/host/';
-  for (const name of regions ? [...timerScripts, 'regions.js', 'region-session.js', 'region-queue.js'] : timerScripts) {
+  for (const name of regions ? [...timerScripts, 'regions.js', 'region-session.js', 'region-queue.js', 'region-warmup.js', 'region-compiler.js'] : timerScripts) {
     if (!read('browser/' + name).equals(read(host + name)))
       throw Error('Stale direct host. Run npm run build:direct before benchmarking.');
   }

@@ -7,6 +7,7 @@ import {coreAotKeyParts, coreAssembleOptions, coreHeapBases, coreRegionTranslato
 import {regionHeapOfBytes} from './devices/aot-region-module.js';
 import {probeWasmFeatures} from './devices/wasm-feature-probe.js';
 import {regionSession} from './region-session.js';
+import {regionWarmup} from './region-warmup.js';
 import {createRegionQueue} from './region-queue.js';
 
 async function policy(signal) {
@@ -52,6 +53,7 @@ export function beginRegionPlan(core, busy, prepare) {
       }
     });
     if (!translator) return;
+    const warmup = regionWarmup(signal);
     let stale = 0;
     const optimizer = new AotOptimizer({
       discKey, keyParts, translator, buildPlan:() => plan, maxNotReadyWaits:3,
@@ -72,7 +74,7 @@ export function beginRegionPlan(core, busy, prepare) {
           ++stale;
           return;
         }
-        queue.push(region, bases);
+        if (queue.push(region, bases)) warmup.offer(region.bytes);
       }
     });
     let done;
@@ -81,8 +83,9 @@ export function beginRegionPlan(core, busy, prepare) {
     signal.addEventListener('abort', cancel);
     try {
       await optimizer.start({resume:false});
-      return {done, totals:queue.snapshot(), stale};
+      return {done, totals:{...queue.snapshot(), warmed:warmup.completed()}, stale};
     } finally {
+      warmup.close();
       signal.removeEventListener('abort', cancel);
     }
   }, () => core._DolphinWeb_JitSetRegionsEnabled(1));

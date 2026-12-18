@@ -27,6 +27,7 @@ test('device allowlist matches static imports plus the explicit worker and workl
   const files = JSON.parse(read('files.json'));
   // These scripts are started with a URL, outside the static import graph.
   const graph = new Set(['index.js','frame.js','worker.js','devices/replay.js','devices/audio-worklet-processor.js']);
+  if (regions) graph.add('region-compiler.js');
   for (const name of graph) {
     assert.ok(files.includes(name), 'Missing staged dependency ' + name);
     if (name === 'engine.js') continue; // Emscripten glue is verified as a binary pair.

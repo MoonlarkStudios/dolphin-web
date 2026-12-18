@@ -113,15 +113,44 @@ test('even an early checkout failure invalidates the previous guest profile', t 
   assert.equal(existsSync(join(guest, 'digests.json')), false);
 });
 
-test('the staged module worker discovers code through logical mounted volume reads', async t => {
-  const {Worker} = await import('node:worker_threads');
-  const {pathToFileURL} = await import('node:url');
+async function stageRegions(t) {
   const {regionAssets} = await import('../scripts/region-assets.mjs');
-  const {planMountedDisc} = await import('../emulatorjs/region-volume.js');
   const folder = fixture(t);
   mkdirSync(join(folder, 'devices'));
   writeFileSync(join(folder, 'package.json'), '{"type":"module"}');
   for (const [name, body] of regionAssets()) writeFileSync(join(folder, name), body);
+  return folder;
+}
+
+test('the staged region worker warms isolated functions and refuses invalid Wasm', async t => {
+  const {Worker} = await import('node:worker_threads');
+  const {once} = await import('node:events');
+  const {pathToFileURL} = await import('node:url');
+  const dir = await stageRegions(t);
+  await import(pathToFileURL(join(dir, 'regions.js')));
+  const url = pathToFileURL(join(dir, 'region-compiler.js'));
+  const child = new Worker(new URL('data:text/javascript,' + encodeURIComponent(`
+    import {parentPort} from 'node:worker_threads';
+    globalThis.self = {postMessage:data => parentPort.postMessage(data)};
+    await import(${JSON.stringify(url.href)});
+    parentPort.on('message', data => self.onmessage({data}));
+  `)));
+  t.after(() => child.terminate());
+  // A single exported function. A scratch trap terminates that call, not the worker.
+  const code = Uint8Array.of(0,97,115,109,1,0,0,0, 1,4,1,96,0,0, 3,2,1,0,
+    7,5,1,1,102,0,0, 10,5,1,3,0,0,11);
+  for (const [bytes, expected] of [[code, true], [code.slice(0, 9), false]]) {
+    const reply = once(child, 'message', {signal:AbortSignal.timeout(5000)});
+    child.postMessage(bytes);
+    assert.deepEqual(await reply, [expected]);
+  }
+});
+
+test('the staged module worker discovers code through logical mounted volume reads', async t => {
+  const {Worker} = await import('node:worker_threads');
+  const {pathToFileURL} = await import('node:url');
+  const {planMountedDisc} = await import('../emulatorjs/region-volume.js');
+  const folder = await stageRegions(t);
   const source = pathToFileURL(join(folder, 'region-planner.js'));
   const spawn = () => {
     const child = new Worker(new URL('data:text/javascript,' + encodeURIComponent(`

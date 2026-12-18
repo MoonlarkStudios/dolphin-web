@@ -745,11 +745,12 @@ different clocks and start points. None measures speaker latency.
 
 ## Phase 5F mixer and CPU diagnostics
 
-Only the `region-audio` direct probe links the [staged mixer](emulatorjs/patches/Mixer.cpp.patch).
-It uses the same floating-point guards and compiler as `region-fe`. The
-browser checks the two extra exports against the probe name and the
-benchmark checks dispatch mode 24. The normal browser and Libretro builds
-continue to use the pinned mixer.
+Regular builds and diagnostic builds link the same [staged mixer](emulatorjs/patches/Mixer.cpp.patch).
+The `region-audio` direct probe and the `region-service` worker probe
+add counters for their respective tests. The direct probe uses the same
+floating-point guards and compiler as `region-fe`. The browser checks its
+two extra exports against the probe name and the benchmark checks
+dispatch mode 24.
 
 ### Follow the input through the mixer
 

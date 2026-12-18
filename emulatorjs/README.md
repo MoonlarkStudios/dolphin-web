@@ -63,10 +63,22 @@ No compiled code is persisted. A missing planner, unavailable Wasm tail
 calls, an unsupported image or a rejected region leaves ordinary block
 execution available.
 
+During translation a [temporary worker](../browser/region-warmup.js)
+calls generated functions with scratch imports. On browsers that reuse
+compiled code between workers this reduces lazy compilation during the
+first fields of a restored game. Only regions admitted to the CPU queue
+are offered. The worker receives a private copy of the code, no live
+memory or callbacks. Up to 16 jobs and 16 MiB of code can be in flight.
+A full queue skips work. Translation completion, cancellation, failure
+or two seconds without a reply while busy stops the worker. No restore
+or readiness acknowledgement waits for it.
+
 Read `window.EJS_emulator.Module.dolphinRegions()` on this worker for
 aggregate progress. `preparing` means discovery or translation is underway.
 `ready` means the CPU has received at least one module. A rising `chained`
 count confirms successful transfers, including after a restore.
+`warmed` counts completed scratch passes. It cannot establish how many
+functions the browser reused.
 `fallback` or `failed` leaves region dispatch disabled. Use the [separate
 comparison builds](../BENCHMARK.md) for detailed execution diagnostics.
 
@@ -100,7 +112,7 @@ updating glslang.
 ### Stage a versioned local player package
 
 After the normal build, run `npm run bundle:emulatorjs` in the project root.
-This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-7/`.
+This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-8/`.
 Pass `-- /path/to/new-directory` to select another empty destination path.
 The output directory must not exist. The same frontend asset map backs the
 standalone demo server and the package. The embedding player owns the HTML,

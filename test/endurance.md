@@ -1,13 +1,13 @@
 # Continuous EmulatorJS gameplay
 
 Run from a matching checkout with Playwright Chromium installed and an
-immutable regular 4.2.3-7 bundle from that checkout.
+immutable regular 4.2.3-8 bundle from that checkout.
 Keep media, saves and reports private. Use the raw Dolphin checkpoint from
 the comparison suite. EmulatorJS `.state` exports already contain frontend
 headers and cannot be passed as raw payloads.
 
 ```sh
-export ENDURANCE_BUNDLE=/private/4.2.3-7
+export ENDURANCE_BUNDLE=/private/4.2.3-8
 export GAMECUBE_DISC=/private/disc.iso
 export GAMECUBE_STATE=/private/checkpoint.sav
 export DOLPHIN_LINUX_GPU=1
