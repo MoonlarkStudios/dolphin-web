@@ -14,6 +14,8 @@ export function checkGather({baseline, core, state, compile, compare, pc}) {
     ['stfs', 0xd0440000, 4], ['psq_st W=1', 0xf0448000, 4], ['psq_st W=0', 0xf0440000, 8]
   ]) {
     const body = compile([op, 0x4e800020], at); // store f2 to 0(r4), blr
+    const imports = WebAssembly.Module.imports(new WebAssembly.Module(body.bytes));
+    assert.ok(imports.some(entry => entry.module === 'env' && entry.name === 'fastcheck_gpfifo'), name);
     for (const pending of [0, 23, 24, 27, 28, 29, 31]) for (const wrap of [0, 1]) {
       const start = base + wrap * 32;
       const data = Uint8Array.from({length:pending + width}, (_, i) =>
@@ -39,4 +41,11 @@ export function checkGather({baseline, core, state, compile, compare, pc}) {
       compare(words, 2, () => assert.equal(core.runRegion(body.handle), 0), 1000, at, prepare, inspect);
     }
   }
+
+  // A flush at block exit would pass all final-state checks above. Read the
+  // last word of the burst immediately after stfs, before the branch.
+  const ordered = compile([0xd0440004, 0x8061005c, 0x4e800020], at); // stfs f2,4(r4), lwz r3,92(r1), blr
+  compare(words, 3, () => assert.equal(core.runRegion(ordered.handle), 0), 1000, at,
+    () => assert.ok(m._DolphinGuestGatherReset(28, 0)),
+    engine => assert.equal(core.state()[3], 0x3fc00000, engine + ' read after stfs'));
 }

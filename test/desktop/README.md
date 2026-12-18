@@ -658,6 +658,13 @@ node test/host-suite.mjs run "$OUT/matrix" "$INPUTS" 2-3 2-5
 node test/host-suite.mjs check "$OUT/matrix"
 ```
 
+Before timing, `test:region-continue` also checks graphics FIFO stores
+against the interpreter with both floating-point flag settings. The
+[probe](../region-gather-cases.mjs) checks both sides of a 32-byte burst,
+end-of-buffer wrap, leftover bytes, and a same-block read after a store.
+It uses an unlinked command processor so no video thread consumes the
+test data. Live CPU and GPU scheduling needs separate browser checks.
+
 The [runner](../host-suite.mjs) compares guarded RFI (28) with a single
 checked continuation (30). Each of the 24 scheduled trials runs once
 per frontend in a fresh browser. Host order alternates, and the second

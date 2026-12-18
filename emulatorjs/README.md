@@ -114,7 +114,7 @@ updating glslang.
 ### Stage a versioned local player package
 
 After the normal build, run `npm run bundle:emulatorjs` in the project root.
-This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-9/`.
+This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-10/`.
 Pass `-- /path/to/new-directory` to select another empty destination path.
 The output directory must not exist. The same frontend asset map backs the
 standalone demo server and the package. The embedding player owns the HTML,
