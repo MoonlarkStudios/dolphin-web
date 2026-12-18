@@ -97,7 +97,7 @@ export function failureSignal(value) {
     'bad_alloc', 'memory access out of bounds', 'table index is out of bounds',
     'function signature mismatch', 'unreachable', 'maximum call stack', 'stack overflow',
     'unwind', 'aborted(', 'runtimeerror', 'rangeerror', 'typeerror', 'worker sent an error!',
-    'dolphin libretro:', 'continuity lost', 'timeout'].find(t => lower.includes(t));
+    'dolphin libretro:', 'retained resampler history', 'continuity lost', 'timeout'].find(t => lower.includes(t));
   const frames = [];
   for (const [, module, fn, offset] of text.matchAll(/(?:wasm:\/\/wasm\/([\da-f]+):)?wasm-function\[(\d+)\]:(0x[\da-f]+)/gi)) {
     frames.push({module, fn:Number(fn), offset});
@@ -117,7 +117,7 @@ export function observeFailures(page, events, onFifoWarning) {
   page.on('console', msg => {
     const text = msg.text();
     if (text.includes('GFX FIFO: Unknown Opcode')) onFifoWarning?.();
-    if (/worker sent an error!|Dolphin Libretro:|block not installed|Aborted\(|Failed to start game/.test(text))
+    if (/worker sent an error!|Dolphin Libretro:|retained resampler history|block not installed|Aborted\(|Failed to start game/.test(text))
       record('console', text);
   });
 }

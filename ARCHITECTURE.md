@@ -1290,7 +1290,14 @@ even when the interrupt prediction never pairs.
 ### Restores and audio refill
 
 On an accepted restore, the [browser bridge](emulatorjs/dolphin.c)
-clears OpenAL and increments the presentation epoch. The [replay worker](emulatorjs/gpu-worker.js)
+replaces RetroArch’s resampler, clears OpenAL and increments the
+presentation epoch. The [audio driver](emulatorjs/platform/openal.h)
+allocates the replacement before releasing the old filter. If allocation
+or dispatch fails, the live filter stays usable but may retain a short
+audio tail. The bridge reports a warning. Pausing or pressing the reset
+button leaves the filter alone.
+
+The [replay worker](emulatorjs/gpu-worker.js)
 acknowledges after clearing queued pictures and resetting cadence. The
 window accepts only its current epoch. A paused player can use
 `appliedEpoch` without waiting for a swap or enabling frame diagnostics.

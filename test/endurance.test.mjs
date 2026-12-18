@@ -373,4 +373,7 @@ test('FIFO alerts report an anonymous warning separately from fatal worker signa
   page.emit('console', {text:() => 'unrelated'});
   assert.deepEqual(warnings, [[]]);
   assert.deepEqual(events, []);
+  page.emit('console', {text:() => 'Dolphin retained resampler history after restore'});
+  assert.deepEqual(events, [{source:'console', operation:undefined,
+    kind:'retained resampler history', frames:[]}]);
 });
