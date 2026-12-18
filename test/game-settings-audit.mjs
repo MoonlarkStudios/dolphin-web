@@ -6,23 +6,22 @@ import {pathToFileURL} from 'node:url';
 import {test} from 'node:test';
 import {config, source} from '../scripts/check-dolphin.mjs';
 import {playerPolicy} from '../scripts/game-settings.mjs';
+import {framePatchInventory} from './frame-patches.mjs';
 import {settingsDirectory} from './linked-settings.mjs';
 
 // Inventory only. The pinned filter owns parsing and writing the linked
 // files. Never interpret patch text or optional cheat codes as settings.
 function inventory(text, counts) {
-  let section, patches = 0;
+  let section;
   for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
     if (line.startsWith('[')) {
       section = line.slice(1, line.indexOf(']'));
       continue;
     }
-    if (section === 'OnFrame_Enabled' && line.startsWith('$')) ++patches;
     if (!section || /^[#$+*]/.test(line) || !line.includes('=')) continue;
     const key = section + '.' + line.slice(0, line.indexOf('=')).trim();
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  return patches;
 }
 
 test('the player retains all upstream overrides and adds only requested CPU culling', async t => {
@@ -34,12 +33,13 @@ test('the player retains all upstream overrides and adds only requested CPU cull
   const profiles = join(config.sourceDir, 'Data/Sys/GameSettings');
   const counts = new Map();
   const expected = [];
-  let examined = 0, retained = 0, changes = 0, patches = 0;
+  const inputs = new Map();
+  let retained = 0, changes = 0;
   for (const name of readdirSync(profiles).sort()) {
     if (!name.endsWith('.ini') || !eligible.test(name)) continue;
-    ++examined;
     const text = readFileSync(join(profiles, name), 'utf8');
-    patches += inventory(text, counts);
+    inputs.set(name, text);
+    inventory(text, counts);
     const before = filterIni(text, reference, name);
     const after = filterIni(text, selected, name);
     if (before) ++retained;
@@ -54,14 +54,22 @@ test('the player retains all upstream overrides and adds only requested CPU cull
       assert.equal(restored, before ?? '', name);
     }
     if (after) {
+      assert.ok(!/^\[OnFrame/im.test(after), 'Frame patches must stay out of the player');
       expected.push(name);
-      assert.equal(readFileSync(join(settingsDirectory, name), 'utf8'), after, name);
+      assert.ok(readFileSync(join(settingsDirectory, name), 'utf8') === after, 'Unexpected linked profile');
     }
   }
   assert.deepEqual(readdirSync(settingsDirectory).sort(), expected);
   const assignments = [...counts.values()].reduce((a, b) => a + b, 0);
-  assert.deepEqual({examined, keys:counts.size, assignments, retained, changes, patches},
-    {examined:596, keys:43, assignments:512, retained:193, changes:8, patches:74});
+  assert.deepEqual({examined:inputs.size, keys:counts.size, assignments, retained, changes},
+    {examined:596, keys:43, assignments:512, retained:193, changes:8});
+  const {digest, ...patches} = framePatchInventory(inputs);
+  assert.deepEqual(patches, {definitions:97, disabled:0, enabled:74, mixed:1, shared:1, disc:71,
+    revision:2, files:87, families:31, labels:15, writes:190, byte:12, word:3, dword:175,
+    conditional:25, conditionalFiles:9});
+  // Bind each enabled definition to its source filename and ordered writes.
+  assert.equal(digest, 'd246e63535c3ddf6cde380e438568d9026a0f27b4314def102421d2dcb8da546');
+  t.diagnostic('omitted frame patches ' + JSON.stringify(patches));
   const included = new Set(selected.keys.map(k => k.section + '.' + k.key));
   for (const key of [...counts.keys()].sort())
     t.diagnostic(`${included.has(key) ? 'linked' : 'omitted'} ${key} ${counts.get(key)}`);
