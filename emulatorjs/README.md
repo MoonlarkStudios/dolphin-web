@@ -203,6 +203,10 @@ By default the opening must show two distinct nonuniform images before
 the first Start press. For a disc that waits for input, move that press
 to just after the sample at field 480. Both modes check the same six
 screenshots through field 1,020 and verify the press and release in Dolphin.
+Direct modes independently require two distinct nonuniform samples of
+the visible canvas. The two sources can sample different frames. The
+test also reports whether Dolphin logged an unknown graphics FIFO opcode
+before the first close. Investigate warnings even if motion passes.
 The early press falls inside the profiling window. Use this mode for
 functional checks only.
 
