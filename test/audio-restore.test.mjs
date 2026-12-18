@@ -22,7 +22,7 @@ function player() {
   let frame;
   const page = {
     async evaluate(fn, arg) {
-      runInNewContext('(' + fn + ')(arg)', {window, arg, document,
+      runInNewContext('(' + fn + ')(arg)', {window, arg, document, SharedArrayBuffer,
         performance:{now:() => clock.currentTime * 1000},
         setTimeout(cb, ms) { clock.currentTime += ms / 1000; cb(); },
         requestAnimationFrame(cb) { frame = cb; return 7; },
@@ -131,9 +131,9 @@ test('passive timing uses the acknowledgement event and excludes the subsequent 
   timer(.70);
   timer(.725);
   packet(1.125, 5.125);
-  await window.waitForAudioPrefix(30000);
+  await window.restoreWithAudioPrefix(() => 30000);
   assert.equal(clock.currentTime, 5.125);
-  assert.equal(window.waitForAudioPrefix, undefined);
+  assert.equal(window.restoreWithAudioPrefix, undefined);
   assert.equal(getEventListeners(presentation.resetEvents, 'change').length, 0);
   assert.equal(getEventListeners(document, 'visibilitychange').length, 0);
   assert.equal(getEventListeners(clock, 'statechange').length, 0);
@@ -177,8 +177,84 @@ test('passive timing requires an event, a stable page and an uninterrupted audio
       p.presentation.resetEvents.dispatchEvent(new Event('change'));
       interrupt(p);
     }
-    await assert.rejects(p.window.waitForAudioPrefix(interrupt ? 30000 : 100), /interrupted/);
+    await assert.rejects(p.window.restoreWithAudioPrefix(() => interrupt ? 30000 : 100), /interrupted/);
     assert.equal(getEventListeners(p.presentation.resetEvents, 'change').length, 0);
-    assert.equal(p.window.waitForAudioPrefix, undefined);
+    assert.equal(p.window.restoreWithAudioPrefix, undefined);
+  }
+});
+
+function producerPlayer() {
+  const p = player();
+  const calls = [];
+  const buffer = new SharedArrayBuffer(128);
+  const words = new Uint32Array(buffer, 64, 16);
+  words[0] = 2;
+  Object.assign(p.core, {
+    HEAPU8:new Uint8Array(buffer),
+    _DolphinWeb_HarnessLoadStatsEnable(on) { calls.push(on); },
+    _DolphinWeb_HarnessLoadStats:() => 64,
+    _DolphinWeb_HarnessLoadStatsWords:() => 16
+  });
+  return {...p, words, calls};
+}
+
+test('producer captures only the passive interval and unwraps independent v2 counters', async () => {
+  const {page, window, clock, stats, presentation, packet, calls, words, schedule, timer, core} = producerPlayer();
+  await observeAudioRestore(page, 'producer');
+  const deadline = await window.restoreWithAudioPrefix(() => {
+    assert.deepEqual(calls, [1]);
+    presentation.reset();
+    words.fill(0xfffffffe, 1);
+    clock.currentTime = .125;
+    stats.appliedEpoch = 1;
+    presentation.resetEvents.dispatchEvent(new Event('change'));
+    for (let i = 1; i < words.length; ++i) words[i] += i;
+    packet(.125, 5.125);
+    timer(.25);
+    presentation.resetEvents.dispatchEvent(new Event('change'));
+    return 30000;
+  });
+  assert.equal(deadline, 30000);
+  assert.equal(clock.currentTime, 5.125);
+  assert.deepEqual(calls, [1, 0]);
+  words.fill(1000, 1);
+  window.audioRestoreBaseline(5.125);
+  schedule.length = 0;
+  timer(5.2);
+  core.AL.getSourceParam('alGetSourcef', 1, 0x1024);
+  core.AL.getSourceParam('alGetSourcei', 1, 0x1010);
+  packet(5.125, 35.125);
+  clock.currentTime = 35.125;
+  const raw = structuredClone(window.finishAudioRestore(35.125));
+  const audio = audioCoverage({from:5.125, to:35.125, intervals:schedule});
+  const {passive} = audioRestoreReport(raw, audio, 'producer');
+  assert.equal(passive.durationMs, 5000);
+  assert.equal(passive.fences.count, 0);
+  assert.deepEqual(passive.producer, {
+    texLoads:1, texBytes:2, texDecodeUs:3, texCopyPushUs:4, shaderCompiles:5,
+    shaderGenUs:6, shaderXlatPushUs:7, pipelineMisses:8, pipelineUs:9,
+    xlatGlslangUs:10, xlatNagaUs:11, xlatPushUs:12, xlatWgslBytes:13, xlatDuplicates:14, xlatUntracked:15
+  });
+  assert.throws(() => audioRestoreReport(raw, audio, 'passive'), /producer/);
+  for (const producer of [undefined, [], Array(15).fill(-1)]) {
+    raw.prefix.producer = producer;
+    assert.throws(() => audioRestoreReport(raw, audio, 'producer'), /producer/);
+  }
+});
+
+test('producer stops counters on ABI mismatch, failed restore or interrupted prefix', async () => {
+  for (const failure of ['version', 'size', 'load', 'clock']) {
+    const {page, window, core, words, calls, clock} = producerPlayer();
+    if (failure === 'version') words[0] = 1;
+    if (failure === 'size') core._DolphinWeb_HarnessLoadStatsWords = () => 15;
+    await observeAudioRestore(page, 'producer');
+    await assert.rejects(window.restoreWithAudioPrefix(() => {
+      if (failure === 'load') throw Error('Load failed');
+      assert.equal(failure, 'clock');
+      clock.dispatchEvent(new Event('statechange'));
+      return 30000;
+    }), /producer|Load failed|interrupted/);
+    assert.deepEqual(calls, [1, 0]);
+    assert.equal(window.restoreWithAudioPrefix, undefined);
   }
 });
