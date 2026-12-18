@@ -6,6 +6,9 @@ on:
       directory:
         type: string
         required: true
+      abbreviation:
+        type: number
+        required: true
       differential:
         type: boolean
         default: false
@@ -40,6 +43,8 @@ jobs:
           node-version: 24.22.0
           package-manager-cache: false
       - name: Prepare the pinned sources
+        env:
+          ABBREVIATION: ${{ inputs.abbreviation }}
         run: |
           tools="$RUNNER_TEMP/archiver"
           mkdir "$tools"
@@ -57,6 +62,11 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/libretro/libretro-common/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h \
             -o vendor/libretro-common/include/libretro.h
           npm run fetch:emulatorjs
+          # Exercise differing Git defaults without touching the runner's
+          # global configuration. The embedded version must stay fixed.
+          git -C vendor/ejs-retroarch config --local core.abbrev "$ABBREVIATION"
+          short=$(git -C vendor/ejs-retroarch rev-parse --short HEAD)
+          test "${#short}" -eq "$ABBREVIATION"
       - name: Rebuild and compare the upstream core
         run: |
           cd "$DOLPHIN_SOURCE"
@@ -93,12 +103,6 @@ jobs:
             emulatorjs-build/{build.json,core.json,license.txt,regular-build.json} \
             "$RUNNER_TEMP/player"/{licenses/*.txt,sources.json,disc.js} \
             "$RUNNER_TEMP/player"/data/cores/{dolphin-webgpu/region-policy.wasm,dolphin-thread-wasm.data}
-          # A successful link can still vary in code or data independently.
-          wc -c emulatorjs-build/dolphin_libretro.{js,wasm}
-          "$DOLPHIN_SOURCE/.tools/emsdk/upstream/bin/llvm-objcopy" \
-            --dump-section=CODE="$RUNNER_TEMP/code" --dump-section=DATA="$RUNNER_TEMP/data" \
-            emulatorjs-build/dolphin_libretro.wasm "$RUNNER_TEMP/sections.wasm"
-          sha256sum "$RUNNER_TEMP"/{code,data}
           node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
           import {verifyPackage} from './scripts/player-package.mjs';
           const {manifestSha256} = verifyPackage(process.env.RUNNER_TEMP + '/player');

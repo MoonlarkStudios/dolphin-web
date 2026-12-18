@@ -73,7 +73,7 @@ comparison builds](../BENCHMARK.md) for detailed execution diagnostics.
 ### Stage a versioned local player package
 
 After the normal build, run `npm run bundle:emulatorjs` in the project root.
-This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-4/`.
+This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-5/`.
 Pass `-- /path/to/new-directory` to select another empty destination path.
 The output directory must not exist. The same frontend asset map backs the
 standalone demo server and the package. The embedding player owns the HTML,
@@ -99,7 +99,10 @@ locked crate checksums, plus legal notices in `licenses/`. See the pinned
 port’s `docs/repro-build.md` for its complete corresponding-source workflow.
 No private paths, disc identifiers or save data belong in the manifest.
 
-The build sets RetroArch's embedded date from the pinned commit in UTC.
+The build sets RetroArch's embedded date from the pinned commit in UTC
+and its display revision from the first eight digits of that pin. Git's
+automatic abbreviation varies with repository contents and local settings.
+The full revision remains in the build cache key and source index.
 The archive excludes local timestamps and uses uniform file permissions.
 The loader’s numeric cache key derives from the archive digest. Verify
 the SHA-256 of the generated `manifest.json` when pinning an integration.
@@ -108,7 +111,8 @@ Compiler, platform or toolchain differences can still change binary output.
 ### Qualify a local player package
 
 The [review workflow](../.github/workflows/review.yml) builds in two
-different paths on separate Linux runners. Each [linked build](../.github/workflows/linked-player.yml)
+different paths on separate Linux runners with different Git abbreviation
+settings. Each [linked build](../.github/workflows/linked-player.yml)
 compares upstream JS and Wasm with the pin, links the regular worker,
 checks the exports and reads back every file named by its manifest.
 Only the two SHA-256 digests are compared across jobs. One runner also

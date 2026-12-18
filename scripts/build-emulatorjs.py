@@ -85,18 +85,20 @@ if not (cmake / 'build.ninja').is_file():
     raise SystemExit('Build the Libretro core first.')
 
 stage_sources(root, source, out, 'native')
-# RetroArch embeds __DATE__ in the menu, startup log and help output.
-# Use the pinned source's commit time, independent of the build day and
-# the caller's environment. Changing this rule must invalidate old objects.
+# RetroArch embeds __DATE__ and the result of git rev-parse --short.
+# Git chooses a varying width from its object database and user config.
+# Pass a fixed prefix to Make and keep the full pin in the cache key.
+revision = read('git', 'rev-parse', 'HEAD', cwd=ra)
 epoch = read('git', 'show', '-s', '--format=%ct', 'HEAD', cwd=ra)
 os.environ['SOURCE_DATE_EPOCH'] = epoch
 os.environ['TZ'] = 'UTC'
-settings = ['HAVE_THREADS=1', 'HAVE_7ZIP=0', 'HAVE_CHD=0', 'HAVE_OPENGLES3=1', 'HAVE_NETWORKING=0',
+settings = [f'GIT_VERSION={revision[:8]}', 'HAVE_THREADS=1', 'HAVE_7ZIP=0', 'HAVE_CHD=0',
+            'HAVE_OPENGLES3=1', 'HAVE_NETWORKING=0',
             'HAVE_AL=1', 'ASYNC=0', 'PTHREAD_POOL_SIZE=16', 'TARGET=dolphin_libretro.js']
 # Upstream make rules omit header and flag dependencies. Never mix objects
 # across pinned source, toolchain or frontend configuration changes.
-key = hashlib.sha256(json.dumps([read('git', 'rev-parse', 'HEAD', cwd=ra),
-    read(em / 'emcc', '--version'), str(em), settings, epoch]).encode()).hexdigest()[:16]
+key = hashlib.sha256(json.dumps([revision, read(em / 'emcc', '--version'),
+    str(em), settings, epoch]).encode()).hexdigest()[:16]
 objects = out / 'wasm-obj' / key
 frontend = ['make', '-f', 'Makefile.emulatorjs', '-f', root / 'emulatorjs/dolphin.mk',
             '-j' + jobs, 'CXX=em++', 'LD=em++', *settings,

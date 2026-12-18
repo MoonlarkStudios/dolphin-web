@@ -6,13 +6,14 @@ import { join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fixture } from './build-fixture.mjs';
 
-test('the linked worker reports the pinned RetroArch date regardless of build day', () => {
+test('the linked worker reports a fixed RetroArch revision and date across checkouts', () => {
   const [, revision] = JSON.parse(readFileSync('emulatorjs/revisions.json'))['ejs-retroarch'];
   const date = execFileSync('git', ['-C', 'vendor/ejs-retroarch', 'show', '-s',
     '--date=format-local:%b %e %Y', '--format=%cd', revision], {
     env:{...process.env, LC_ALL:'C', TZ:'UTC'}, encoding:'utf8'
   }).trim();
   const wasm = readFileSync('emulatorjs-build/dolphin_libretro.wasm');
+  assert.ok(wasm.includes(revision.slice(0, 8) + '\0'), 'Check GIT_VERSION and the RetroArch object cache');
   assert.ok(wasm.includes(' Built: ' + date), 'Check SOURCE_DATE_EPOCH and the RetroArch object cache');
 });
 

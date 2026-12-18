@@ -48,12 +48,14 @@ jobs:
     uses: ./.github/workflows/linked-player.yml
     with:
       directory: player
+      abbreviation: 12
       differential: true
 
   independent:
     uses: ./.github/workflows/linked-player.yml
     with:
       directory: independent/checkout
+      abbreviation: 7
 
   reproducible:
     name: Compare independent release manifests
