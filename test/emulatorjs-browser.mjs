@@ -269,6 +269,10 @@ async function runBrowser() {
     await wait(2000);
     sync();
     if (gpu) check(gpu.active && gpu.draws > 0 && gpu.presents >= gpu.frames, 'WebGPU did not draw');
+    // The regular player owns its session history. The desktop tracker
+    // can block shutdown while saving this file through the browser thread.
+    check(!c.FS.readdir('/dolphin-user/Config').includes('TimePlayed.ini'),
+      'Dolphin wrote desktop play history in the browser');
     const measured = {frames:frame(), pictures:pictures(), draws:gpu?.draws, readbacks:gpu?.readbacks,
       jitBlocks:c._GetPpcWasmBlockRunCount()>>>0,
       images:images.size, earlyStart, ...window.outputStats};

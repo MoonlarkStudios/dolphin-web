@@ -7,6 +7,8 @@
 #include <cstring>
 #include <emscripten/emscripten.h>
 #include <emscripten/threading.h>
+#include "Common/Config/Config.h"
+#include "Core/Config/MainSettings.h"
 #include "Core/Core.h"
 #include "Core/HW/CPU.h"
 #include "Core/HW/ProcessorInterface.h"
@@ -123,6 +125,11 @@ bool mount(const char* path, dolphin_game& game) {
 }
 
 bool boot(const char* path, FieldControl& fields) {
+  // The host owns play history. Dolphin joins its desktop tracker on
+  // shutdown, but that thread can be waiting for a TimePlayed.ini fsync
+  // on the same browser thread that is synchronously stopping the core.
+  // Apply this per boot. Never change the user's persistent configuration.
+  Config::SetCurrent(Config::MAIN_TIME_TRACKING, false);
   SetPpcWasmJitWarmup(1, 60);
   SetAudioMuted(0);
   auto& events = Core::System::GetInstance().GetVideoEvents();

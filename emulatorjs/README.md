@@ -70,6 +70,15 @@ count confirms successful transfers, including after a restore.
 `fallback` or `failed` leaves region dispatch disabled. Use the [separate
 comparison builds](../BENCHMARK.md) for detailed execution diagnostics.
 
+### Play history and shutdown
+
+The embedding application owns play history. The shared browser engine
+turns off Dolphin’s desktop play-time tracker for each boot. On shutdown
+the emulator joins that thread, which can itself be waiting for the
+browser to finish syncing `TimePlayed.ini`. A synchronous stop can then
+stall until the control timeout. This setting applies only to the current
+run. Memory cards, checkpoints and the stop acknowledgement are unchanged.
+
 ### Verify shader preparation
 
 The regular WebGPU worker and direct browser host share one glslang build.
@@ -91,7 +100,7 @@ updating glslang.
 ### Stage a versioned local player package
 
 After the normal build, run `npm run bundle:emulatorjs` in the project root.
-This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-6/`.
+This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-7/`.
 Pass `-- /path/to/new-directory` to select another empty destination path.
 The output directory must not exist. The same frontend asset map backs the
 standalone demo server and the package. The embedding player owns the HTML,
