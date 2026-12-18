@@ -2,6 +2,91 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5R restore and presentation checks
+
+We used the same four-core mask (`2-5`), Linux hardware, Chromium 145 and
+checkpoints as [Phase 5Q](#phase-5q-native-comparison). The loopback
+EmulatorJS player used the regular WebGPU worker, compiled regions and
+package `4.2.3-4` with manifest SHA-256
+`5bee2d149791288f2d6449773debd8321a5f26488669345eabb529ca823c9332`.
+Two clean local builds with different checkout paths, time zones and
+caller-supplied dates matched each other and the incremental build
+across all 200 assets and the manifest. On `47a7d81` two hosted
+builds agreed with one another but produced a different manifest
+(`18fa070e…`). Treat these measurements as specific to the local package.
+
+### Audio after acknowledgement
+
+**The first restore in a fresh worker still starves the audio queue.**
+The [passive trace](test/audio-restore.md#separate-browser-waits-from-producer-stalls)
+starts on the same presentation acknowledgement that releases ROMD's
+listener. It waits at least five audio seconds before synchronizing with
+the worker or beginning the usual input sequence. No synchronous worker
+wait overlapped any sample. We ran D, C, C, D in separate browsers.
+Each worker loaded the same checkpoint three times.
+
+All timings below are milliseconds. Empty time counts only intervals
+between timely scheduler ticks with empty queues and no producer poll
+or submission. It is a lower bound within the first restore's gap total.
+The last column gives total gaps on each subsequent restore.
+
+| Scene | Sample length, first restore | Total gap | Longest gap | Empty time | Second / third |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| D | 5013.33 | 1458.58 | 988.23 | 1109.33 | 0 / 0 |
+| C | 5002.67 | 505.40 | 422.89 | 426.67 | 0 / 0 |
+| C | 5002.67 | 498.65 | 459.76 | 448.00 | 0 / 3.92 |
+| D | 5002.67 | 1382.10 | 934.89 | 1024.00 | 0 / 0 |
+
+The two longest D gaps began 46.44 ms after acknowledgement. The
+browser ran 39 and 37 scheduler ticks respectively. All found an empty
+queue. Neither gap saw a producer call. All twelve subsequent 30-second
+windows had continuous scheduled audio. The passive interval precedes
+each window and overlaps the startup report. Never sum them.
+
+An ordinary run and two [synchronous traces](test/audio-restore.md)
+per scene each used three 30-second segments. In the first segment,
+C had 7.47, 7.84 and 7.84 ms of uncovered time. D had 424.56, 414.40
+and 434.79 ms. Both traces put all first-segment gaps in the first
+five seconds. Waiting for the checkpoint generation can itself delay
+the baseline and overlap a long gap. ROMD uses an event instead.
+The two methods sample different parts of the scene.
+
+Prioritize the fresh worker's path to the next audio submission. The
+observations do not distinguish guest work, shader preparation and GPU
+waits. They measure scheduled buffers only. Inputs can remain held on
+later restores, so these results alone cannot identify a cache effect.
+
+### Scene B with and without swap reports
+
+We repeated the [same twelve 150-second restores](test/endurance.md#repeat-a-short-scene)
+in one worker per run. Both completed 60 windows. Only ordinary playback
+failed the motion check. The diagnostic ran first in a separate browser.
+The two runs do not establish that timing instrumentation prevented a
+failure.
+
+| Mode | Speed | Changes / comparisons | Longest unchanged | Failed segments |
+| --- | ---: | ---: | ---: | --- |
+| Per-swap reports | 100.00% | 1765 / 1788 | 5.001 s | None |
+| Ordinary | 99.99% | 1643 / 1788 | 75 s | 1 and 9 |
+
+The diagnostic received 107,760 presentation messages, including 46
+repeat tags. Five comparisons had RGB changes below the motion threshold.
+No missing pipelines, missing bind groups or skipped draws were reported.
+These counters exist only in the diagnostic. In ordinary playback the
+last two windows of each failed segment had no sampled motion. Both
+continued to poll the expected controller state and schedule audio
+without gaps. Compiled transfers held near 50.5 million per window in
+segment 1 and 46.2 million in segment 9. The next restore in each case
+recovered motion. Preserve these failures alongside the [earlier failure](#repeated-playback-of-b).
+
+A separate six-minute continuous diagnostic entered a different workload
+around three minutes. Each of the last six windows had one detected change
+and about four million transfers. Six pairs of full-canvas samples one
+second apart had identical RGB values despite 56–60 new tags between
+samples. This rules out a stopped message stream for those pairs. It
+cannot distinguish a static scene from repeated rendering or explain
+the higher-workload failures.
+
 ## Phase 5Q native comparison
 
 **All five scenes reached the native playback rate on four cores.**
