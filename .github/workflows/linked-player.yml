@@ -84,6 +84,21 @@ jobs:
         id: package
         run: |
           npm run bundle:emulatorjs -- "$RUNNER_TEMP/player"
+          # Compare local and hosted builds without moving binaries off the
+          # runner. The release manifest alone cannot isolate a link change
+          # from a difference in the archive, policy, or source metadata.
+          git -C vendor/ejs-retroarch rev-parse --short HEAD
+          sha256sum libretro-build/runtime/dolphin_libretro.{js,wasm} \
+            emulatorjs-build/dolphin_libretro.{js,wasm} \
+            emulatorjs-build/{build.json,core.json,license.txt,regular-build.json} \
+            "$RUNNER_TEMP/player"/{licenses/*.txt,sources.json,disc.js} \
+            "$RUNNER_TEMP/player"/data/cores/{dolphin-webgpu/region-policy.wasm,dolphin-thread-wasm.data}
+          # A successful link can still vary in code or data independently.
+          wc -c emulatorjs-build/dolphin_libretro.{js,wasm}
+          "$DOLPHIN_SOURCE/.tools/emsdk/upstream/bin/llvm-objcopy" \
+            --dump-section=CODE="$RUNNER_TEMP/code" --dump-section=DATA="$RUNNER_TEMP/data" \
+            emulatorjs-build/dolphin_libretro.wasm "$RUNNER_TEMP/sections.wasm"
+          sha256sum "$RUNNER_TEMP"/{code,data}
           node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
           import {verifyPackage} from './scripts/player-package.mjs';
           const {manifestSha256} = verifyPackage(process.env.RUNNER_TEMP + '/player');
