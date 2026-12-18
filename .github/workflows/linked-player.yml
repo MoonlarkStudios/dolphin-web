@@ -1,4 +1,4 @@
-name: Build the private player
+name: Build the EmulatorJS player
 
 on:
   workflow_call:
