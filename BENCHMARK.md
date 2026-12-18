@@ -2,6 +2,46 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Phase 5S shader work after checkpoint restore
+
+The new [shader path](emulatorjs/README.md#verify-shader-preparation)
+reduced the time reported by glslang in all five scenes. **Audio still
+starves on the first restore.** Aggregate gaps improved by only 61 ms
+over five fresh workers, with longer gaps in B and E. The regular
+OpenAL policy, playback clock and restore acknowledgement are unchanged.
+
+We ran the regular EmulatorJS WebGPU worker on the same Linux host,
+Chromium 145, four physical cores (2–5) and five checkpoints as before.
+For each package and scene, a fresh browser loaded one checkpoint three
+times. The [producer trace](test/audio-restore.md) observed the first
+five Web Audio seconds after each presentation acknowledgement before
+running the 30-second playback check. All values below are for the
+first restore. Durations are milliseconds, before / after.
+
+| Scene | Shader compiles | glslang time | Uncovered audio |
+| --- | ---: | ---: | ---: |
+| A | 58 / 58 | 178.06 / 150.69 | 631.51 / 514.03 |
+| B | 42 / 42 | 149.09 / 127.07 | 360.71 / 476.95 |
+| C | 61 / 61 | 217.71 / 173.62 | 471.95 / 424.93 |
+| D | 75 / 74 | 319.14 / 275.67 | 1366.71 / 1312.58 |
+| E | 81 / 80 | 311.20 / 249.39 | 1050.92 / 1092.64 |
+
+- Baseline `4.2.3-5`, D C B A E, manifest SHA-256
+  `aabeb402a0ca2abd674d72cbea6dad64fde9806522116ff2baeda6162e14d7f6`.
+- Candidate `4.2.3-6`, E A B C D, manifest SHA-256
+  `21a9a64de1abbf3def2ccaed85f9c236c45e373d2bfbff7c9724c97f04b732f0`.
+  Two independent local integration builds with different checkout
+  paths, time zones and Git abbreviation lengths matched across the
+  manifest and all 200 assets.
+
+The sum of glslang durations fell from 1175.19 to 976.43 ms. Naga time
+also fell, from 207.35 to 162.98 ms, though its implementation did not
+change. The counters overlap and record completed work. Counts can
+differ at the observation boundary. With one fresh worker per scene and
+package, these observations cannot isolate the speedup of the metadata
+pass or establish a repeatable audio improvement. They cover scheduled
+buffers only. No speaker output was recorded.
+
 ## Phase 5R restore and presentation checks
 
 We used the same four-core mask (`2-5`), Linux hardware, Chromium 145 and
