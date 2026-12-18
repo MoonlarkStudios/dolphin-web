@@ -13,16 +13,20 @@ export const settingsDirectory = 'libretro-build/gamesettings-' + digest;
 export function checkLinkedSettings(wasm) {
   const dir = settingsDirectory;
   assert.equal(settingsDigest(dir), digest);
-  const files = readdirSync(dir);
+  const files = readdirSync(dir).sort();
   assert.equal(files.length, 194);
   const prefix = '/dolphin-sys/GameSettings/';
   let count = 0, culled = 0;
   for (let at = wasm.indexOf(prefix); at !== -1; at = wasm.indexOf(prefix, at + prefix.length)) ++count;
   assert.equal(count, files.length, 'Unexpected embedded settings count');
-  for (const file of files) {
+  // The pinned linker packs the sorted INIs together before the remaining
+  // system files. Check the next path too so an appended override cannot
+  // pass as a matching prefix of the final profile.
+  const records = files.map(file => {
     const body = readFileSync(join(dir, file), 'utf8');
     if (body.includes('CPUCull = True\n')) ++culled;
-    assert.ok(wasm.includes(prefix + file + '\0' + body), 'Missing or stale embedded profile ' + file);
-  }
+    return prefix + file + '\0' + body;
+  });
   assert.equal(culled, 8);
+  assert.ok(wasm.includes(records.join('') + '/dolphin-sys/'), 'Incomplete or stale game settings');
 }
