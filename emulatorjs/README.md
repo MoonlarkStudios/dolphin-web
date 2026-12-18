@@ -69,9 +69,11 @@ compiled code between workers this reduces lazy compilation during the
 first fields of a restored game. Only regions admitted to the CPU queue
 are offered. The worker receives a private copy of the code, no live
 memory or callbacks. Up to 16 jobs and 16 MiB of code can be in flight.
-A full queue skips work. Translation completion, cancellation, failure
-or two seconds without a reply while busy stops the worker. No restore
-or readiness acknowledgement waits for it.
+A full queue skips work. An early restore stops this extra work for the
+session so it does not compete with playback. Translation and CPU
+validation continue. The worker also stops on completion, cancellation,
+failure or two seconds without a reply while busy. No restore or readiness
+acknowledgement waits for it.
 
 Read `window.EJS_emulator.Module.dolphinRegions()` on this worker for
 aggregate progress. `preparing` means discovery or translation is underway.

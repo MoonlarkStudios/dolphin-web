@@ -98,3 +98,35 @@ test('a JSPI command holds off activation and shutdown wins over late results', 
   await delay(0);
   assert.equal(calls, 1);
 });
+
+test('an early restore stops only scratch compilation, even before the first offer', async t => {
+  const events = [];
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'Worker', previous);
+    else delete globalThis.Worker;
+  });
+  globalThis.Worker = class {
+    postMessage() { events.push('offer'); }
+    terminate() { events.push('stop'); }
+  };
+  for (const active of [false, true]) {
+    events.length = 0;
+    const disc = Promise.withResolvers();
+    const session = regionSession(() => false, async (signal, access, warmup) => {
+      if (active) warmup.offer(Uint8Array.of(1));
+      await disc.promise;
+      await access();
+      warmup.offer(Uint8Array.of(2));
+      return prepared;
+    }, () => events.push('enable'));
+    session.stopWarmup();
+    session.stopWarmup();
+    assert.deepEqual(events, active ? ['offer', 'stop'] : []);
+    disc.resolve();
+    await delay(0);
+    assert.equal(session.metrics().state, 'ready');
+    session.close();
+    assert.deepEqual(events, active ? ['offer', 'stop', 'enable'] : ['enable']);
+  }
+});

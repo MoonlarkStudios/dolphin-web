@@ -7,7 +7,6 @@ import {coreAotKeyParts, coreAssembleOptions, coreHeapBases, coreRegionTranslato
 import {regionHeapOfBytes} from './devices/aot-region-module.js';
 import {probeWasmFeatures} from './devices/wasm-feature-probe.js';
 import {regionSession} from './region-session.js';
-import {regionWarmup} from './region-warmup.js';
 import {createRegionQueue} from './region-queue.js';
 
 async function policy(signal) {
@@ -30,7 +29,7 @@ export function beginRegions(core, file, busy) {
 // The host owns discovery and disc access. Both hosts share translation,
 // memory limits, compilation identity and the same CPU install queue.
 export function beginRegionPlan(core, busy, prepare) {
-  return regionSession(busy, async (signal, access) => {
+  return regionSession(busy, async (signal, access, warmup) => {
     if (!probeWasmFeatures().tailCall) return;
     const quote = await policy(signal);
     signal.throwIfAborted();
@@ -53,7 +52,6 @@ export function beginRegionPlan(core, busy, prepare) {
       }
     });
     if (!translator) return;
-    const warmup = regionWarmup(signal);
     let stale = 0;
     const optimizer = new AotOptimizer({
       discKey, keyParts, translator, buildPlan:() => plan, maxNotReadyWaits:3,
@@ -85,7 +83,6 @@ export function beginRegionPlan(core, busy, prepare) {
       await optimizer.start({resume:false});
       return {done, totals:{...queue.snapshot(), warmed:warmup.completed()}, stale};
     } finally {
-      warmup.close();
       signal.removeEventListener('abort', cancel);
     }
   }, () => core._DolphinWeb_JitSetRegionsEnabled(1));

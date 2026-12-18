@@ -6,5 +6,10 @@ import {planMountedDisc} from './region-volume.js';
 // RetroArch synchronously. No command can interleave a translation slice.
 // Dolphin owns CPU-side installation and re-verification after a restore.
 export function beginMountedRegions(core) {
-  return beginRegionPlan(core, () => false, signal => planMountedDisc(core, signal));
+  const session = beginRegionPlan(core, () => false, signal => planMountedDisc(core, signal));
+  // The first successful restore may predate the asynchronous planner import.
+  const replay = core.presentation;
+  if (replay?.stats.epoch) session.stopWarmup();
+  else replay?.resetEvents.addEventListener('change', session.stopWarmup, {once:true});
+  return session;
 }

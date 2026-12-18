@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import {regionWarmup} from './region-warmup.js';
+
 // JSPI can yield while a command owns Dolphin. Check on resumption as
 // well as on entry. Only the CPU can install or invalidate submitted code.
 export function regionSession(busy, prepare, enable) {
   const controller = new AbortController();
   const {signal} = controller;
+  // A restore can arrive during disc discovery, before the first offer.
+  // Close the lazy worker permanently without cancelling CPU translation.
+  const warmup = regionWarmup(signal);
   let status = {state:'preparing'};
   const start = performance.now();
   async function access() {
@@ -11,7 +16,12 @@ export function regionSession(busy, prepare, enable) {
     signal.throwIfAborted();
   }
   async function run() {
-    const result = await prepare(signal, access);
+    let result;
+    try {
+      result = await prepare(signal, access, warmup);
+    } finally {
+      warmup.close();
+    }
     await access();
     const {done, totals, stale} = result ?? {};
     // The pinned optimizer can return without a completion event on fatal
@@ -25,5 +35,5 @@ export function regionSession(busy, prepare, enable) {
       deferred:done?.deferred, ms:Math.round(performance.now() - start)};
   }
   void run().catch(() => { status = {state:'failed'}; });
-  return {metrics:() => status, close:() => controller.abort()};
+  return {metrics:() => status, stopWarmup:warmup.close, close:() => controller.abort()};
 }

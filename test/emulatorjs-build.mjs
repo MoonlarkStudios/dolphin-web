@@ -195,3 +195,24 @@ test('the staged module worker discovers code through logical mounted volume rea
   assert.equal(reads.filter(([offset, length]) => offset === 0x3000 && length === 0x108).length, 1);
   assert.ok(reads.every(([_, length]) => length < image.byteLength));
 });
+
+test('the mounted planner observes a restore before or after its dynamic import', async t => {
+  const {pathToFileURL} = await import('node:url');
+  const dir = await stageRegions(t);
+  writeFileSync(join(dir, 'regions.js'), `
+    export function beginRegionPlan(core) {
+      return {stopWarmup:() => ++core.stops};
+    }
+  `);
+  const {beginMountedRegions} = await import(pathToFileURL(join(dir, 'mounted-regions.js')));
+  for (const epoch of [0, 1]) {
+    const resetEvents = new EventTarget();
+    const core = {stops:0, presentation:{stats:{epoch}, resetEvents}};
+    beginMountedRegions(core);
+    assert.equal(core.stops, epoch);
+    ++core.presentation.stats.epoch;
+    resetEvents.dispatchEvent(new Event('change'));
+    resetEvents.dispatchEvent(new Event('change'));
+    assert.equal(core.stops, 1);
+  }
+});
