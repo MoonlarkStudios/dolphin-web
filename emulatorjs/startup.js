@@ -39,8 +39,8 @@ if (typeof document !== 'undefined') {
         if (!retired) regions = {metrics:() => ({state:'fallback'})};
       }
     }
-    // A dead replay worker cannot service the guest. Never wait for a
-    // field or a proxy on this terminal path. Only a fresh page can boot.
+    // Neither a lost renderer nor a stalled RetroArch worker can safely
+    // service a field or proxy. Only a fresh page can boot after retirement.
     runtime.retireDolphin = () => {
       if (retired) return;
       retired = true;
@@ -64,7 +64,7 @@ if (typeof document !== 'undefined') {
     // task can safely read guest diagnostics after SyncField.
     function fence() {
       if (worker && ready && !runtime._DolphinWeb_Loop(0)) {
-        pauseMainLoop();
+        runtime.retireDolphin();
         throw Error('RetroArch worker did not finish its iteration');
       }
     }

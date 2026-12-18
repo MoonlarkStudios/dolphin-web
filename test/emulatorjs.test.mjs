@@ -164,8 +164,14 @@ test('worker failures prevent resume and unsafe access to a running core', async
       assert.ok(!events.includes('resume'));
     } else {
       await ready;
-      assert.throws(() => core.cwrap('load_state')('game.state'), /did not finish/);
-      assert.equal(events.at(-1), 'pause');
+      const load = core.cwrap('load_state');
+      assert.throws(() => load('game.state'), /did not finish/);
+      // Even a late worker completion cannot reopen the failed session.
+      core._DolphinWeb_Loop = () => 1;
+      core.resumeMainLoop();
+      load('late.state');
+      core.cwrap('toggleMainLoop')(1);
+      assert.deepEqual(events.slice(-4), ['pause', 'retire', 'stop', 'close']);
     }
   }
 });
