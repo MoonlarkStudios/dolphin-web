@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 
-export const version = '4.2.3-10';
+export const version = '4.2.3-11';
 export const core = 'data/cores/dolphin-thread-wasm.data';
 // A pair of equally incomplete builds must not qualify as a release.
 export const requiredRuntime = Object.freeze([

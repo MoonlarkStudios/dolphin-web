@@ -62,7 +62,8 @@ test('source checks write nothing and native and browser patches only publish th
   const guest = stage('guest');
   assert.equal(guest.status, 0, guest.stderr);
   assert.deepEqual(readdirSync(join(out, 'guest')).sort(),
-    ['CachedInterpreter.cpp', 'Mixer.cpp', 'PixelEngine.cpp', 'SpvTools.cpp', 'VideoInterface.cpp',
+    ['CachedInterpreter.cpp', 'CommandProcessor.cpp', 'Fifo.cpp', 'Mixer.cpp', 'PixelEngine.cpp',
+      'SpvTools.cpp', 'VideoInterface.cpp',
       'WebGPUCommandStream.cpp', 'dolphin_web_core.cpp', 'dolphin_web_discio.cpp', 'include']);
   const verified = stage('verify');
   assert.equal(verified.status, 0, verified.stderr);
@@ -71,6 +72,7 @@ test('source checks write nothing and native and browser patches only publish th
     const prefix = name === 'extract7z.js' ? 'preamble=' : '';
     assert.equal(readFileSync(input, 'utf8'), prefix + 'before\n');
     const dir = name === 'Mixer.h' ? join(out, 'guest/include/AudioCommon') :
+      name === 'Fifo.h' ? join(out, 'guest/include/VideoCommon') :
       name.endsWith('.cpp') ? join(out, 'guest') : out;
     assert.equal(readFileSync(join(dir, target), 'utf8'), prefix + 'after\n');
   }

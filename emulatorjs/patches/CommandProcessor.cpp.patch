@@ -1,0 +1,14 @@
+# wasm-dolphin/vendor/dolphin/Source/Core/VideoCommon/CommandProcessor.cpp
+# SHA256 0d0827f9f77be7086daa460fc337c39b10020cf697507c67e0f29fafc07e0fea
+# Allow pending GPU reads before a guest control write turns them off.
+--- a/CommandProcessor.cpp
++++ b/CommandProcessor.cpp
+@@ -209,6 +209,8 @@
+                  MMIO::ComplexWrite<u16>([](Core::System& system_, u32, u16 val) {
+                    auto& cp = system_.GetCommandProcessor();
+                    UCPCtrlReg tmp(val & 0x3F);
++                   if (cp.m_cp_ctrl_reg.GPReadEnable && !tmp.GPReadEnable)
++                     system_.GetFifo().CatchUpBeforeReadDisable();
+                    cp.m_cp_ctrl_reg.Hex = tmp.Hex;
+                    cp.SetCpControlRegister();
+                    system_.GetFifo().RunGpu();

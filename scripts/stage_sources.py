@@ -18,6 +18,9 @@ GROUPS = {
         'wasm-dolphin/vendor/dolphin/Source/Core/AudioCommon/Mixer.cpp',
         'wasm-dolphin/vendor/dolphin/Source/Core/AudioCommon/Mixer.h',
         'wasm-dolphin/vendor/dolphin/Source/Core/Core/HW/VideoInterface.cpp',
+        'wasm-dolphin/vendor/dolphin/Source/Core/VideoCommon/CommandProcessor.cpp',
+        'wasm-dolphin/vendor/dolphin/Source/Core/VideoCommon/Fifo.cpp',
+        'wasm-dolphin/vendor/dolphin/Source/Core/VideoCommon/Fifo.h',
         'wasm-dolphin/vendor/dolphin/Source/Core/VideoCommon/PixelEngine.cpp',
         'wasm-dolphin/vendor/dolphin/Source/Core/VideoBackends/WebGPU/WebGPUCommandStream.cpp',
         'wasm-dolphin/vendor/dolphin/Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreter.cpp',
@@ -94,6 +97,7 @@ def stage_sources(root, source, out, group):
             target = out / {
                 'upstream-discio-worker.js': 'replay-base.js',
                 'Mixer.h': 'include/AudioCommon/Mixer.h',
+                'Fifo.h': 'include/VideoCommon/Fifo.h',
             }.get(name, name)
             target.parent.mkdir(parents=True, exist_ok=True)
             data = (scratch / name).read_bytes()

@@ -1,0 +1,46 @@
+# wasm-dolphin/vendor/dolphin/Source/Core/VideoCommon/Fifo.cpp
+# SHA256 1cd3d219b581914bd32c9f7b04e19cf7d71f181bd8db0536b086184b4bd99768
+# Let the asynchronous GPU consume queued bursts before FIFO replacement.
+--- a/Fifo.cpp
++++ b/Fifo.cpp
+@@ -3,6 +3,9 @@
+
+ #include "VideoCommon/Fifo.h"
+ #include "VideoCommon/WasmGpuSyncDiag.h"
++#include "fifo-read-disable.h"
++
++#include <emscripten/atomic.h>
+
+ #include <atomic>
+ #include <thread>
+@@ -148,6 +151,30 @@
+   if (waited_us > stats.max_us.load(std::memory_order_relaxed))
+     stats.max_us.store(waited_us, std::memory_order_relaxed);
+   return true;
++}
++
++void FifoManager::CatchUpBeforeReadDisable()
++{
++  if (!m_system.IsDualCoreMode() || UseDeterministicGPUThread() || UseSyncGPU())
++    return;
++
++  auto& cp = m_system.GetCommandProcessor();
++  const auto& fifo = cp.GetFifo();
++  const auto pending = [&] {
++    return m_gpu_mainloop.IsRunning() && m_emu_running_state.IsSet() &&
++           m_savestate_pauses.load() == 0 && fifo.bFF_GPReadEnable.load() &&
++           !cp.IsInterruptWaiting() && !AtBreakpoint(m_system) &&
++           dolphin_web::HasQueuedBursts(fifo.CPBase.load(), fifo.CPEnd.load(),
++                                        fifo.CPReadWriteDistance.load(), GPFifo::GATHER_PIPE_SIZE);
++  };
++  // Wait on a private word on the CPU pthread. sleep_for can service
++  // proxies and reenter the emulator during the register write.
++  const auto pause = [](std::chrono::microseconds duration) {
++    alignas(4) static u32 word = 0;
++    emscripten_atomic_wait_u32(&word, 0, duration.count() * 1000);
++  };
++  dolphin_web::CatchUpBeforeReadDisable(
++      pending, [this] { m_gpu_mainloop.Wakeup(); }, std::chrono::steady_clock::now, pause);
+ }
+
+ void FifoManager::WaitForFifoChunk()

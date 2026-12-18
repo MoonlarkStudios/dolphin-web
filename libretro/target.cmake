@@ -1,8 +1,7 @@
 # Inject only into the separate prototype build. Keep the fork checkout untouched.
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   option(DOLPHIN_WEB_BUILD_PROBES "Register instrumented comparison targets" OFF)
-  # Every translation unit that includes AudioCommon/Mixer.h must see the
-  # same class definition. The include overlay contains only that header.
+  # Every translation unit must see the same Mixer and FifoManager definitions.
   include_directories(BEFORE "${RETRO_ROOT}/emulatorjs-build/guest/include")
   # Keep compiler options and link dependencies on the original target.
   # Only the pinned, staged copy of the selected source is compiled.
@@ -37,6 +36,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     replace_guest_source(core "^PowerPC/CachedInterpreter/CachedInterpreter[.]cpp$")
     replace_guest_source(audiocommon "^Mixer[.]cpp$")
     replace_guest_source(glslang "/SPIRV/SpvTools[.]cpp$")
+    replace_guest_source(videocommon "^CommandProcessor[.]cpp$")
+    replace_guest_source(videocommon "^Fifo[.]cpp$")
     replace_guest_source(videowebgpu "^WebGPUCommandStream[.]cpp$")
     get_target_property(standalone_options dolphin_web_core LINK_OPTIONS)
     target_sources(dolphin_web_core PRIVATE
