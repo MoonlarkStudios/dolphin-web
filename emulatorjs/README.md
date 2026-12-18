@@ -1,6 +1,6 @@
 # Run Dolphin in EmulatorJS
 
-This private prototype builds a threaded EmulatorJS package from the [Dolphin Libretro adapter](../libretro/core.cpp) and the [EmulatorJS RetroArch fork](https://github.com/EmulatorJS/RetroArch/tree/6dd4353937ef48b6ec0bfbdbb15d1c5992d86927). EmulatorJS 4.2.3 loads the package using its standard core loader and GameManager.
+Dolphin Web builds a threaded EmulatorJS package from the [Dolphin Libretro adapter](../libretro/core.cpp) and the [EmulatorJS RetroArch fork](https://github.com/EmulatorJS/RetroArch/tree/6dd4353937ef48b6ec0bfbdbb15d1c5992d86927). EmulatorJS 4.2.3 loads the package using its standard core loader and GameManager.
 
 ## Build and play
 
