@@ -7,6 +7,7 @@ import {chromiumOptions, requireHardware} from './chromium.mjs';
 import {observeAudioSchedule, audioCoverage} from './audio-schedule.mjs';
 import {restoreGame, startGameplay} from './endurance-session.mjs';
 import {audioRestoreReport, observeAudioRestore, usesAudioPrefix} from './audio-restore.mjs';
+import {requestCpuThread} from './cpu-thread.mjs';
 import {observeDisplay} from './endurance-display.mjs';
 
 function toggle(name, value = '0') {
@@ -15,7 +16,7 @@ function toggle(name, value = '0') {
 }
 
 export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUNDLE:bundle,
-  ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace,
+  ENDURANCE_CPU_THREAD:thread, ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace,
   ENDURANCE_SECONDS:duration = '1800', ENDURANCE_SEGMENT_SECONDS:segment = duration}) {
   if (!bundle || !save || !/\.(iso|gcm|rvz)$/i.test(disc ?? ''))
     throw Error('Set ENDURANCE_BUNDLE, GAMECUBE_DISC (ISO/GCM/RVZ) and GAMECUBE_STATE (raw save)');
@@ -27,7 +28,9 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
     throw Error('ENDURANCE_SEGMENT_SECONDS must divide ENDURANCE_SECONDS in multiples of 30');
   if (audioTrace !== undefined && !usesAudioPrefix(audioTrace) && !['0','1'].includes(audioTrace))
     throw Error('ENDURANCE_AUDIO_TRACE must be 0, 1, passive or producer');
-  return {disc, save, bundle, seconds, segmentSeconds, display:toggle('ENDURANCE_DISPLAY', display),
+  return {disc, save, bundle, seconds, segmentSeconds,
+    ...(thread !== undefined && {cpuThread:toggle('ENDURANCE_CPU_THREAD', thread)}),
+    display:toggle('ENDURANCE_DISPLAY', display),
     audioTrace:usesAudioPrefix(audioTrace) ? audioTrace : audioTrace === '1'};
 }
 
@@ -182,12 +185,16 @@ async function run(browser, url, config, emit, diagnostic) {
   });
   await page.goto(url);
   await page.selectOption('#renderer', 'webgpu-worker');
+  if (config.cpuThread !== undefined) await page.evaluate(requestCpuThread, config.cpuThread);
   const launch = performance.now();
   await page.locator('footer input[type=file]').setInputFiles(config.disc);
   await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
     null, {timeout:90000});
   if (await page.locator('output').textContent() !== 'Running') throw Error('Worker startup failed');
-  emit({event:'booted', bootMs:Math.round(performance.now() - launch)});
+  const bootMs = Math.round(performance.now() - launch);
+  if (config.cpuThread !== undefined && await page.evaluate(() => window.cpuThreadRequested) !== config.cpuThread)
+    throw Error('Missing CPU threading request');
+  emit({event:'booted', bootMs});
   diagnostic.stage = 'compiler';
   await page.waitForFunction(() => {
     const state = window.EJS_emulator?.Module?.dolphinRegions?.()?.state;
@@ -248,7 +255,9 @@ async function main() {
   try {
     browser = await chromium.launch(chromiumOptions());
     emit({event:'start', version, manifestSha256, browser:browser.version(), seconds:config.seconds,
-      segmentSeconds:config.segmentSeconds, ...(config.display && {display:true}),
+      segmentSeconds:config.segmentSeconds,
+      ...(config.cpuThread !== undefined && {cpuThreadRequested:config.cpuThread}),
+      ...(config.display && {display:true}),
       ...(config.audioTrace && {audioTrace:config.audioTrace})});
     const prefixSeconds = usesAudioPrefix(config.audioTrace) ? 5 * (config.seconds / config.segmentSeconds) : 0;
     // Page timers cannot interrupt a stuck synchronous Wasm call.

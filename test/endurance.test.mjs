@@ -15,6 +15,10 @@ import {audioCoverage} from './audio-schedule.mjs';
 test('one 30-minute session by default and explicit shorter smoke durations', () => {
   const env = {GAMECUBE_DISC:'local.iso', GAMECUBE_STATE:'save', ENDURANCE_BUNDLE:'package'};
   assert.equal(options(env).seconds, 1800);
+  assert.equal(options(env).cpuThread, undefined);
+  assert.equal(options({...env, ENDURANCE_CPU_THREAD:'0'}).cpuThread, false);
+  assert.equal(options({...env, ENDURANCE_CPU_THREAD:'1'}).cpuThread, true);
+  assert.throws(() => options({...env, ENDURANCE_CPU_THREAD:''}), /ENDURANCE_CPU_THREAD/);
   assert.equal(options(env).display, false);
   assert.equal(options({...env, ENDURANCE_DISPLAY:'1'}).display, true);
   assert.throws(() => options({...env, ENDURANCE_DISPLAY:'yes'}), /ENDURANCE_DISPLAY/);

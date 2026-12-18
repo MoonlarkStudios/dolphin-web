@@ -3,15 +3,21 @@ import { readFileSync, statSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
+import { requestCpuThread } from './cpu-thread.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
 import { chromiumOptions, requireHardware } from './chromium.mjs';
 
-const {values} = parseArgs({options:{'early-start':{type:'boolean', default:false}}});
+const {values} = parseArgs({options:{
+  'early-start':{type:'boolean', default:false},
+  'single-core':{type:'boolean', default:false}
+}});
+const single = values['single-core'];
 const disc = process.env.GAMECUBE_DISC;
 if (!disc) throw Error('Set GAMECUBE_DISC to a local GameCube disc');
 const renderer = process.env.RENDERER || 'software';
 if (!['software', 'webgpu', 'webgpu-worker', 'webgpu-readback'].includes(renderer))
   throw Error('Expected RENDERER=software, webgpu, webgpu-worker or webgpu-readback');
+if (single && renderer !== 'webgpu-worker') throw Error('--single-core requires RENDERER=webgpu-worker');
 const webgpu = renderer !== 'software';
 const direct = renderer === 'webgpu' || renderer === 'webgpu-worker';
 const server = await serveEmulatorJS();
@@ -127,10 +133,12 @@ async function runBrowser() {
   const openDisc = async () => {
     assert.equal(await page.locator('#renderer').inputValue(), 'software');
     await page.selectOption('#renderer', renderer);
+    if (single) await page.evaluate(requestCpuThread, false);
     await page.locator('input').setInputFiles(disc);
     await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
       null, {timeout:60000});
     assert.equal(await page.locator('output').textContent(), 'Running');
+    if (single) assert.equal(await page.evaluate(() => window.cpuThreadRequested), false);
     assert.equal(await page.evaluate(() => !!window.EJS_emulator.Module.presentation?.stats.active), webgpu);
     assert.equal(await page.evaluate(() => {
       const e = window.EJS_emulator;
@@ -452,6 +460,7 @@ async function runBrowser() {
     });
     await loss.goto(server.url);
     await loss.selectOption('#renderer', renderer);
+    if (single) await loss.evaluate(requestCpuThread, false);
     await loss.locator('input').setInputFiles(disc);
     await loss.waitForFunction(() => window.rejected || window.lateStart);
     assert.ok(await loss.evaluate(() => {

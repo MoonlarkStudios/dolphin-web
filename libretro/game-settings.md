@@ -47,20 +47,44 @@ diagnostic overrides.
 | Stereo output | StereoConvergence (14), StereoEFBMonoDepth (1) |
 | Peripheral or other hardware | HSPDevice (1), Overclock (1), OverclockEnable (1), FastTextureSampling (1), RealWiiRemoteRepeatReports (1) |
 
-The largest distinct compatibility question is `CPUThread = False`.
-It changes how the guest CPU and GPU synchronize. Restricting a browser
-to two physical cores still leaves the current threaded engine running.
-Verify single-threaded boot, field scheduling, restores and shutdown
-before enabling those profiles. Treat memory card sizes as a storage
+## CPU and GPU threading
+
+All 44 threading overrides request `CPUThread = False` at family scope.
+The player still defaults to separate CPU and video threads. In [single-core
+mode](https://github.com/dolphin-emu/dolphin/blob/e22551eae1c84a7e4d0b6a5c519ef4ed4ef69df1/Source/Core/Core/Core.cpp#L606-L619)
+Dolphin runs FIFO processing on the guest CPU thread. RetroArch and the
+browser's WebGPU replay worker still have separate responsibilities.
+Restricting the browser to two physical cores leaves this choice unchanged.
+
+Use the [threading comparison](../test/endurance.md#cpu-and-gpu-threading)
+to test the local profile path before changing the build filter. Check
+FIFO warnings, field scheduling, same-mode and cross-mode restores, and
+shutdown on affected discs. A performance result from an unrelated game
+cannot establish whether an override fixes the original compatibility issue.
+
+Treat memory card sizes as a storage
 compatibility change. Test arbitrary mipmap detection with upscaling or
 anisotropy where its [sampling correction](https://github.com/dolphin-emu/dolphin/blob/e22551eae1c84a7e4d0b6a5c519ef4ed4ef69df1/Source/Core/VideoCommon/TextureCacheBase.cpp#L1082-L1094)
 can affect the result.
 
-Separately, 74 default-enabled frame patch entries are absent. Some
-address audio and save compatibility. Dolphin [loads those patches](https://github.com/dolphin-emu/dolphin/blob/e22551eae1c84a7e4d0b6a5c519ef4ed4ef69df1/Source/Core/Core/PatchEngine.cpp)
-through a separate mechanism. Any future support needs to preserve
-exact region and revision matching, named enabled entries, and their
-conditional writes. The build leaves patches and cheat lists out.
+## Frame patches
+
+The build excludes frame patches and cheat lists. The [source audit](../test/frame-patches.mjs)
+finds 97 patch definitions in 87 files. Of these, 74 default-enabled
+entries cover 31 families. One entry applies to a family, 71 to exact
+disc IDs and two to specific revisions. A name alone cannot identify a
+patch. The audit hashes each enabled definition with its source filename
+and ordered writes. It counts 190 writes, including 25 conditional writes.
+One file includes both an enabled and an optional definition.
+
+Of the 74 entries, 29 also belong to families requesting single-core
+mode. Evaluate each change separately and then together. Keep selection and
+application in [Dolphin's patch engine](https://github.com/dolphin-emu/dolphin/blob/e22551eae1c84a7e4d0b6a5c519ef4ed4ef69df1/Source/Core/Core/PatchEngine.cpp#L177-L357),
+which resolves enabled names and checks the guest state before writing.
+Before shipping a patch, test the exact affected revision, guard mismatch,
+repeated application, restore and invalidation of already compiled code.
+Use disposable storage for changes affecting memory cards. Keep optional
+definitions, Action Replay and Gecko codes out of the build.
 
 ## Verify or update the policy
 
