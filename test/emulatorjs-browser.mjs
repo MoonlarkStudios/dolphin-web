@@ -269,6 +269,10 @@ async function runBrowser() {
     await wait(2000);
     sync();
     if (gpu) check(gpu.active && gpu.draws > 0 && gpu.presents >= gpu.frames, 'WebGPU did not draw');
+    // The regular player owns its session history. The desktop tracker
+    // can block shutdown while saving this file through the browser thread.
+    check(!c.FS.readdir('/dolphin-user/Config').includes('TimePlayed.ini'),
+      'Dolphin wrote desktop play history in the browser');
     const measured = {frames:frame(), pictures:pictures(), draws:gpu?.draws, readbacks:gpu?.readbacks,
       jitBlocks:c._GetPpcWasmBlockRunCount()>>>0,
       images:images.size, earlyStart, ...window.outputStats};
@@ -375,11 +379,23 @@ async function runBrowser() {
     c._retro_set_input_poll(0);
     if (worker) c._retro_run();
   }, renderer === 'webgpu-worker');
-  await page.waitForFunction(() => {
-    const c = window.EJS_emulator.Module;
-    return !window.EJS_emulator.started && !c.presentation?.stats.active && c._retro_serialize_size() === 0 &&
-      c.UTF8ToString(c._GetCoreStatus()) === 'Stopped';
-  }, null, {timeout:20000});
+  // Report the last completed check on timeout. A retired worker cannot
+  // service a second diagnostic fence, so never query it from the handler.
+  try {
+    await page.waitForFunction(() => {
+      const {started, Module:c} = window.EJS_emulator;
+      const state = window.shutdownCheck = {started, presenting:!!c.presentation?.stats.active,
+        workers:c.PThread?.runningWorkers?.length};
+      if (state.started || state.presenting) return false;
+      state.capacity = c._retro_serialize_size() ?? 'unavailable';
+      if (state.capacity !== 0) return false;
+      state.stopped = c.UTF8ToString(c._GetCoreStatus()) === 'Stopped';
+      return state.stopped;
+    }, null, {timeout:20000});
+  } catch (cause) {
+    const state = await page.evaluate(() => window.shutdownCheck).catch(() => null);
+    throw Error('Incomplete shutdown after missing poll ' + JSON.stringify({state, errors}), {cause});
+  }
   await page.locator('output').filter({hasText:'Dolphin stopped'}).waitFor();
   await closeDisc();
   if (renderer === 'webgpu-worker') {

@@ -17,9 +17,12 @@ function runFixture(t, name, flags) {
 }
 
 test('C frontend drives real engine commands against a fake guest', async t => {
-  const client = join(fixture(t), 'engine-client.o');
+  const dir = fixture(t);
+  const client = join(dir, 'engine-client.o');
+  mkdirSync(join(dir, 'emscripten'));
+  writeFileSync(join(dir, 'emscripten/emscripten.h'), '#define EMSCRIPTEN_KEEPALIVE\n');
   execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', '-c', 'test/engine-client.c', '-o', client]);
-  const exe = buildFixture(t, 'engine', ['engine/engine.cpp', client]);
+  const exe = buildFixture(t, 'engine', ['-I', dir, 'engine/engine.cpp', 'browser/bindings.cpp', client]);
   for (const mode of ['timeout', 'failed-stop']) {
     await t.test(mode, child => execFileSync(exe, [join(fixture(child), 'state.sav'), mode]));
   }

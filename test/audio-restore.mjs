@@ -2,33 +2,59 @@
 import {audioCoverage} from './audio-schedule.mjs';
 import {checkRefillTrace, observeRefillTrace, summarizeRefillTrace} from './refill-trace.mjs';
 
+// HarnessLoadStats v2. The header occupies word zero.
+const producerKeys = [
+  'texLoads', 'texBytes', 'texDecodeUs', 'texCopyPushUs', 'shaderCompiles',
+  'shaderGenUs', 'shaderXlatPushUs', 'pipelineMisses', 'pipelineUs',
+  'xlatGlslangUs', 'xlatNagaUs', 'xlatPushUs', 'xlatWgslBytes', 'xlatDuplicates', 'xlatUntracked'
+];
+
+export const usesAudioPrefix = mode => mode === 'passive' || mode === 'producer';
+
 // Installed only on an explicit endurance diagnostic. Leave the release
 // refill policy unchanged. The player already fences on generation and
 // field reads, and reports a presentation reset after Browser_ClearAudio.
 export async function observeAudioRestore(page, mode) {
   await page.evaluate(armRestore);
   await page.evaluate(observeRefillTrace, 'release');
-  if (mode === 'passive') await page.evaluate(armPassivePrefix);
+  if (usesAudioPrefix(mode)) await page.evaluate(armPassivePrefix, mode === 'producer' ? producerKeys.length : 0);
 }
 
 // Capture the same acknowledgement that releases ROMD's listener gain.
 // The browser records the audio clock in the event handler, even if a
 // timer wakes late. Keep native reads out of the entire prefix.
-function armPassivePrefix() {
-  const {AL, presentation} = window.EJS_emulator.Module;
+function armPassivePrefix(count) {
+  const core = window.EJS_emulator.Module;
+  const {AL, presentation} = core;
   const {resetEvents, stats} = presentation;
   const clock = AL.currentCtx.audioCtx;
   const epoch = stats.epoch + 1;
-  let ack, interrupted = false;
+  let ack, counters, before, interrupted = false;
+  const snapshot = () => Array.from({length:count}, (_, i) => Atomics.load(counters, i + 1));
   function changed() {
-    if (stats.epoch === epoch && stats.appliedEpoch === epoch) ack ??= clock.currentTime;
+    if (ack !== undefined || stats.epoch !== epoch || stats.appliedEpoch !== epoch) return;
+    ack = clock.currentTime;
+    if (counters) before = snapshot();
   }
   const interrupt = () => interrupted = true;
   resetEvents.addEventListener('change', changed);
   document.addEventListener('visibilitychange', interrupt);
   clock.addEventListener('statechange', interrupt);
-  window.waitForAudioPrefix = async deadline => {
+  window.restoreWithAudioPrefix = async restore => {
     try {
+      // Resolve the process-lifetime block before loadState. No native
+      // calls or guest polling between acknowledgement and the final sample.
+      if (count) {
+        core._DolphinWeb_HarnessLoadStatsEnable(1);
+        const ptr = core._DolphinWeb_HarnessLoadStats() >>> 0;
+        const buffer = core.HEAPU8.buffer;
+        if (!ptr || !(buffer instanceof SharedArrayBuffer) ||
+            core._DolphinWeb_HarnessLoadStatsWords() !== count + 1)
+          throw Error('Missing shared producer counters');
+        counters = new Uint32Array(buffer, ptr, count + 1);
+        if (Atomics.load(counters, 0) !== 2) throw Error('Unexpected producer counter version');
+      }
+      const deadline = restore();
       for (;;) {
         const left = deadline - performance.now();
         if (interrupted || document.hidden || !stats.active || stats.epoch > epoch ||
@@ -36,18 +62,21 @@ function armPassivePrefix() {
           throw Error('Passive audio observation interrupted');
         const end = clock.currentTime;
         if (ack !== undefined && end >= ack + 5) {
+          const prefix = {ack, end};
+          if (counters) prefix.producer = snapshot().map((word, i) => (word - before[i]) >>> 0);
           const {finishAudioRestore} = window;
-          window.finishAudioRestore = to => ({...finishAudioRestore(to), prefix:{ack, end}});
-          return;
+          window.finishAudioRestore = to => ({...finishAudioRestore(to), prefix});
+          return deadline;
         }
         const wait = ack === undefined ? 25 : Math.ceil((ack + 5 - end) * 1000);
         await new Promise(resolve => setTimeout(resolve, Math.min(left, wait)));
       }
     } finally {
-      delete window.waitForAudioPrefix;
+      delete window.restoreWithAudioPrefix;
       resetEvents.removeEventListener('change', changed);
       document.removeEventListener('visibilitychange', interrupt);
       clock.removeEventListener('statechange', interrupt);
+      if (count) core._DolphinWeb_HarnessLoadStatsEnable?.(0);
     }
   };
 }
@@ -101,7 +130,8 @@ const ms = seconds => Math.round(seconds * 100000) / 100;
 // report. The first 30-second coverage must reproduce the normal window.
 export function audioRestoreReport(sample, audio, mode) {
   const {start, from, to, events, intervals, prefix} = sample ?? {};
-  if ((mode === 'passive') !== Boolean(prefix)) throw Error('Unexpected passive audio mode');
+  if (usesAudioPrefix(mode) !== Boolean(prefix)) throw Error('Unexpected passive audio mode');
+  if ((mode === 'producer') !== Boolean(prefix?.producer)) throw Error('Unexpected producer mode');
   if (!(0 <= start && start < from && from + 5 < to) || !events ||
       !Array.isArray(intervals) || !intervals.length || intervals.some(item => item.queued < start))
     throw Error('Missing restore audio timing');
@@ -128,12 +158,15 @@ export function audioRestoreReport(sample, audio, mode) {
   };
 }
 
-function passiveReport({start, from, events, intervals, prefix:{ack, end}}) {
+function passiveReport({start, from, events, intervals, prefix:{ack, end, producer}}) {
   if (!(start <= ack && ack + 5 <= end && end <= from) ||
       events.fences.some(fence => fence.at < end && fence.end > ack))
     throw Error('Invalid passive audio interval or overlapping worker fence');
+  if (producer && (!Array.isArray(producer) || producer.length !== producerKeys.length ||
+      producer.some(word => word !== (word >>> 0)))) throw Error('Invalid producer counters');
   const coverage = audioCoverage({from:ack, to:end, intervals});
   const {gameplay} = summarizeRefillTrace(events, intervals, start, ack, end);
   return {ackMs:ms(ack - start), uncoveredMs:coverage.uncoveredMs, worstGapMs:coverage.worstGapMs,
-    gapsOver1Ms:coverage.gapsOver1Ms, nonSilent:coverage.nonSilent, ...gameplay};
+    gapsOver1Ms:coverage.gapsOver1Ms, nonSilent:coverage.nonSilent, ...gameplay,
+    ...(producer && {producer:Object.fromEntries(producerKeys.map((key, i) => [key, producer[i]]))})};
 }

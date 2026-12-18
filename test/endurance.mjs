@@ -6,6 +6,7 @@ import {serveFiles} from '../scripts/serve.mjs';
 import {chromiumOptions, requireHardware} from './chromium.mjs';
 import {observeAudioSchedule, audioCoverage} from './audio-schedule.mjs';
 import {restoreGame, startGameplay} from './endurance-session.mjs';
+import {audioRestoreReport, observeAudioRestore, usesAudioPrefix} from './audio-restore.mjs';
 import {observeDisplay} from './endurance-display.mjs';
 
 function toggle(name, value = '0') {
@@ -24,10 +25,10 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   const segmentSeconds = Number(segment);
   if (!Number.isInteger(segmentSeconds) || segmentSeconds < 30 || segmentSeconds % 30 || seconds % segmentSeconds)
     throw Error('ENDURANCE_SEGMENT_SECONDS must divide ENDURANCE_SECONDS in multiples of 30');
-  if (audioTrace !== undefined && !['0','1','passive'].includes(audioTrace))
-    throw Error('ENDURANCE_AUDIO_TRACE must be 0, 1 or passive');
+  if (audioTrace !== undefined && !usesAudioPrefix(audioTrace) && !['0','1'].includes(audioTrace))
+    throw Error('ENDURANCE_AUDIO_TRACE must be 0, 1, passive or producer');
   return {disc, save, bundle, seconds, segmentSeconds, display:toggle('ENDURANCE_DISPLAY', display),
-    audioTrace:audioTrace === 'passive' ? audioTrace : audioTrace === '1'};
+    audioTrace:usesAudioPrefix(audioTrace) ? audioTrace : audioTrace === '1'};
 }
 
 // Only public bundle files and the normal demo entry point go on loopback.
@@ -169,7 +170,6 @@ async function run(browser, url, config, emit, diagnostic) {
   // Ordinary playback transfers only aggregate coverage. An explicit restore
   // trace also transfers bounded timing data from the first window.
   await page.addInitScript({content:'window.enduranceCoverage = ' + audioCoverage.toString()});
-  const audioTrace = config.audioTrace ? await import('./audio-restore.mjs') : undefined;
   if (config.display) await page.addInitScript({
     content:'window.EJS_dolphinDiagnostics = true; window.enduranceDisplay = ' + observeDisplay.toString()
   });
@@ -187,12 +187,12 @@ async function run(browser, url, config, emit, diagnostic) {
   }, null, {timeout:180000, polling:500});
   const playback = (seconds, report, segment) => {
     diagnostic.segment = segment;
-    return playFromSave({page, config, diagnostic, memory, verify, audioTrace}, seconds, report);
+    return playFromSave({page, config, diagnostic, memory, verify}, seconds, report);
   };
   if (!await measurePlayback(config, playback, emit)) process.exitCode = 1;
 }
 
-async function playFromSave({page, config, diagnostic, memory, verify, audioTrace}, seconds, emit) {
+async function playFromSave({page, config, diagnostic, memory, verify}, seconds, emit) {
   verify();
   diagnostic.stage = 'restore';
   delete diagnostic.index;
@@ -202,7 +202,7 @@ async function playFromSave({page, config, diagnostic, memory, verify, audioTrac
     document.body.append(Object.assign(document.createElement('input'), {type:'file', hidden:true, id:'save'}));
   });
   await page.locator('#save').setInputFiles(config.save);
-  if (audioTrace) await audioTrace.observeAudioRestore(page, config.audioTrace);
+  if (config.audioTrace) await observeAudioRestore(page, config.audioTrace);
   await page.evaluate(restoreGame, config.display);
   verify();
   diagnostic.stage = 'baseline';
@@ -214,7 +214,7 @@ async function playFromSave({page, config, diagnostic, memory, verify, audioTrac
     diagnostic.stage = 'playback';
     diagnostic.index = i + 1;
     const {trace, ...row} = await page.evaluate(index => window.enduranceWindow(index), i);
-    if (audioTrace && i === 0) row.audio.restore = audioTrace.audioRestoreReport(trace, row.audio, config.audioTrace);
+    if (config.audioTrace && i === 0) row.audio.restore = audioRestoreReport(trace, row.audio, config.audioTrace);
     else if (trace !== undefined) throw Error('Unexpected restore audio trace');
     diagnostic.stage = 'memory';
     Object.assign(row.memory, await memory());
@@ -241,7 +241,7 @@ async function main() {
     emit({event:'start', version, manifestSha256, browser:browser.version(), seconds:config.seconds,
       segmentSeconds:config.segmentSeconds, ...(config.display && {display:true}),
       ...(config.audioTrace && {audioTrace:config.audioTrace})});
-    const prefixSeconds = config.audioTrace === 'passive' ? 5 * (config.seconds / config.segmentSeconds) : 0;
+    const prefixSeconds = usesAudioPrefix(config.audioTrace) ? 5 * (config.seconds / config.segmentSeconds) : 0;
     // Page timers cannot interrupt a stuck synchronous Wasm call.
     diagnostic.stage = 'boot';
     await Promise.race([run(browser, server.url, config, emit, diagnostic), new Promise((_, reject) => {

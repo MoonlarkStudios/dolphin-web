@@ -6,6 +6,7 @@ import {probeRelaxedMadd} from './devices/relaxed-madd-probe.js';
 import {readHeadroomStats, xfbCopiesPerSec} from './devices/occupancy-stats.js';
 import {readDiscHeader} from './disc.js';
 import {openStorage} from './storage.js';
+import {requestReplayReset} from './control.js';
 import {beginRegions} from './region-build.js';
 
 export async function boot({file, input, storage}, renderer, fatal, busy) {
@@ -54,7 +55,7 @@ export async function boot({file, input, storage}, renderer, fatal, busy) {
     api:() => mixer,
     setTimer:(fn, delay) => setInterval(() => { if (!busy()) fn(); }, delay)
   });
-  let muted = true, paused = false, restoredTicks;
+  let muted = true, paused = false;
   const consumed = new Uint32Array(INPUT_PORT_COUNT);
   const frequency = core._GetCoreTicksPerSecond();
   const stats = core._DolphinWeb_HeadroomStats;
@@ -62,7 +63,7 @@ export async function boot({file, input, storage}, renderer, fatal, busy) {
   let previous;
 
   function metrics() {
-    const ticks = restoredTicks ?? core._browser_ticks();
+    const ticks = core._browser_ticks();
     const now = performance.now();
     const headroom = readHeadroomStats(HEAPU8.buffer, stats(-1) >>> 0);
     const ms = now - previous?.now;
@@ -88,7 +89,6 @@ export async function boot({file, input, storage}, renderer, fatal, busy) {
         consumed[port] = p.inputGeneration;
       }
       check(core._browser_step());
-      restoredTicks = undefined;
       producer.refill();
       files.sync(performance.now(), warning => postMessage({warning}));
     },
@@ -120,9 +120,7 @@ export async function boot({file, input, storage}, renderer, fatal, busy) {
           case 'load':
           case 'import':
             await files.restore(args);
-            restoredTicks = (core._GetLastLoadedCoreTicksHigh() >>> 0) * 2 ** 32 +
-              (core._GetLastLoadedCoreTicksLow() >>> 0);
-            postMessage({restored:true});
+            await requestReplayReset(self);
             break;
           case 'stop':
             producer.stop();

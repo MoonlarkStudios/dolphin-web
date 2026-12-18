@@ -42,7 +42,7 @@ test('dynamic blocks and the engine require one fixed, shared wasm32 memory', ()
 });
 
 test('timed comparisons reject any stale scheduling module', () => {
-  for (const name of ['worker.js', 'control.js', 'runtime.js']) {
+  for (const name of ['worker.js', 'control.js', 'runtime.js', 'frame.js']) {
     const read = path => Buffer.from(path === 'browser/' + name ? 'changed' : 'staged');
     assert.throws(() => checkStagedTimer(read), /Stale direct host/);
   }

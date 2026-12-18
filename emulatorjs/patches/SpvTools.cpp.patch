@@ -1,0 +1,19 @@
+# wasm-dolphin/vendor/dolphin/Externals/glslang/glslang/SPIRV/SpvTools.cpp
+# SHA256 2f70cbe9ff799b7195bcb6945e5dc21e6039dd9d0a5d7533a043f10ae75595c7
+--- a/SpvTools.cpp
++++ b/SpvTools.cpp
+@@ -43,4 +43,5 @@
+ #include <iostream>
+
++#include "spirv-debug.h"
+ #include "SpvTools.h"
+ #include "spirv-tools/optimizer.hpp"
+@@ -300,3 +301,8 @@
+         std::vector<unsigned int>& spirv, spv::SpvBuildLogger* logger)
+ {
++    if (intermediate.getSource() == EShSourceGlsl &&
++        intermediate.getRequestedExtensions().count(E_GL_EXT_spirv_intrinsics) == 0 &&
++        dolphin_web::strip_glsl_names(spirv))
++        return;
++
+     spv_target_env target_env = MapToSpirvToolsEnv(intermediate.getSpv(), logger);

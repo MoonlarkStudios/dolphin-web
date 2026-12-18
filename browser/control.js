@@ -29,6 +29,31 @@ export function commandQueue(execute) {
   };
 }
 
+// The direct worker can write a new picture to the shared ring before the
+// window relays the reset to replay. Keep the queue busy and audio muted
+// until replay acknowledges over a one-use port outside the command queue.
+export function requestReplayReset(host) {
+  return new Promise(resolve => {
+    const {port1, port2} = new MessageChannel();
+    port1.onmessage = () => { port1.close(); resolve(); };
+    host.postMessage({restored:port2}, [port2]);
+  });
+}
+
+export function resetReplay(replay, reply) {
+  const {stats, resetEvents} = replay;
+  replay.reset();
+  function check() {
+    if (stats.active && stats.appliedEpoch !== stats.epoch) return;
+    resetEvents.removeEventListener('change', check);
+    // Shutdown terminates the engine worker and rejects pending commands.
+    if (stats.active) reply.postMessage(null);
+    reply.close();
+  }
+  resetEvents.addEventListener('change', check);
+  check();
+}
+
 export function connect(worker, observe, fail) {
   let serial = 0, failure;
   const pending = new Map();

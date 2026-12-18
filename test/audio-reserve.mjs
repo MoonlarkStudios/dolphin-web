@@ -23,7 +23,7 @@ export function installReserve(producer, active, header, prefill) {
 // Apply after traceMixer. The same producer serves the field, timer and wait
 // paths. Its own refill still checks mute and the epoch ACK before every pull.
 export function traceReserve(source) {
-  const hook = '  let muted = true, paused = false, restoredTicks;';
+  const hook = '  let muted = true, paused = false;';
   if (source.split(hook).length !== 2 || !source.includes('const startup = mixerWindow(') ||
       source.includes('function installReserve('))
     throw Error('Unexpected mixer reserve source');

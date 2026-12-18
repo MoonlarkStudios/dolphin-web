@@ -2,6 +2,7 @@
 // Link the production command layer against a deterministic guest and clock.
 #include "../engine/engine.h"
 #include "../engine/field-control.h"
+#include "../engine/guest-clock.h"
 #include "../engine/port.h"
 #include "../engine/slot-wait.h"
 #include <cassert>
@@ -10,6 +11,13 @@
 #include <fstream>
 
 extern "C" void boot_from_c(uint32_t queued);
+extern "C" int browser_load(const uint8_t*, uint32_t);
+extern "C" int browser_step();
+extern "C" double browser_ticks();
+
+static uint64_t restored_ticks;
+extern "C" uint32_t GetLastLoadedCoreTicksHigh() { return restored_ticks >> 32; }
+extern "C" uint32_t GetLastLoadedCoreTicksLow() { return static_cast<uint32_t>(restored_ticks); }
 
 namespace {
 using dolphin_engine::FieldControl;
@@ -237,6 +245,26 @@ static void stalled_queue(bool sliced) {
   frozen = false;
 }
 
+static void restore_clock() {
+  boot(true);
+  dolphin_engine::guest_clock.publish(0x300000001);
+  restored_ticks = 0x1fedcba98;
+  assert(browser_load(state, sizeof(state)) == DOLPHIN_OK);
+  assert(browser_ticks() == 0x1fedcba98);
+  // Admission is asynchronous. Both slots can fill before the first VI.
+  assert(browser_step() == DOLPHIN_OK && !idle);
+  assert(browser_step() == DOLPHIN_OK && hook->full());
+  assert(browser_ticks() == 0x1fedcba98);
+  dolphin_engine::guest_clock.publish(0x200000001);
+  assert(browser_ticks() == 0x200000001);
+  restored_ticks = 0;
+  response = -1;
+  assert(browser_load(state, sizeof(state)) == DOLPHIN_REJECTED);
+  assert(browser_ticks() == 0x200000001);
+  response = 1;
+  assert(dolphin_engine_stop() == DOLPHIN_OK);
+}
+
 static void synchronous_execution() {
   boot(false);
   assert(dolphin_engine_start() == DOLPHIN_OK);
@@ -259,6 +287,7 @@ int main(int argc, char** argv) {
   assert(dolphin_engine_enable_webgpu(42) == DOLPHIN_REJECTED);
   boot_failures();
   queued_execution();
+  restore_clock();
   stalled_queue(false);
   stalled_queue(true);
   synchronous_execution();

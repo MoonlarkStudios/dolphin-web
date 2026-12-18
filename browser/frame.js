@@ -1,6 +1,6 @@
 import {AudioController} from './devices/audio.js';
 import {BUTTONS, inputStateFromPressed, readGamepadInput} from './devices/input.js';
-import {connect} from './control.js';
+import {connect, resetReplay} from './control.js';
 import {createReplay} from './devices/host.js';
 import {INPUT_STATE_SLOT_COUNT, writeInputStateSnapshot} from './devices/input-transport.js';
 
@@ -27,9 +27,9 @@ window.bootDolphin = async (file, renderer, storage, fail) => {
   // clock. The engine worker only relays the initial shared ring descriptor.
   worker.addEventListener('message', async ({data}) => {
     if (data.warning) fail('Save sync failed: ' + data.warning);
-    if (data.restored) gpu.reset();
-    if (!data.memory) return;
     try {
+      if (data.restored) return resetReplay(gpu, data.restored);
+      if (!data.memory) return;
       gpu = createReplay(new Uint8Array(data.memory), [worker], fatal, {display, diagnostics:true});
       const features = await gpu.ready;
       gpu.observe(kind => { if (kind === 'new') ++images; });

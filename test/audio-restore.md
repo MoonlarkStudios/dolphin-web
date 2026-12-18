@@ -75,3 +75,22 @@ part of `startup`. Never add the two. The normal input sequence starts
 later in the restored scene, and earlier inputs can remain held between
 segments. Use this diagnostic to locate stalls. Compare gameplay speed
 with ordinary runs. An overlapping wait alone cannot establish what caused a gap.
+
+## Measure producer work during the passive interval
+
+```sh
+ENDURANCE_AUDIO_TRACE=producer node test/endurance.mjs > /private/producer.jsonl
+```
+
+This variant enables the regular package's v2 load counters before
+restore. It reads shared words at acknowledgement and at the end of the
+same five-second audio interval, then disables collection. Compare with
+`passive` to check diagnostic overhead. No extra guest polling is involved.
+
+`audio.restore.passive.producer` reports unsigned 32-bit deltas for texture
+loads, shader compiles, pipeline misses and shader translation. Times ending
+in `Us` are microseconds. Work is counted as it completes and can cross
+sample boundaries. Pipeline time includes shader work, and shader translation
+includes glslang, Naga and queue submission. These timings overlap. Use
+them to investigate correlation with gaps, without adding them or
+attributing a specific gap to an individual operation.

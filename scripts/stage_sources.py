@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 # shares the staged entrypoint and interpreter without enabling profiling.
 GROUPS = {
     'guest': (
+        'wasm-dolphin/vendor/dolphin/Externals/glslang/glslang/SPIRV/SpvTools.cpp',
         'wasm-dolphin/core/upstream/dolphin_web_core.cpp',
         'wasm-dolphin/core/upstream/dolphin_web_discio.cpp',
         'wasm-dolphin/vendor/dolphin/Source/Core/AudioCommon/Mixer.cpp',
