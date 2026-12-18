@@ -94,3 +94,25 @@ sample boundaries. Pipeline time includes shader work, and shader translation
 includes glslang, Naga and queue submission. These timings overlap. Use
 them to investigate correlation with gaps, without adding them or
 attributing a specific gap to an individual operation.
+
+## Locate the first four VI outputs
+
+```sh
+ENDURANCE_AUDIO_TRACE=fields node test/endurance.mjs > /private/fields.jsonl
+```
+
+This adds `audio.restore.passive.fields` to the producer report. The regular
+worker timestamps valid guest scanouts in its VI ring. A scanout can repeat
+an image and does not establish when RetroArch admitted a field or the GPU
+displayed it. `atMs` uses host time relative to acknowledgement, so early
+outputs can be negative. `intervalMs` starts at reset for VI 1 and at the
+previous output thereafter.
+
+`before` and `after` bracket each output using existing OpenAL polls and
+timers plus reset, acknowledgement and the end of the passive interval.
+`audioMs` uses the Web Audio clock relative to acknowledgement. Compare it
+with the gap offsets. Work counters accumulate **from reset** and can
+overlap. Several outputs can share a bracket. Use wide brackets as bounds
+only. The run rejects stale, overwritten or incomplete observations.
+This mode also enables the worker's EFB wait counters. Compare with a
+separate `producer` run to check overhead.

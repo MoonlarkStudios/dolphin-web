@@ -6,6 +6,8 @@ import {runInNewContext} from 'node:vm';
 import {audioRestoreReport, observeAudioRestore} from './audio-restore.mjs';
 import {audioCoverage} from './audio-schedule.mjs';
 
+const origin = 1700000000000;
+
 function player() {
   const clock = Object.assign(new EventTarget(), {currentTime:0, state:'running'});
   const document = new EventTarget();
@@ -23,7 +25,7 @@ function player() {
   const page = {
     async evaluate(fn, arg) {
       runInNewContext('(' + fn + ')(arg)', {window, arg, document, SharedArrayBuffer,
-        performance:{now:() => clock.currentTime * 1000},
+        performance:{timeOrigin:origin, now:() => clock.currentTime * 1000},
         setTimeout(cb, ms) { clock.currentTime += ms / 1000; cb(); },
         requestAnimationFrame(cb) { frame = cb; return 7; },
         cancelAnimationFrame(id) { assert.equal(id, 7); frame = undefined; }});
@@ -183,10 +185,10 @@ test('passive timing requires an event, a stable page and an uninterrupted audio
   }
 });
 
-function producerPlayer() {
+function producerPlayer(bytes = 128) {
   const p = player();
   const calls = [];
-  const buffer = new SharedArrayBuffer(128);
+  const buffer = new SharedArrayBuffer(bytes);
   const words = new Uint32Array(buffer, 64, 16);
   words[0] = 2;
   Object.assign(p.core, {
@@ -256,5 +258,111 @@ test('producer stops counters on ABI mismatch, failed restore or interrupted pre
     }), /producer|Load failed|interrupted/);
     assert.deepEqual(calls, [1, 0]);
     assert.equal(window.restoreWithAudioPrefix, undefined);
+  }
+});
+
+function fieldPlayer() {
+  const p = producerPlayer(128 + 8192 * 32);
+  const {core, clock, words, presentation, stats, timer} = p;
+  const ring = new Uint32Array(words.buffer, 128);
+  const viCalls = [];
+  let head = 0xfffffffd, generation = 0xffffffff;
+  const outside = () => assert.ok(clock.currentTime === 0 || clock.currentTime >= 5.125);
+  Object.assign(core, {
+    _DolphinWeb_HarnessCaptureState:() => 0, _DolphinWeb_HarnessEnabled:() => 0,
+    _DolphinWeb_HarnessViRing:() => 128, _DolphinWeb_HarnessViRingCapacity:() => 8192,
+    _DolphinWeb_HarnessViRingHead() { outside(); return head | 0; },
+    _DolphinWeb_HarnessLoadGeneration() { outside(); return generation | 0; },
+    _DolphinWeb_HarnessEnable(on) { viCalls.push(on); }
+  });
+  function output(vi, ms) {
+    const slot = head % 8192 * 8;
+    new DataView(words.buffer, 128).setFloat64(slot * 4 + 8, origin + ms, true);
+    ring[slot + 6] = vi;
+    ring[slot] = 2 * ++head;
+    head >>>= 0;
+    return slot;
+  }
+  function restore(failure) {
+    output(117, 80); // prior timeline drained during load
+    if (failure !== 'generation') generation = 0;
+    clock.currentTime = .1;
+    words[9] = 0xfffffffe;
+    presentation.reset();
+    const first = output(1, 110);
+    if (failure === 'odd') ++ring[first];
+    if (failure === 'stale') ring[first] -= 2;
+    if (failure === 'clock') clock.dispatchEvent(new Event('statechange'));
+    words[9] += 3;
+    clock.currentTime = .125;
+    stats.appliedEpoch = 1;
+    presentation.resetEvents.dispatchEvent(new Event('change'));
+    timer(.14);
+    words[9] += 4;
+    clock.currentTime = .15;
+    core.AL.getSourceParam('alGetSourcef', 1, 0x1024);
+    output(2, 160);
+    output(3, 162);
+    words[9] += 5;
+    timer(.175);
+    timer(.2);
+    timer(.225);
+    timer(.25); // same timestamp as the next output
+    if (failure !== 'short') output(failure === 'ordinal' ? 5 : 4, failure === 'late' ? 6000 : 250);
+    timer(.275);
+    if (failure === 'overflow') head += 8192;
+    if (failure === 'samples') for (let i = 0; i < 4096; ++i) timer(.3);
+    p.packet(.125, .175);
+    p.packet(.275, 5.125);
+    return 30000;
+  }
+  return {...p, restore, viCalls};
+}
+
+test('fields align scanouts around acknowledgement, shared brackets and wrapping counters', async () => {
+  const {page, window, core, clock, calls, viCalls, restore, schedule, timer, packet} = fieldPlayer();
+  await observeAudioRestore(page, 'fields');
+  await window.restoreWithAudioPrefix(restore);
+  assert.deepEqual(viCalls, [1, 0]);
+  assert.deepEqual(calls, [1, 0]);
+  assert.equal(window.restoreFields, undefined);
+  window.audioRestoreBaseline(5.125);
+  schedule.length = 0;
+  timer(5.2);
+  core.AL.getSourceParam('alGetSourcef', 1, 0x1024);
+  core.AL.getSourceParam('alGetSourcei', 1, 0x1010);
+  packet(5.125, 35.125);
+  clock.currentTime = 35.125;
+  const raw = structuredClone(window.finishAudioRestore(35.125));
+  const audio = audioCoverage({from:5.125, to:35.125, intervals:schedule});
+  const {passive} = audioRestoreReport(raw, audio, 'fields');
+  assert.equal(passive.uncoveredMs, 100);
+  assert.equal(passive.producer.pipelineUs, 9);
+  assert.deepEqual(passive.fields.map(({vi, atMs, intervalMs, before, after}) =>
+    [vi, atMs, intervalMs, before.atMs, after.audioMs, before.pipelineUs, after.pipelineUs]), [
+    [1, -15, 10, -25, 0, 0, 3],
+    [2, 35, 50, 25, 50, 7, 12],
+    [3, 37, 2, 25, 50, 7, 12],
+    [4, 125, 88, 100, 150, 12, 12]
+  ]);
+  assert.throws(() => audioRestoreReport(raw, audio, 'producer'), /field mode/);
+  const corrupt = structuredClone(raw);
+  corrupt.prefix.fields.points[1].at = Infinity;
+  assert.throws(() => audioRestoreReport(corrupt, audio, 'fields'), /VI timing/);
+  raw.prefix.fields.points[1].before.values[0] = -1;
+  assert.throws(() => audioRestoreReport(raw, audio, 'fields'), /VI work/);
+});
+
+test('fields reject incomplete evidence and release only owned instrumentation', async () => {
+  for (const failure of ['busy', 'layout', 'clock', 'odd', 'stale', 'short', 'overflow',
+    'generation', 'ordinal', 'samples', 'late']) {
+    const {page, window, core, calls, viCalls, restore} = fieldPlayer();
+    if (failure === 'busy') core._DolphinWeb_HarnessCaptureState = () => 1;
+    if (failure === 'layout') core._DolphinWeb_HarnessViRingCapacity = () => 100;
+    await observeAudioRestore(page, 'fields');
+    await assert.rejects(window.restoreWithAudioPrefix(() => restore(failure)), /VI|interrupted/, failure);
+    assert.deepEqual(calls, [1, 0]);
+    assert.deepEqual(viCalls, ['busy', 'layout'].includes(failure) ? [] : [1, 0]);
+    assert.equal(window.restoreFields, undefined);
   }
 });

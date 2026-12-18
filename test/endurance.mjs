@@ -28,7 +28,7 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   if (!Number.isInteger(segmentSeconds) || segmentSeconds < 30 || segmentSeconds % 30 || seconds % segmentSeconds)
     throw Error('ENDURANCE_SEGMENT_SECONDS must divide ENDURANCE_SECONDS in multiples of 30');
   if (audioTrace !== undefined && !usesAudioPrefix(audioTrace) && !['0','1'].includes(audioTrace))
-    throw Error('ENDURANCE_AUDIO_TRACE must be 0, 1, passive or producer');
+    throw Error('ENDURANCE_AUDIO_TRACE must be 0, 1, passive, producer or fields');
   return {disc, save, bundle, seconds, segmentSeconds,
     ...workerBootOptions({gpuIdle,
       cpuThread:thread === undefined ? undefined : toggle('ENDURANCE_CPU_THREAD', thread),

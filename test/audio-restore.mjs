@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {audioCoverage} from './audio-schedule.mjs';
 import {checkRefillTrace, observeRefillTrace, summarizeRefillTrace} from './refill-trace.mjs';
+import {armRestoreFields, fieldReport} from './restore-fields.mjs';
 
 // HarnessLoadStats v2. The header occupies word zero.
 const producerKeys = [
@@ -9,21 +10,25 @@ const producerKeys = [
   'xlatGlslangUs', 'xlatNagaUs', 'xlatPushUs', 'xlatWgslBytes', 'xlatDuplicates', 'xlatUntracked'
 ];
 
-export const usesAudioPrefix = mode => mode === 'passive' || mode === 'producer';
+const usesCounters = mode => mode === 'producer' || mode === 'fields';
+export const usesAudioPrefix = mode => mode === 'passive' || usesCounters(mode);
 
 // Installed only on an explicit endurance diagnostic. Leave the release
 // refill policy unchanged. The player already fences on generation and
 // field reads, and reports a presentation reset after Browser_ClearAudio.
 export async function observeAudioRestore(page, mode) {
-  await page.evaluate(armRestore);
-  await page.evaluate(observeRefillTrace, 'release');
-  if (usesAudioPrefix(mode)) await page.evaluate(armPassivePrefix, mode === 'producer' ? producerKeys.length : 0);
+  await page.evaluate(armRestore, mode === 'fields');
+  if (mode === 'fields') await page.evaluate(armRestoreFields);
+  await page.evaluate(observeRefillTrace, mode === 'fields' ? 'fields' : 'release');
+  if (usesAudioPrefix(mode)) await page.evaluate(armPassivePrefix,
+    {count:usesCounters(mode) ? producerKeys.length : 0, fields:mode === 'fields'});
 }
 
 // Capture the same acknowledgement that releases ROMD's listener gain.
 // The browser records the audio clock in the event handler, even if a
 // timer wakes late. Keep native reads out of the entire prefix.
-function armPassivePrefix(count) {
+function armPassivePrefix({count, fields}) {
+  const trace = fields ? window.restoreFields : undefined;
   const core = window.EJS_emulator.Module;
   const {AL, presentation} = core;
   const {resetEvents, stats} = presentation;
@@ -34,7 +39,7 @@ function armPassivePrefix(count) {
   function changed() {
     if (ack !== undefined || stats.epoch !== epoch || stats.appliedEpoch !== epoch) return;
     ack = clock.currentTime;
-    if (counters) before = snapshot();
+    if (counters) before = trace?.ack(ack) ?? snapshot();
   }
   const interrupt = () => interrupted = true;
   resetEvents.addEventListener('change', changed);
@@ -54,6 +59,7 @@ function armPassivePrefix(count) {
         counters = new Uint32Array(buffer, ptr, count + 1);
         if (Atomics.load(counters, 0) !== 2) throw Error('Unexpected producer counter version');
       }
+      if (fields) trace.begin(snapshot);
       const deadline = restore();
       for (;;) {
         const left = deadline - performance.now();
@@ -64,6 +70,7 @@ function armPassivePrefix(count) {
         if (ack !== undefined && end >= ack + 5) {
           const prefix = {ack, end};
           if (counters) prefix.producer = snapshot().map((word, i) => (word - before[i]) >>> 0);
+          if (fields) prefix.fields = trace.finish(end);
           const {finishAudioRestore} = window;
           window.finishAudioRestore = to => ({...finishAudioRestore(to), prefix});
           return deadline;
@@ -77,12 +84,13 @@ function armPassivePrefix(count) {
       document.removeEventListener('visibilitychange', interrupt);
       clock.removeEventListener('statechange', interrupt);
       if (count) core._DolphinWeb_HarnessLoadStatsEnable?.(0);
+      trace?.stop();
     }
   };
 }
 
 // Runs in the page. Never touch PCM, the native worker or a private file.
-function armRestore() {
+function armRestore(fields) {
   const {AL, presentation} = window.EJS_emulator.Module;
   const clock = AL.currentCtx.audioCtx;
   const schedule = () => window.scheduledAudio(clock);
@@ -95,6 +103,7 @@ function armRestore() {
   presentation.reset = function() {
     if (start !== undefined) throw Error('Repeated audio trace reset');
     start = clock.currentTime;
+    if (fields) window.restoreFields.sample(start);
     offset = schedule().length;
     return reset.apply(this, arguments);
   };
@@ -131,7 +140,8 @@ const ms = seconds => Math.round(seconds * 100000) / 100;
 export function audioRestoreReport(sample, audio, mode) {
   const {start, from, to, events, intervals, prefix} = sample ?? {};
   if (usesAudioPrefix(mode) !== Boolean(prefix)) throw Error('Unexpected passive audio mode');
-  if ((mode === 'producer') !== Boolean(prefix?.producer)) throw Error('Unexpected producer mode');
+  if (usesCounters(mode) !== Boolean(prefix?.producer)) throw Error('Unexpected producer mode');
+  if ((mode === 'fields') !== Boolean(prefix?.fields)) throw Error('Unexpected field mode');
   if (!(0 <= start && start < from && from + 5 < to) || !events ||
       !Array.isArray(intervals) || !intervals.length || intervals.some(item => item.queued < start))
     throw Error('Missing restore audio timing');
@@ -158,7 +168,7 @@ export function audioRestoreReport(sample, audio, mode) {
   };
 }
 
-function passiveReport({start, from, events, intervals, prefix:{ack, end, producer}}) {
+function passiveReport({start, from, events, intervals, prefix:{ack, end, producer, fields}}) {
   if (!(start <= ack && ack + 5 <= end && end <= from) ||
       events.fences.some(fence => fence.at < end && fence.end > ack))
     throw Error('Invalid passive audio interval or overlapping worker fence');
@@ -168,5 +178,6 @@ function passiveReport({start, from, events, intervals, prefix:{ack, end, produc
   const {gameplay} = summarizeRefillTrace(events, intervals, start, ack, end);
   return {ackMs:ms(ack - start), uncoveredMs:coverage.uncoveredMs, worstGapMs:coverage.worstGapMs,
     gapsOver1Ms:coverage.gapsOver1Ms, nonSilent:coverage.nonSilent, ...gameplay,
-    ...(producer && {producer:Object.fromEntries(producerKeys.map((key, i) => [key, producer[i]]))})};
+    ...(producer && {producer:Object.fromEntries(producerKeys.map((key, i) => [key, producer[i]]))}),
+    ...(fields && {fields:fieldReport(fields, producerKeys, start, ack, end)})};
 }
