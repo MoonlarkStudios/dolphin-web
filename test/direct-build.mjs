@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import './audio-reserve-direct.mjs';
+import {checkLinkedSettings} from './linked-settings.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {posix} from 'node:path';
@@ -14,6 +15,7 @@ test('only the ordinary browser engine is visible in the direct demo', () => {
   const {js, wasm} = browserEngine(false);
   assert.ok(js.equals(read('engine.js')));
   assert.ok(wasm.equals(read('engine.wasm')));
+  checkLinkedSettings(wasm);
   const files = JSON.parse(read('files.json'));
   assert.deepEqual(files.filter(name => name.endsWith('.wasm')),
     regions ? ['region-policy.wasm', 'engine.wasm'] : ['engine.wasm']);
