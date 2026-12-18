@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { capturePNG, createReplay, startDolphinGPU } from '../emulatorjs/gpu.js';
+import { commandQueue, requestReplayReset, resetReplay } from '../browser/control.js';
 import { summarizePresentation } from './presentation.mjs';
 
 const bytes = 640 * 480 * 4;
@@ -76,6 +77,36 @@ test('direct playback can run and restore without a timing probe', async () => {
   presentation.stop();
   f.send({type:'restore-applied', epoch:3});
   assert.equal(presentation.stats.appliedEpoch, 2);
+});
+
+test('the direct host holds field admission and a queued pause through a delayed replay reset', async () => {
+  const f = fixture(() => 16, {transferControlToOffscreen:() => new ArrayBuffer(8)}, false);
+  f.send({type:'ready', features:1});
+  await f.ready;
+  const {presentation} = f.runtime;
+  const requested = Promise.withResolvers();
+  const host = {postMessage(message, transfer) {
+    requested.resolve(structuredClone(message, {transfer}).restored);
+  }};
+  const events = [];
+  const queue = commandQueue(async command => {
+    if (command === 'load') await requestReplayReset(host);
+    events.push(command);
+  });
+  const loaded = queue.submit('load');
+  const paused = queue.submit('pause');
+  const reply = await requested.promise;
+  resetReplay(presentation, reply);
+  f.send({type:'restore-applied', epoch:2});
+  await new Promise(setImmediate);
+  assert.ok(queue.busy);
+  assert.deepEqual(events, []);
+  f.send({type:'restore-applied', epoch:1});
+  await Promise.all([loaded, paused]);
+  assert.deepEqual(events, ['load', 'pause']);
+  assert.equal(queue.busy, false);
+  assert.equal(presentation.stats.frames, 0);
+  presentation.stop();
 });
 
 test('reset observers see core acceptance, the matching worker reset and shutdown once', async () => {

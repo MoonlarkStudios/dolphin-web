@@ -61,7 +61,7 @@ export function verifyProbeSet(names, read = readFileSync) {
 
 // A probe substitutes the engine only. Stale host scripts could otherwise
 // replay the previous timer policy with a newly linked binary.
-export const timerScripts = ['worker.js', 'control.js', 'runtime.js'];
+export const timerScripts = ['worker.js', 'control.js', 'runtime.js', 'frame.js'];
 export function checkStagedTimer(read = readFileSync, regions = false) {
   const host = regions ? 'libretro-build/host-regions/' : 'libretro-build/host/';
   for (const name of regions ? [...timerScripts, 'regions.js', 'region-session.js', 'region-queue.js'] : timerScripts) {

@@ -6,6 +6,7 @@ import {probeRelaxedMadd} from './devices/relaxed-madd-probe.js';
 import {readHeadroomStats, xfbCopiesPerSec} from './devices/occupancy-stats.js';
 import {readDiscHeader} from './disc.js';
 import {openStorage} from './storage.js';
+import {requestReplayReset} from './control.js';
 import {beginRegions} from './region-build.js';
 
 export async function boot({file, input, storage}, renderer, fatal, busy) {
@@ -119,7 +120,7 @@ export async function boot({file, input, storage}, renderer, fatal, busy) {
           case 'load':
           case 'import':
             await files.restore(args);
-            postMessage({restored:true});
+            await requestReplayReset(self);
             break;
           case 'stop':
             producer.stop();
