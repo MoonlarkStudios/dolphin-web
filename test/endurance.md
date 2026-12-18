@@ -172,3 +172,38 @@ RENDERER=webgpu-worker node test/emulatorjs-browser.mjs --single-core
 
 Check [the compatibility audit](../libretro/game-settings.md#frame-patches)
 for any additional requirements before drawing conclusions from a pass.
+
+## Video thread idle policy
+
+Use `ENDURANCE_GPU_IDLE` to limit how long Dolphin's emulated video thread
+looks for work after draining its FIFO. This controls the producer. The
+browser's WebGPU replay worker has its own scheduler.
+
+| Trial | Requested budget |
+| --- | --- |
+| Unset | Leave the package untouched |
+| `gpu-default` | Explicitly restore the pinned engine's default (−1) |
+| `gpu-sleep` | Park immediately (0 µs) |
+| `gpu-spin` | Spin for up to 200 µs |
+
+Run with the same environment as the [threading comparison](#cpu-and-gpu-threading).
+Rotate the policies across games and reverse the order on a second pass.
+Keep audio-only timing runs separate from presentation diagnostics.
+
+```sh
+ENDURANCE_GPU_IDLE=gpu-sleep taskset -c 2,3 node test/endurance.mjs > /private/sleep.jsonl
+RENDERER=webgpu-worker node test/emulatorjs-browser.mjs --gpu-idle gpu-sleep
+```
+
+The harness sets the budget before boot and reports `start.gpuSpinUsRequested`.
+There is no spin budget getter. For a separate synchronization trial, set
+`ENDURANCE_SYNC_ON_IDLE=1` to request that Dolphin wait for GPU work when
+skipping guest idle loops, or `0` to request no such wait. The harness reads
+the effective `booted.syncOnIdle` bit from the core and rejects a mismatch.
+Neither control applies to a single-core trial.
+
+`fifo-warning.sinceLaunchMs` measures when the first alert reached the
+harness relative to disc selection. Compare it with `booted.bootMs`.
+The compiler stage overlaps live execution. The stage alone cannot
+establish which code generated the command. Dolphin can suppress later
+alerts for the session, so a single report is a lower bound.

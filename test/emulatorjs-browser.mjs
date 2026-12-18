@@ -3,21 +3,23 @@ import { readFileSync, statSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
-import { requestCpuThread } from './cpu-thread.mjs';
+import { checkWorkerBoot, requestWorkerBoot, workerBootOptions } from './worker-boot.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
 import { chromiumOptions, requireHardware } from './chromium.mjs';
 
 const {values} = parseArgs({options:{
   'early-start':{type:'boolean', default:false},
-  'single-core':{type:'boolean', default:false}
+  'single-core':{type:'boolean', default:false},
+  'gpu-idle':{type:'string'}
 }});
-const single = values['single-core'];
+const boot = workerBootOptions({cpuThread:values['single-core'] ? false : undefined, gpuIdle:values['gpu-idle']});
+const trial = Object.keys(boot).length > 0;
 const disc = process.env.GAMECUBE_DISC;
 if (!disc) throw Error('Set GAMECUBE_DISC to a local GameCube disc');
 const renderer = process.env.RENDERER || 'software';
 if (!['software', 'webgpu', 'webgpu-worker', 'webgpu-readback'].includes(renderer))
   throw Error('Expected RENDERER=software, webgpu, webgpu-worker or webgpu-readback');
-if (single && renderer !== 'webgpu-worker') throw Error('--single-core requires RENDERER=webgpu-worker');
+if (trial && renderer !== 'webgpu-worker') throw Error('Boot trials require RENDERER=webgpu-worker');
 const webgpu = renderer !== 'software';
 const direct = renderer === 'webgpu' || renderer === 'webgpu-worker';
 const server = await serveEmulatorJS();
@@ -133,12 +135,12 @@ async function runBrowser() {
   const openDisc = async () => {
     assert.equal(await page.locator('#renderer').inputValue(), 'software');
     await page.selectOption('#renderer', renderer);
-    if (single) await page.evaluate(requestCpuThread, false);
+    if (trial) await page.evaluate(requestWorkerBoot, boot);
     await page.locator('input').setInputFiles(disc);
     await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
       null, {timeout:60000});
     assert.equal(await page.locator('output').textContent(), 'Running');
-    if (single) assert.equal(await page.evaluate(() => window.cpuThreadRequested), false);
+    if (trial) await page.evaluate(checkWorkerBoot, true);
     assert.equal(await page.evaluate(() => !!window.EJS_emulator.Module.presentation?.stats.active), webgpu);
     assert.equal(await page.evaluate(() => {
       const e = window.EJS_emulator;
@@ -460,7 +462,7 @@ async function runBrowser() {
     });
     await loss.goto(server.url);
     await loss.selectOption('#renderer', renderer);
-    if (single) await loss.evaluate(requestCpuThread, false);
+    if (trial) await loss.evaluate(requestWorkerBoot, boot);
     await loss.locator('input').setInputFiles(disc);
     await loss.waitForFunction(() => window.rejected || window.lateStart);
     assert.ok(await loss.evaluate(() => {

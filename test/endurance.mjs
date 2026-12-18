@@ -7,7 +7,7 @@ import {chromiumOptions, requireHardware} from './chromium.mjs';
 import {observeAudioSchedule, audioCoverage} from './audio-schedule.mjs';
 import {restoreGame, startGameplay} from './endurance-session.mjs';
 import {audioRestoreReport, observeAudioRestore, usesAudioPrefix} from './audio-restore.mjs';
-import {requestCpuThread} from './cpu-thread.mjs';
+import {checkWorkerBoot, requestWorkerBoot, workerBootOptions} from './worker-boot.mjs';
 import {observeDisplay} from './endurance-display.mjs';
 
 function toggle(name, value = '0') {
@@ -16,7 +16,8 @@ function toggle(name, value = '0') {
 }
 
 export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUNDLE:bundle,
-  ENDURANCE_CPU_THREAD:thread, ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace,
+  ENDURANCE_CPU_THREAD:thread, ENDURANCE_GPU_IDLE:gpuIdle, ENDURANCE_SYNC_ON_IDLE:sync,
+  ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace,
   ENDURANCE_SECONDS:duration = '1800', ENDURANCE_SEGMENT_SECONDS:segment = duration}) {
   if (!bundle || !save || !/\.(iso|gcm|rvz)$/i.test(disc ?? ''))
     throw Error('Set ENDURANCE_BUNDLE, GAMECUBE_DISC (ISO/GCM/RVZ) and GAMECUBE_STATE (raw save)');
@@ -29,7 +30,9 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   if (audioTrace !== undefined && !usesAudioPrefix(audioTrace) && !['0','1'].includes(audioTrace))
     throw Error('ENDURANCE_AUDIO_TRACE must be 0, 1, passive or producer');
   return {disc, save, bundle, seconds, segmentSeconds,
-    ...(thread !== undefined && {cpuThread:toggle('ENDURANCE_CPU_THREAD', thread)}),
+    ...workerBootOptions({gpuIdle,
+      cpuThread:thread === undefined ? undefined : toggle('ENDURANCE_CPU_THREAD', thread),
+      syncOnIdle:sync === undefined ? undefined : toggle('ENDURANCE_SYNC_ON_IDLE', sync)}),
     display:toggle('ENDURANCE_DISPLAY', display),
     audioTrace:usesAudioPrefix(audioTrace) ? audioTrace : audioTrace === '1'};
 }
@@ -155,9 +158,10 @@ async function run(browser, url, config, emit, diagnostic) {
   const page = await ctx.newPage();
   // Record only the phase of the first warning. Never copy the pointer,
   // FIFO contents, or any other text from the guest into the report.
-  let warned = false;
+  let launch, warned = false;
   observeFailures(page, diagnostic.events, () => {
-    if (!warned) emit({event:'fifo-warning', stage:diagnostic.stage, segment:diagnostic.segment});
+    if (!warned) emit({event:'fifo-warning', stage:diagnostic.stage, segment:diagnostic.segment,
+      ...(launch !== undefined && {sinceLaunchMs:Math.round(performance.now() - launch)})});
     warned = true;
   });
   const verify = () => {
@@ -185,16 +189,18 @@ async function run(browser, url, config, emit, diagnostic) {
   });
   await page.goto(url);
   await page.selectOption('#renderer', 'webgpu-worker');
-  if (config.cpuThread !== undefined) await page.evaluate(requestCpuThread, config.cpuThread);
-  const launch = performance.now();
+  const {cpuThread, gpuSpinUs, syncOnIdle} = config;
+  const trial = cpuThread !== undefined || gpuSpinUs !== undefined || syncOnIdle !== undefined;
+  if (trial) await page.evaluate(requestWorkerBoot, {cpuThread, gpuSpinUs, syncOnIdle});
+  launch = performance.now();
   await page.locator('footer input[type=file]').setInputFiles(config.disc);
   await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
     null, {timeout:90000});
   if (await page.locator('output').textContent() !== 'Running') throw Error('Worker startup failed');
   const bootMs = Math.round(performance.now() - launch);
-  if (config.cpuThread !== undefined && await page.evaluate(() => window.cpuThreadRequested) !== config.cpuThread)
-    throw Error('Missing CPU threading request');
-  emit({event:'booted', bootMs});
+  const activeSync = await page.evaluate(checkWorkerBoot, trial);
+  if (syncOnIdle !== undefined && activeSync !== syncOnIdle) throw Error('SyncOnSkipIdle mismatch');
+  emit({event:'booted', bootMs, syncOnIdle:activeSync});
   diagnostic.stage = 'compiler';
   await page.waitForFunction(() => {
     const state = window.EJS_emulator?.Module?.dolphinRegions?.()?.state;
@@ -257,6 +263,8 @@ async function main() {
     emit({event:'start', version, manifestSha256, browser:browser.version(), seconds:config.seconds,
       segmentSeconds:config.segmentSeconds,
       ...(config.cpuThread !== undefined && {cpuThreadRequested:config.cpuThread}),
+      ...(config.gpuSpinUs !== undefined && {gpuSpinUsRequested:config.gpuSpinUs}),
+      ...(config.syncOnIdle !== undefined && {syncOnIdleRequested:config.syncOnIdle}),
       ...(config.display && {display:true}),
       ...(config.audioTrace && {audioTrace:config.audioTrace})});
     const prefixSeconds = usesAudioPrefix(config.audioTrace) ? 5 * (config.seconds / config.segmentSeconds) : 0;
