@@ -1,22 +1,32 @@
 # Inject only into the separate prototype build. Keep the fork checkout untouched.
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   option(DOLPHIN_WEB_BUILD_PROBES "Register instrumented comparison targets" OFF)
+  # Keep compiler options and link dependencies on the original target.
+  # Only the pinned, staged copy of the selected source is compiled.
+  function(replace_guest_source target pattern)
+    get_target_property(sources ${target} SOURCES)
+    set(original "${sources}")
+    list(FILTER original INCLUDE REGEX "${pattern}")
+    list(LENGTH original count)
+    if(NOT count EQUAL 1)
+      message(FATAL_ERROR "Review the pinned ${target} source for ${pattern}")
+    endif()
+    get_filename_component(name "${original}" NAME)
+    get_filename_component(directory "${original}" DIRECTORY)
+    set(patched "${RETRO_ROOT}/emulatorjs-build/guest/${name}")
+    list(REMOVE_ITEM sources "${original}")
+    set_property(TARGET ${target} PROPERTY SOURCES ${sources} "${patched}")
+    set_source_files_properties("${patched}" TARGET_DIRECTORY ${target} PROPERTIES
+      INCLUDE_DIRECTORIES "${RETRO_ROOT}/platform;${directory}"
+      COMPILE_OPTIONS "-ffile-prefix-map=${RETRO_ROOT}=dolphin-web")
+  endfunction()
+
   function(enable_retro)
     if(NOT TARGET dolphin_web_core)
       return()
     endif()
-    # Replace one implementation in the shared backend. Retain its original
-    # compile options and link dependencies in every frontend and probe.
-    get_target_property(webgpu_sources videowebgpu SOURCES)
-    if(NOT "WebGPUCommandStream.cpp" IN_LIST webgpu_sources)
-      message(FATAL_ERROR "Review the pinned WebGPU command stream target")
-    endif()
-    set(stream "${RETRO_ROOT}/emulatorjs-build/guest/WebGPUCommandStream.cpp")
-    list(REMOVE_ITEM webgpu_sources "WebGPUCommandStream.cpp")
-    set_property(TARGET videowebgpu PROPERTY SOURCES ${webgpu_sources} "${stream}")
-    set_source_files_properties("${stream}" TARGET_DIRECTORY videowebgpu PROPERTIES
-      INCLUDE_DIRECTORIES "${RETRO_ROOT}/platform"
-      COMPILE_OPTIONS "-ffile-prefix-map=${RETRO_ROOT}=dolphin-web")
+    replace_guest_source(glslang "/SPIRV/SpvTools[.]cpp$")
+    replace_guest_source(videowebgpu "^WebGPUCommandStream[.]cpp$")
     get_target_property(standalone_options dolphin_web_core LINK_OPTIONS)
     target_sources(dolphin_web_core PRIVATE
       "${RETRO_ROOT}/engine/dolphin.cpp"
