@@ -40,24 +40,22 @@ export function armRestoreFields() {
     const count = (core._DolphinWeb_HarnessViRingHead() - head) >>> 0;
     if (failed || count > capacity || ((core._DolphinWeb_HarnessLoadGeneration() - generation) >>> 0) !== 1)
       throw Error('Invalid VI observation');
-    const reset = samples[0], points = [];
-    for (let i = 0; i < count && points.length < 4; ++i) {
+    const scanouts = [];
+    for (let i = 0; i < count; ++i) {
       const index = (head + i) >>> 0, slot = (index % capacity) * 8;
       const expected = (2 * index + 2) >>> 0;
       if (Atomics.load(words, slot) !== expected) throw Error('Incomplete VI entry');
       const at = view.getFloat64(slot * 4 + 8, true);
       const vi = Atomics.load(words, slot + 6);
       if (Atomics.load(words, slot) !== expected || !Number.isFinite(at)) throw Error('Invalid VI entry');
-      if (at < reset.from && !points.length) continue;
-      if (vi !== points.length + 1) throw Error('Unexpected VI ordinal');
-      // Exclude reads straddling the scanout, even within one clock quantum.
-      const before = samples.findLast(s => s.to < at);
-      const after = samples.find(s => s.from > at);
-      if (!before || !after) throw Error('Unbracketed VI output');
-      points.push({vi, at, before, after});
+      if (at < samples[0].from && !scanouts.length) continue;
+      // The CPU can publish a scanout after the last browser sample.
+      if (at > samples.at(-1).to) break;
+      if (vi !== scanouts.length + 1) throw Error('Unexpected VI ordinal');
+      scanouts.push(at);
     }
-    if (points.length !== 4) throw Error('Incomplete VI observation');
-    return {reset, ack, end:samples.at(-1).to, points};
+    if (scanouts.length < 4) throw Error('Incomplete VI observation');
+    return {samples:samples.slice(), ack, scanouts};
   }
 
   window.restoreFields = {
@@ -72,36 +70,76 @@ export function armRestoreFields() {
   };
 }
 
-// Keep only relative times and cumulative work since reset. Adjacent
-// scanouts can share a bracket, so never sum the observations.
-export function fieldReport({reset, ack, end, points}, keys, start, audioAck, audioEnd) {
-  function valid({from, to, audio, values}) {
-    return [from, to, audio].every(Number.isFinite) &&
-      reset.from <= from && from <= to && to <= end && start <= audio && audio <= audioEnd &&
-      Array.isArray(values) && values.length === keys.length &&
-      keys.every((_, i) => values[i] === (values[i] >>> 0));
-  }
-  if (!Array.isArray(points) || points.length !== 4 || !valid(reset) || reset.audio !== start ||
-      ![ack, end].every(Number.isFinite) || !(reset.to <= ack && ack <= end))
+const round = ms => Math.round(ms * 100) / 100;
+
+// Reduce bounded timing data on the local runner. Adjacent scanouts can
+// share a bracket, so never sum the observations.
+export function fieldReport({samples, ack, scanouts}, keys, {start, ack:audioAck, end:audioEnd, gap}) {
+  if (!Array.isArray(samples) || samples.length < 3 || samples.length > 4096 ||
+      !Array.isArray(scanouts) || scanouts.length < 4 || scanouts.length > 8192 ||
+      samples[0].audio !== start || samples.at(-1).audio !== audioEnd ||
+      !Number.isFinite(ack) || samples[0].to > ack ||
+      !samples.some(s => s.audio === audioAck && s.from >= ack))
     throw Error('Invalid VI baseline');
-  const round = ms => Math.round(ms * 100) / 100;
+  for (const [i, {from, to, audio, values}] of samples.entries()) {
+    if (![from, to, audio].every(Number.isFinite) || from > to ||
+        (i && (samples[i-1].to > from || samples[i-1].audio > audio)) ||
+        !Array.isArray(values) || values.length !== keys.length ||
+        keys.some((_, k) => values[k] !== (values[k] >>> 0))) throw Error('Invalid VI work sample');
+  }
+  const reset = samples[0];
   const selected = ['texDecodeUs', 'texCopyPushUs', 'shaderCompiles', 'pipelineMisses',
     'pipelineUs', 'xlatGlslangUs', 'xlatNagaUs', 'xlatPushUs'];
-  function work({audio, values}, wall) {
-    return {atMs:round(wall - ack), audioMs:round((audio - audioAck) * 1000),
-      ...Object.fromEntries(selected.map(key => {
-        const i = keys.indexOf(key);
-        return [key, (values[i] - reset.values[i]) >>> 0];
-      }))};
+  function delta(a, b) {
+    return Object.fromEntries(selected.map(key => {
+      const i = keys.indexOf(key);
+      return [key, (b.values[i] - a.values[i]) >>> 0];
+    }));
   }
-  let previous = reset.from;
-  return Array.from(points, ({vi, at, before, after}, index) => {
-    if (!valid(before) || !valid(after)) throw Error('Invalid VI work sample');
-    if (vi !== index + 1 || !Number.isFinite(at) || !(previous <= at && before.to < at &&
-        at < after.from && before.audio <= after.audio)) throw Error('Invalid VI timing');
-    const intervalMs = round(at - previous);
-    previous = at;
-    return {vi, atMs:round(at - ack), intervalMs,
+  function work(sample, wall) {
+    return {atMs:round(wall - ack), audioMs:round((sample.audio - audioAck) * 1000), ...delta(reset, sample)};
+  }
+  let longestVi = null, longest = -1;
+  for (const [i, at] of scanouts.entries()) {
+    const previous = i ? scanouts[i-1] : reset.from;
+    if (!Number.isFinite(at) || at < previous || at > samples.at(-1).to) throw Error('Invalid VI timing');
+    if (i && previous > ack && at < samples.at(-1).from && at - previous > longest) {
+      longest = at - previous;
+      longestVi = {fromVi:i, offsetMs:round(previous - ack), durationMs:round(longest)};
+    }
+  }
+  const fields = scanouts.slice(0, 4).map((at, i) => {
+    // Exclude reads straddling the scanout, even within one clock quantum.
+    const before = samples.findLast(s => s.to < at);
+    const after = samples.find(s => s.from > at);
+    if (!before || !after) throw Error('Unbracketed VI output');
+    return {vi:i+1, atMs:round(at - ack), intervalMs:round(at - (i ? scanouts[i-1] : reset.from)),
       before:work(before, before.to), after:work(after, after.from)};
   });
+  return {fields, longestVi, largestGap:gap && gapReport(gap, samples, scanouts, ack, audioAck, delta)};
+}
+
+// Audio is read before the counter snapshot. The next callback is its
+// upper audio bound. Use strict comparisons on both sides of the gap, so
+// a whole clock quantum on the edge stays ambiguous. Reset precedes the
+// acknowledgement, and the last sample follows the final audio read.
+function gapReport({start, end, ...activity}, samples, scanouts, ack, audioAck, delta) {
+  const left = samples.findLastIndex(s => s.audio < start);
+  const right = samples.findLastIndex(s => s.audio < end);
+  const outerA = samples[Math.max(0, left - 1)];
+  const outerB = samples.find(s => s.audio > end) ?? samples.at(-1);
+  const innerA = samples.find(s => s.audio > start);
+  const innerB = samples[right - 1];
+  let viInside = 0, possible = 0;
+  const inner = innerA && innerB && innerA.to < innerB.from ?
+    {spanMs:round(innerB.from - innerA.to), ...delta(innerA, innerB)} : null;
+  const outer = {spanMs:round(outerB.to - outerA.from), ...delta(outerA, outerB)};
+  if (inner && Object.keys(inner).some(k => inner[k] > outer[k])) throw Error('Inconsistent VI work bounds');
+  for (const at of scanouts) {
+    if (at < ack || at < outerA.from || at > outerB.to) continue;
+    ++possible;
+    if (inner && innerA.to < at && at < innerB.from) ++viInside;
+  }
+  return {offsetMs:round((start - audioAck) * 1000), durationMs:round((end - start) * 1000), ...activity,
+    viInside, viAmbiguous:possible - viInside, inner, outer};
 }

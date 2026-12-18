@@ -157,6 +157,17 @@ function counts(events, from, to) {
     timers:timers.length, emptyTimers:timers.filter(t => !t.remaining).length};
 }
 
+// Preserve the unrounded boundaries for the VI comparison. Prefer the
+// first gap on a tie and ignore sub-resolution floating point residue.
+export function largestAudioGap(events, intervals, from, to) {
+  let largest;
+  for (const [a, b] of holes(intervals.toSorted((x,y) => x.at - y.at), from, to)) {
+    if (!largest || b - a > largest.end - largest.start) largest = {start:a, end:b};
+  }
+  if (!largest || !round((largest.end - largest.start) * 1000)) return null;
+  return {...largest, ...counts(events, largest.start, largest.end)};
+}
+
 // Conservative attribution. Count a producer drought only between two
 // timely ticks inside the same hole, both with no audio left, and with
 // neither a poll nor a submission in between. Beyond 50 ms without a

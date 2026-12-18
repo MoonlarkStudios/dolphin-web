@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {audioCoverage} from './audio-schedule.mjs';
-import {checkRefillTrace, observeRefillTrace, summarizeRefillTrace} from './refill-trace.mjs';
+import {checkRefillTrace, largestAudioGap, observeRefillTrace, summarizeRefillTrace} from './refill-trace.mjs';
 import {armRestoreFields, fieldReport} from './restore-fields.mjs';
 
 // HarnessLoadStats v2. The header occupies word zero.
@@ -176,8 +176,12 @@ function passiveReport({start, from, events, intervals, prefix:{ack, end, produc
       producer.some(word => word !== (word >>> 0)))) throw Error('Invalid producer counters');
   const coverage = audioCoverage({from:ack, to:end, intervals});
   const {gameplay} = summarizeRefillTrace(events, intervals, start, ack, end);
+  const detail = fields && fieldReport(fields, producerKeys,
+    {start, ack, end, gap:largestAudioGap(events, intervals, ack, end)});
+  if (detail && (detail.largestGap?.durationMs ?? 0) !== coverage.worstGapMs)
+    throw Error('VI gap and audio coverage disagree');
   return {ackMs:ms(ack - start), uncoveredMs:coverage.uncoveredMs, worstGapMs:coverage.worstGapMs,
     gapsOver1Ms:coverage.gapsOver1Ms, nonSilent:coverage.nonSilent, ...gameplay,
     ...(producer && {producer:Object.fromEntries(producerKeys.map((key, i) => [key, producer[i]]))}),
-    ...(fields && {fields:fieldReport(fields, producerKeys, start, ack, end)})};
+    ...detail};
 }

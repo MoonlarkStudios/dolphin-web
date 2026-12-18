@@ -287,6 +287,7 @@ function fieldPlayer() {
     output(117, 80); // prior timeline drained during load
     if (failure !== 'generation') generation = 0;
     clock.currentTime = .1;
+    words[8] = 0xfffffff0;
     words[9] = 0xfffffffe;
     presentation.reset();
     const first = output(1, 110);
@@ -312,6 +313,26 @@ function fieldPlayer() {
     timer(.275);
     if (failure === 'overflow') head += 8192;
     if (failure === 'samples') for (let i = 0; i < 4096; ++i) timer(.3);
+    output(5, 370);
+    timer(.375);
+    timer(.4);
+    timer(.5);
+    words[8] += 4;
+    timer(.5); // multiple observations of the same audio quantum
+    timer(.55);
+    output(6, 550);
+    output(7, 600);
+    words[8] += 23;
+    timer(.8);
+    output(8, 820);
+    timer(.85);
+    timer(.875);
+    words[8] += 3;
+    timer(.9);
+    const ninth = output(9, 900);
+    if (failure === 'suffix') ++ring[ninth];
+    output(10, 1350);
+    output(11, 5130); // raced the final sample
     p.packet(.125, .175);
     p.packet(.275, 5.125);
     return 30000;
@@ -319,7 +340,7 @@ function fieldPlayer() {
   return {...p, restore, viCalls};
 }
 
-test('fields align scanouts around acknowledgement, shared brackets and wrapping counters', async () => {
+async function fieldCapture() {
   const {page, window, core, clock, calls, viCalls, restore, schedule, timer, packet} = fieldPlayer();
   await observeAudioRestore(page, 'fields');
   await window.restoreWithAudioPrefix(restore);
@@ -335,6 +356,11 @@ test('fields align scanouts around acknowledgement, shared brackets and wrapping
   clock.currentTime = 35.125;
   const raw = structuredClone(window.finishAudioRestore(35.125));
   const audio = audioCoverage({from:5.125, to:35.125, intervals:schedule});
+  return {raw, audio};
+}
+
+test('fields align scanouts around acknowledgement, shared brackets and wrapping counters', async () => {
+  const {raw, audio} = await fieldCapture();
   const {passive} = audioRestoreReport(raw, audio, 'fields');
   assert.equal(passive.uncoveredMs, 100);
   assert.equal(passive.producer.pipelineUs, 9);
@@ -347,15 +373,75 @@ test('fields align scanouts around acknowledgement, shared brackets and wrapping
   ]);
   assert.throws(() => audioRestoreReport(raw, audio, 'producer'), /field mode/);
   const corrupt = structuredClone(raw);
-  corrupt.prefix.fields.points[1].at = Infinity;
+  corrupt.prefix.fields.scanouts[8] = Infinity;
   assert.throws(() => audioRestoreReport(corrupt, audio, 'fields'), /VI timing/);
-  raw.prefix.fields.points[1].before.values[0] = -1;
+  raw.prefix.fields.samples[1].values[0] = -1;
+  assert.throws(() => audioRestoreReport(raw, audio, 'fields'), /VI work/);
+});
+
+test('fields bracket the largest schedule gap independently of the first gap and longest VI', async () => {
+  const {raw, audio} = await fieldCapture();
+  raw.intervals[1].end = .5;
+  raw.intervals.splice(2, 0, {at:.875, queued:.875, end:5.125, signal:true});
+  const {passive} = audioRestoreReport(raw, audio, 'fields');
+  assert.equal(passive.first.durationMs, 100);
+  assert.deepEqual(passive.longestVi, {fromVi:9, offsetMs:775, durationMs:450});
+  const gap = passive.largestGap;
+  assert.equal(gap.offsetMs, 375);
+  assert.equal(gap.durationMs, passive.worstGapMs);
+  assert.equal(gap.viInside, 1);
+  assert.equal(gap.viAmbiguous, 3);
+  assert.equal(gap.polls, 0);
+  assert.equal(gap.emptyTimers, 5);
+  assert.deepEqual([gap.inner.spanMs, gap.outer.spanMs], [250, 525]);
+  assert.deepEqual([gap.inner.pipelineMisses, gap.outer.pipelineMisses], [23, 30]);
+  assert.equal('samples' in passive, false);
+  raw.prefix.fields.samples.find(s => s.audio === .8).values[7] += 100;
+  assert.throws(() => audioRestoreReport(raw, audio, 'fields'), /bounds/);
+});
+
+test('fields preserve edge uncertainty, clip to the prefix and omit a gap on full coverage', async () => {
+  const {raw, audio} = await fieldCapture();
+  const report = () => audioRestoreReport(raw, audio, 'fields').passive;
+  raw.intervals[1].at = .175;
+  raw.intervals[1].queued = .175;
+  assert.equal(report().largestGap, null);
+  raw.intervals[1].end = 5;
+  const tail = report().largestGap;
+  assert.equal(tail.durationMs, 125);
+  assert.equal(tail.inner, null);
+  assert.equal(tail.viInside, 0);
+  assert.ok(tail.viAmbiguous > 0);
+  raw.intervals.splice(0, 2);
+  const all = report().largestGap;
+  assert.equal(all.offsetMs, 0);
+  assert.equal(all.durationMs, 5000);
+  assert.equal(all.viInside + all.viAmbiguous, 9); // excludes the VI before acknowledgement
+  raw.prefix.fields.scanouts = [110, 115, 120, 125, 140].map(ms => origin + ms);
+  assert.equal(report().longestVi, null); // no complete pair strictly after acknowledgement
+  assert.equal(report().largestGap.viAmbiguous, 2);
+});
+
+test('tied gaps use the earliest hole and leave equal audio clock readings ambiguous', async () => {
+  const {raw, audio} = await fieldCapture();
+  const packet = (at, end) => ({at, end, queued:at, signal:true});
+  raw.intervals.splice(0, 2, packet(.75, 1), packet(.1, .5), packet(1.25, 5.125), packet(.6, .6));
+  const {samples} = raw.prefix.fields;
+  const second = samples.findLast(s => s.audio === .5);
+  second.from = second.to = origin + 510; // host advances during one audio quantum
+  const {largestGap} = audioRestoreReport(raw, audio, 'fields').passive;
+  assert.equal(largestGap.offsetMs, 375);
+  assert.equal(largestGap.durationMs, 250);
+  assert.equal(largestGap.viInside, 0);
+  assert.equal(largestGap.viAmbiguous, 2);
+  assert.equal(largestGap.inner, null);
+  second.audio = .49;
   assert.throws(() => audioRestoreReport(raw, audio, 'fields'), /VI work/);
 });
 
 test('fields reject incomplete evidence and release only owned instrumentation', async () => {
   for (const failure of ['busy', 'layout', 'clock', 'odd', 'stale', 'short', 'overflow',
-    'generation', 'ordinal', 'samples', 'late']) {
+    'generation', 'ordinal', 'samples', 'late', 'suffix']) {
     const {page, window, core, calls, viCalls, restore} = fieldPlayer();
     if (failure === 'busy') core._DolphinWeb_HarnessCaptureState = () => 1;
     if (failure === 'layout') core._DolphinWeb_HarnessViRingCapacity = () => 100;

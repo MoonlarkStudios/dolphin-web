@@ -116,3 +116,17 @@ overlap. Several outputs can share a bracket. Use wide brackets as bounds
 only. The run rejects stale, overwritten or incomplete observations.
 This mode also enables the worker's EFB wait counters. Compare with a
 separate `producer` run to check overhead.
+
+Two additional summaries cover the full passive interval. `longestVi`
+measures the longest complete pair of consecutive post-acknowledgement
+scanouts on the host clock, starting at `fromVi`. `largestGap` describes
+the longest uncovered interval on the audio clock, taking the first on a
+tie. Each offset starts at acknowledgement. Missing pairs and gaps that
+round to zero at 0.01 ms resolution yield `null`.
+
+`viInside` counts scanouts strictly inside the gap. Up to `viAmbiguous`
+more could fall on either side of the sampled boundaries. `inner` and
+`outer` bound graphics counter increases using snapshots inside and
+around the hole. Check their host `spanMs` for timing uncertainty. When
+there is no reliable interior pair, `inner` is `null`. A long operation
+may complete outside the gap. These counters cannot establish its cause.
