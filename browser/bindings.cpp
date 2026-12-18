@@ -2,6 +2,7 @@
 // One worker owns one module for its entire lifetime. JS only sees scalar
 // arguments and byte buffers, never pointers into a C struct or a guest.
 #include "../engine/engine.h"
+#include "../engine/guest-clock.h"
 #ifdef DOLPHIN_GUEST_MIXER
 #include "mixer-provenance.h"
 #endif
@@ -11,6 +12,9 @@
 #include "../engine/slot-wait.h"
 #include "guest-trace.h"
 #endif
+
+extern "C" uint32_t GetLastLoadedCoreTicksHigh();
+extern "C" uint32_t GetLastLoadedCoreTicksLow();
 
 namespace {
 dolphin_game game{};
@@ -27,6 +31,7 @@ ENTRY int browser_init(uint32_t features) {
 
 ENTRY int browser_boot(const char* path) { return dolphin_engine_boot(path, 1, &game); }
 ENTRY const char* browser_id() { return game.id; }
+ENTRY double browser_ticks() { return static_cast<double>(dolphin_engine::guest_clock.read()); }
 // Negative scheduled time starts a new timeline after a control command.
 // A turn grants no credit. The worker must still wait for a slot and step.
 ENTRY double browser_deadline(double now, double scheduled, [[maybe_unused]] double requested) {
@@ -70,10 +75,15 @@ ENTRY int browser_save(uint8_t* bytes, uint32_t capacity) {
 }
 ENTRY int browser_load(const uint8_t* bytes, uint32_t length) {
   const auto status = dolphin_engine_load(bytes, length);
+  if (status != DOLPHIN_OK) return status;
+  // The CPU is still stopped. The first step only admits a field, so
+  // samples before that field finishes must already see the new timeline.
+  const uint64_t high = GetLastLoadedCoreTicksHigh();
+  dolphin_engine::guest_clock.publish((high << 32) | GetLastLoadedCoreTicksLow());
 #ifdef DOLPHIN_GUEST_MIXER
-  if (status == DOLPHIN_OK) mixer_provenance::begin_epoch();
+  mixer_provenance::begin_epoch();
 #endif
-  return status;
+  return DOLPHIN_OK;
 }
 #ifdef DOLPHIN_GUEST_MIXER
 ENTRY uint32_t browser_audio_counter(unsigned fifo, unsigned metric) {

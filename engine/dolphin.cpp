@@ -14,7 +14,7 @@
 #include "VideoCommon/VideoEvents.h"
 #ifdef DOLPHIN_BROWSER_CLOCK
 #include "Core/CoreTiming.h"
-#include <atomic>
+#include "guest-clock.h"
 #endif
 #ifdef DOLPHIN_GUEST_PROFILE
 #include "guest-controls.h"
@@ -62,20 +62,11 @@ namespace dolphin_engine::port {
 namespace {
 Common::EventHook field_hook;
 
-#ifdef DOLPHIN_BROWSER_CLOCK
-// GetTicks is CPU-thread-only. Publish a complete boundary to the browser
-// even when the next field continues without an idle interval.
-std::atomic<uint64_t> ticks{0};
-extern "C" EMSCRIPTEN_KEEPALIVE double browser_ticks() {
-  return static_cast<double>(ticks.load(std::memory_order_relaxed));
-}
-#endif
-
 // Runs on Dolphin's emulation thread. Break requests stepping without blocking
 // the CPU inside the VI handler. This leaves it able to process state/stop jobs.
 void end_field(FieldControl& fields) {
 #ifdef DOLPHIN_BROWSER_CLOCK
-  ticks.store(Core::System::GetInstance().GetCoreTiming().GetTicks(), std::memory_order_relaxed);
+  guest_clock.publish(Core::System::GetInstance().GetCoreTiming().GetTicks());
 #endif
   [[maybe_unused]] const bool continued = fields.end_field([] {
     Core::System::GetInstance().GetCPU().Break();
