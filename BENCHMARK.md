@@ -13,7 +13,10 @@ Two clean local builds with different checkout paths, time zones and
 caller-supplied dates matched each other and the incremental build
 across all 200 assets and the manifest. On `47a7d81` two hosted
 builds agreed with one another but produced a different manifest
-(`18fa070e…`). Treat these measurements as specific to the local package.
+(`18fa070e…`). A local build with Git's abbreviation set to seven
+reproduced that entire hosted manifest. RetroArch embedded seven digits
+of the pinned revision there and eight locally. Package `4.2.3-5` fixes
+the width at eight. The timings below use the original local package.
 
 ### Audio after acknowledgement
 
@@ -86,6 +89,33 @@ second apart had identical RGB values despite 56–60 new tags between
 samples. This rules out a stopped message stream for those pairs. It
 cannot distinguish a static scene from repeated rendering or explain
 the higher-workload failures.
+
+#### Response to controller input
+
+Two additional local experiments changed inputs and retained the same
+motion check. Both had a failed window. They are separate from the
+unchanged workloads above.
+
+- In a six-minute run with per-swap reports, releasing A at second 242 and
+  pressing it again at 243 produced one changed sample at 244. The next
+  30-second window failed the motion check. Pressing Start at 302 and
+  releasing it at 303 produced a change at 303 and 16 changes in each
+  of the last two windows.
+- In another twelve-segment run without per-swap messages, we sampled
+  guest video statistics at the existing fences and compared a second
+  full canvas about 137 ms after eight still samples. The first segment
+  became still after 75 seconds. Window four had no motion, 1,799 guest
+  framebuffer outputs and no recorded stale holds, producer drops, draw
+  skips or upload timeouts. The additional comparison 139 ms apart also
+  found no RGB change. After pressing Start at 121 and releasing it at
+  122, window five had two changes. The guest draw count sampled at
+  the boundary fell from 524 to 14. Transfers fell from 50.5 million
+  to 5.7 million. This was the only segment to trigger the extra input.
+
+Both sessions changed visually without a reload. This supports testing
+for an input-dependent scene transition before changing the presenter.
+It cannot establish what the game was displaying during every still
+sample. Keep the original failed windows in the regression record.
 
 ## Phase 5Q native comparison
 
