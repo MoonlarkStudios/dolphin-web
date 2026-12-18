@@ -1,13 +1,13 @@
 # Continuous EmulatorJS gameplay
 
 Run from a matching checkout with Playwright Chromium installed and an
-immutable regular 4.2.3-5 bundle, such as the directory staged for ROMD.
+immutable regular 4.2.3-6 bundle from that checkout.
 Keep media, saves and reports private. Use the raw Dolphin checkpoint from
 the comparison suite. EmulatorJS `.state` exports already contain frontend
 headers and cannot be passed as raw payloads.
 
 ```sh
-export ENDURANCE_BUNDLE=/private/4.2.3-5
+export ENDURANCE_BUNDLE=/private/4.2.3-6
 export GAMECUBE_DISC=/private/disc.iso
 export GAMECUBE_STATE=/private/checkpoint.sav
 export DOLPHIN_LINUX_GPU=1
@@ -19,8 +19,9 @@ The default measures 1,800 wall seconds after a single restore. Use a
 multiple of 30 seconds for other durations. Hardware WebGPU is required.
 The runner verifies the bundle manifest and hashes before serving the
 unchanged package on loopback through the local `webgpu-worker` demo.
-It uses the same package as ROMD. ROMD authorization, profile persistence
-and the surrounding library UI need their own integration checks.
+The demo exercises the player package independently of ROMD. Verify the
+package version and digest that ROMD loads before comparing results.
+Authorization, profiles and the library UI need separate integration checks.
 
 The script waits for compiler readiness and the restore acknowledgments
 from Dolphin and WebGPU, then holds A and alternates the horizontal stick

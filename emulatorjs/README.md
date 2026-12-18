@@ -70,10 +70,28 @@ count confirms successful transfers, including after a restore.
 `fallback` or `failed` leaves region dispatch disabled. Use the [separate
 comparison builds](../BENCHMARK.md) for detailed execution diagnostics.
 
+### Verify shader preparation
+
+The regular WebGPU worker and direct browser host share one glslang build.
+The [staged bridge](patches/SpvTools.cpp.patch) uses a
+[bounded scan](../platform/spirv-debug.h) to remove source and name
+instructions from the pinned builder's GLSL output before Naga translation.
+Only the release SPIR-V 1.0 layout with the expected generator and standard
+import qualifies. Other shapes and raw SPIR-V intrinsics keep the original
+optimizer. The shader compiler, validation settings and WebGPU pipeline
+creation stay in place.
+
+After linking, run `node --test test/spirv-debug.mjs` to compare generated
+vertex, fragment and compute modules word for word against SPIRV-Tools.
+The fixture links the build's Wasm libraries and checks that rejected
+inputs remain unchanged. It also runs in `npm run test:emulatorjs-build`.
+Recheck the generator revision, instruction layout and ID bound when
+updating glslang.
+
 ### Stage a versioned local player package
 
 After the normal build, run `npm run bundle:emulatorjs` in the project root.
-This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-5/`.
+This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-6/`.
 Pass `-- /path/to/new-directory` to select another empty destination path.
 The output directory must not exist. The same frontend asset map backs the
 standalone demo server and the package. The embedding player owns the HTML,
