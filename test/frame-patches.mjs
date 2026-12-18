@@ -20,6 +20,9 @@ function readProfile(text) {
       continue;
     }
     if (!sections.has(section)) continue;
+    // IniFile can parse key=value before stripping a trailing comment.
+    // A write that looks valid after trimming may never reach PatchEngine.
+    requireShape(!raw.includes('=') || raw.startsWith('$') || raw.trimStart().startsWith('#'));
     // Only definition lines have inline comments stripped by IniFile::GetLines.
     const line = (section === 'OnFrame' ? raw.split('#')[0] : raw).trim();
     if (!line || line.startsWith('#')) continue;
@@ -41,10 +44,10 @@ function readProfile(text) {
   return {definitions, disabled, active:[...enabled].filter(name => !disabled.has(name))};
 }
 
-export function framePatchInventory(profiles) {
+export function framePatchInventory(profiles, singleCoreFamilies = new Set()) {
   const families = new Set(), scopes = new Set(), labels = new Set();
   const hash = createHash('sha256');
-  const counts = {definitions:0, disabled:0, enabled:0, mixed:0, shared:0, disc:0, revision:0,
+  const counts = {definitions:0, disabled:0, enabled:0, singleCore:0, mixed:0, shared:0, disc:0, revision:0,
     writes:0, byte:0, word:0, dword:0, conditional:0, conditionalFiles:0};
   for (const file of [...profiles.keys()].sort()) {
     const {definitions, disabled, active} = readProfile(profiles.get(file));
@@ -60,6 +63,7 @@ export function framePatchInventory(profiles) {
     requireShape(active.length === 1);
     families.add(id.slice(0, 3));
     ++counts.enabled;
+    if (singleCoreFamilies.has(id.slice(0, 3))) ++counts.singleCore;
     if (definitions.size > 1) ++counts.mixed;
     if (id.length === 3) ++counts.shared;
     else if (id.length === 6) ++counts.disc;

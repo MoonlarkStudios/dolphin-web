@@ -11,7 +11,7 @@ import {settingsDirectory} from './linked-settings.mjs';
 
 // Inventory only. The pinned filter owns parsing and writing the linked
 // files. Never interpret patch text or optional cheat codes as settings.
-function inventory(text, counts) {
+function inventory(name, text, counts, single) {
   let section;
   for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
     if (line.startsWith('[')) {
@@ -20,6 +20,11 @@ function inventory(text, counts) {
     }
     if (!section || /^[#$+*]/.test(line) || !line.includes('=')) continue;
     const key = section + '.' + line.slice(0, line.indexOf('=')).trim();
+    if (key === 'Core.CPUThread') {
+      assert.match(name, /^[A-Z0-9]{3}\.ini$/);
+      assert.equal(line, 'CPUThread = False');
+      single.add(name.slice(0, 3));
+    }
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
 }
@@ -31,7 +36,7 @@ test('the player retains all upstream overrides and adds only requested CPU cull
   const selected = playerPolicy(reference);
   const eligible = new RegExp(reference.discIds);
   const profiles = join(config.sourceDir, 'Data/Sys/GameSettings');
-  const counts = new Map();
+  const counts = new Map(), single = new Set();
   const expected = [];
   const inputs = new Map();
   let retained = 0, changes = 0;
@@ -39,7 +44,7 @@ test('the player retains all upstream overrides and adds only requested CPU cull
     if (!name.endsWith('.ini') || !eligible.test(name)) continue;
     const text = readFileSync(join(profiles, name), 'utf8');
     inputs.set(name, text);
-    inventory(text, counts);
+    inventory(name, text, counts, single);
     const before = filterIni(text, reference, name);
     const after = filterIni(text, selected, name);
     if (before) ++retained;
@@ -63,8 +68,10 @@ test('the player retains all upstream overrides and adds only requested CPU cull
   const assignments = [...counts.values()].reduce((a, b) => a + b, 0);
   assert.deepEqual({examined:inputs.size, keys:counts.size, assignments, retained, changes},
     {examined:596, keys:43, assignments:512, retained:193, changes:8});
-  const {digest, ...patches} = framePatchInventory(inputs);
-  assert.deepEqual(patches, {definitions:97, disabled:0, enabled:74, mixed:1, shared:1, disc:71,
+  assert.equal(counts.get('Core.CPUThread'), 44);
+  assert.equal(single.size, 44);
+  const {digest, ...patches} = framePatchInventory(inputs, single);
+  assert.deepEqual(patches, {definitions:97, disabled:0, enabled:74, singleCore:29, mixed:1, shared:1, disc:71,
     revision:2, files:87, families:31, labels:15, writes:190, byte:12, word:3, dword:175,
     conditional:25, conditionalFiles:9});
   // Bind each enabled definition to its source filename and ordered writes.
