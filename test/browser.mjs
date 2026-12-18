@@ -2,7 +2,9 @@ import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { serve } from '../scripts/serve.mjs';
 
-const server = await serve();
+const direct = process.argv.includes('--direct');
+const regions = process.argv.includes('--regions');
+const server = await serve(0, {direct, regions});
 const flags = ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'];
 if (process.env.DOLPHIN_LINUX_GPU) {
   flags.push('--enable-gpu', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist',
@@ -95,7 +97,22 @@ try {
     await action('pause', 'Paused');
     await action('pause', 'Running');
     await action('save', 'Saved in browser');
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      action('export', 'State download requested')
+    ]);
+    try {
+      assert.equal(download.suggestedFilename(), 'dolphin.sav');
+      assert.equal(await download.failure(), null);
+      const stream = await download.createReadStream();
+      let length = 0;
+      for await (const chunk of stream) length += chunk.length;
+      assert.ok(length > 28 && length <= 64 * 1024 * 1024 - 28);
+    } finally {
+      await download.delete();
+    }
     await stop();
+    assert.ok(await page.isDisabled('#export'));
     await launch();
     await action('load', 'Loaded slot 1');
     await page.waitForTimeout(1200);
@@ -110,7 +127,7 @@ try {
       return input;
     });
     await input.asElement().setInputFiles(process.env.GAMECUBE_DISC);
-    const proof = await page.evaluate(async ([input, renderer]) => {
+    const proof = await page.evaluate(async ([input, renderer, direct, regions]) => {
       const { openGameCube } = await import('/player/index.js');
       const container = document.getElementById('view');
       const file = input.files[0];
@@ -130,6 +147,21 @@ try {
           if (!e.message.includes('unused container')) throw e;
         });
         await wait(2500);
+        if (regions) {
+          const deadline = performance.now() + 180000;
+          while (game.metrics().regions?.state === 'preparing' && performance.now() < deadline)
+            await wait(100);
+          const report = game.metrics().regions;
+          if (/\.rvz$/i.test(file.name)) {
+            if (report?.state !== 'fallback' || report.modules)
+              throw Error('Expected the ordinary block compiler for compressed input');
+          } else if (report?.state !== 'ready' || !report.modules || report.invalid || report.stale) {
+            throw Error('Expected a supported raw disc and a complete region submission');
+          }
+        } else if (game.metrics().regions !== undefined) {
+          throw Error('Unexpected region preparation in the standard player');
+        }
+        const submitted = game.metrics().regions?.modules;
         game.setPad(1, { buttons: ['A'] });
         game.setPad(1, null);
         const before = game.metrics().ticks;
@@ -141,18 +173,29 @@ try {
         await wait(200);
         const restored = game.metrics().ticks;
         await game.pause();
+        if (direct) {
+          const bad = bytes.slice(0);
+          new Uint8Array(bad)[0] ^= 1;
+          await game.importState(bad).then(() => { throw Error('Accepted another game'); },
+            e => { if (!e.message.includes('belongs to game')) throw e; });
+          await game.importState(bytes);
+          if (game.state !== 'paused' || game.metrics().speedPercent !== 0 || game.metrics().ticks >= restored)
+            throw Error('Paused import failed to replace the timeline');
+        }
         await wait(250);
         const paused = game.metrics().ticks;
         await wait(300);
         const still = game.metrics().ticks;
         await game.resume();
         await wait(350);
+        if (game.metrics().regions?.modules !== submitted)
+          throw Error('Restore reset the region submission count');
         const resumed = game.metrics().ticks;
         return { renderer: game.renderer, length, preserved: bytes.byteLength === length,
           rewound: before < later && restored < later, pause: paused === still && resumed > still,
           stored: await game.flush(), muted: !game.metrics().audioRunning };
       } finally { await game.close(); }
-    }, [input, renderer]);
+    }, [input, renderer, direct, regions]);
     console.log('Direct session', proof);
     assert.ok(proof.length > 0 && proof.preserved && proof.rewound && proof.pause && proof.muted);
     assert.equal(proof.stored, false);

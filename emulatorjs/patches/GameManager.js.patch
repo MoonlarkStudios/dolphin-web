@@ -1,0 +1,13 @@
+# emulatorjs/data/src/GameManager.js
+# SHA256 f026130eda3648557498c54c70cbb5b36fd71b088e7e42e5a13e413aab11d888
+# Normal Dolphin shutdown should retire the workers without aborting the runtime.
+--- a/GameManager.js
++++ b/GameManager.js
+@@ -52,5 +52,6 @@
+             setTimeout(() => {
+                 try {
+-                    this.Module.abort();
++                    if (this.EJS.getCore() === "dolphin") this.Module.retireDolphin();
++                    else this.Module.abort();
+                 } catch(e) {
+                     console.warn(e);

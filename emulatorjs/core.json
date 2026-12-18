@@ -1,0 +1,27 @@
+{
+  "name": "dolphin",
+  "extensions": [
+    "rvz",
+    "iso",
+    "gcm"
+  ],
+  "repo": "https://github.com/MoonlarkStudios/dolphin-web",
+  "save": false,
+  "options": {
+    "defaultWebGL2": true,
+    "supportsMouse": false,
+    "requireThreads": true
+  },
+  "retroarchOpts": [
+    {
+      "name": "audio_sync",
+      "default": "false",
+      "isString": false
+    },
+    {
+      "name": "history_list_enable",
+      "default": "false",
+      "isString": false
+    }
+  ]
+}

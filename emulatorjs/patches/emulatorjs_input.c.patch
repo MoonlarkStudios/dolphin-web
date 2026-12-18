@@ -1,0 +1,17 @@
+# ejs-retroarch/input/drivers/emulatorjs_input.c
+# SHA256 c30982eb47e84221cdcb15ebeb4635f669873017cd1d1bdb59b4463b68339a80
+# Share input state between the browser and the RetroArch pthread.
+--- a/emulatorjs_input.c
++++ b/emulatorjs_input.c
+@@ -625,7 +625,7 @@
+ {
+    const int id;
+-   int down_1;
+-   int down_2;
+-   int down_3;
+-   int down_4;
++   _Atomic int down_1;
++   _Atomic int down_2;
++   _Atomic int down_3;
++   _Atomic int down_4;
+ };

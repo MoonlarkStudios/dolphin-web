@@ -1,0 +1,67 @@
+# ejs-retroarch/audio/drivers/openal.c
+# SHA256 8a72b6e27356b66a64fa9288f2203456b68fbdb8d379ebe7051f7e919386f6ed
+# Account for playback and return short writes when the output queue fills.
+--- a/openal.c
++++ b/openal.c
+@@ -55,4 +55,5 @@
+    bool is_paused;
+ } al_t;
++static al_t *browser_output;
+
+ static void al_free(void *data)
+@@ -63,4 +64,5 @@
+       return;
+
++   if (browser_output == al) browser_output = NULL;
+    alSourceStop(al->source);
+    alDeleteSources(1, &al->source);
+@@ -122,4 +124,5 @@
+    al->res_ptr = al->num_buffers;
+
++   browser_output = al;
+    return al;
+
+@@ -142,4 +145,6 @@
+    return true;
+ }
++
++#include "platform/openal.h"
+
+ static bool al_get_buffer(al_t *al, ALuint *buffer)
+@@ -152,9 +157,5 @@
+             break;
+
+-         if (al->nonblock)
+-            return false;
+-
+-         /* Must sleep as there is no proper blocking method. */
+-         retro_sleep(1);
++         return false;
+       }
+    }
+@@ -178,4 +179,9 @@
+    size_t     written = 0;
+
++   ALfloat offset = 0;
++   if (!browser_accept_audio(len)) return 0;
++   /* Do not replay processed buffers when restarting a starved source. */
++   alGetSourcef(al->source, AL_SEC_OFFSET, &offset);
++   al_unqueue_buffers(al);
+    while (len)
+    {
+@@ -202,5 +208,9 @@
+       alGetSourcei(al->source, AL_SOURCE_STATE, &val);
+       if (val != AL_PLAYING)
++      {
++         if (audio_stats.playing) ++audio_stats.restarts;
++         audio_stats.playing = true;
+          alSourcePlay(al->source);
++      }
+
+       if (alGetError() != AL_NO_ERROR)
+@@ -208,4 +218,5 @@
+    }
+
++   audio_stats.rejected += len / 4;
+    return written;
+ }

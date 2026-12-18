@@ -1,0 +1,85 @@
+# wasm-dolphin/vendor/dolphin/Source/Core/VideoCommon/PixelEngine.cpp
+# SHA256 de328492784c81134afa57d69cb92a8a6c540738952038d4e3bc642be68d51d7
+# Observe CPU events in the direct unmatched diagnostic only.
+--- a/PixelEngine.cpp
++++ b/PixelEngine.cpp
+@@ -3,4 +3,5 @@
+
+ #include "VideoCommon/PixelEngine.h"
++#include "guest-vi.h"
+ #include "VideoCommon/WasmGpuSyncDiag.h"
+
+@@ -131,8 +132,16 @@
+
+                    if (tmpCtrl.pe_token)
++                   {
++                     if (pe.m_signal_token_interrupt)
++                       guest_vi::trace.token_ack(system.GetCoreTiming().GetTicks());
+                      pe.m_signal_token_interrupt = false;
++                   }
+
+                    if (tmpCtrl.pe_finish)
++                   {
++                     if (pe.m_signal_finish_interrupt)
++                       guest_vi::trace.record(guest_vi::FinishAck, system.GetCoreTiming().GetTicks());
+                      pe.m_signal_finish_interrupt = false;
++                   }
+
+                    pe.m_control.pe_token_enable = tmpCtrl.pe_token_enable.Value();
+@@ -146,5 +155,10 @@
+
+   // Token register, readonly.
+-  mmio->Register(base | PE_TOKEN_REG, MMIO::DirectRead<u16>(&m_token), MMIO::InvalidWrite<u16>());
++  mmio->Register(base | PE_TOKEN_REG, MMIO::ComplexRead<u16>([](Core::System& system, u32) {
++                   auto& pe = system.GetPixelEngine();
++                   guest_vi::trace.token_read(pe.m_signal_token_interrupt,
++                                              system.GetCoreTiming().GetTicks());
++                   return pe.m_token;
++                 }), MMIO::InvalidWrite<u16>());
+
+   // BBOX registers, readonly and need to update a flag.
+@@ -165,8 +179,14 @@
+
+   // check if there is a token-interrupt
++  if (m_signal_token_interrupt && m_control.pe_token_enable &&
++      !(processor_interface.GetCause() & INT_CAUSE_PE_TOKEN))
++    guest_vi::trace.record(guest_vi::TokenInterrupt, m_system.GetCoreTiming().GetTicks());
+   processor_interface.SetInterrupt(INT_CAUSE_PE_TOKEN,
+                                    m_signal_token_interrupt && m_control.pe_token_enable);
+
+   // check if there is a finish-interrupt
++  if (m_signal_finish_interrupt && m_control.pe_finish_enable &&
++      !(processor_interface.GetCause() & INT_CAUSE_PE_FINISH))
++    guest_vi::trace.record(guest_vi::FinishInterrupt, m_system.GetCoreTiming().GetTicks());
+   processor_interface.SetInterrupt(INT_CAUSE_PE_FINISH,
+                                    m_signal_finish_interrupt && m_control.pe_finish_enable);
+@@ -185,4 +205,9 @@
+   m_event_raised = false;
+
++  // This callback can coalesce both requests. A non-interrupting
++  // token that rewrites the same value alongside a finish is invisible.
++  const auto ticks = m_system.GetCoreTiming().GetTicks();
++  if (!m_token_interrupt_pending && (!m_finish_interrupt_pending || m_token != m_token_pending))
++    guest_vi::trace.record(guest_vi::PollingToken, ticks);
+   m_token = m_token_pending;
+
+@@ -191,4 +216,5 @@
+     m_token_interrupt_pending = false;
+     m_signal_token_interrupt = true;
++    guest_vi::trace.deliver(true, m_control.pe_token_enable, ticks, guest_vi::copy_token.take());
+     DolphinWeb::GpuSyncDiag::Count(DolphinWeb::GpuSyncDiag::s_counters.pe_token_signalled);
+     UpdateInterrupts();
+@@ -199,4 +225,5 @@
+     m_finish_interrupt_pending = false;
+     m_signal_finish_interrupt = true;
++    guest_vi::trace.deliver(false, m_control.pe_finish_enable, ticks);
+     DolphinWeb::GpuSyncDiag::Count(DolphinWeb::GpuSyncDiag::s_counters.pe_finish_signalled);
+     UpdateInterrupts();
+@@ -241,4 +268,7 @@
+   m_token_pending = token;
+   m_token_interrupt_pending |= interrupt;
++  if (interrupt && guest_vi::copy_token.request() && m_system.IsDualCoreMode() &&
++      !m_system.GetFifo().UseDeterministicGPUThread())
++    guest_pictures::token_request(m_system.GetFifo().GpuChunksConsumed() + 1);
+
+   RaiseEvent(cycles_into_future);

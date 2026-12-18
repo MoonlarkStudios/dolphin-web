@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dolphin Web · Libretro prototype</title>
+<style>
+  :root { color-scheme:dark; font:16px/1.5 system-ui; background:#0b111b; color:#edf5ff }
+  body { max-width:860px; margin:3vh auto; padding:0 20px }
+  h1 { margin:0; font-size:1.5rem; letter-spacing:-.035em }
+  header,section,footer { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+  header,footer { justify-content:space-between }
+  header,footer,p { color:#afbed1; font-size:.91rem }
+  h1,kbd { color:white }
+  #view { position:relative; aspect-ratio:4/3; max-height:60vh; margin:18px auto; overflow:hidden;
+    background:#03060b; border:1px solid #314154; border-radius:12px }
+  #view:empty::after { content:"Choose a GameCube disc to begin"; position:absolute; inset:0; display:grid;
+    place-items:center; background:radial-gradient(ellipse at top,#15293a,transparent); color:#abc1d6 }
+  canvas { width:100%; height:100% }
+  button { background:#1b293b; border:1px solid #35455a; color:inherit; font:inherit; padding:7px 14px; border-radius:8px }
+  button:disabled { opacity:.45 }
+  button:enabled:hover { border-color:#76e4da; cursor:pointer }
+  #open { background:#76e4da; color:#062523; font-weight:650 }
+  output { color:#76e4da }
+  footer { margin-top:15px }
+</style>
+<header><h1>Dolphin Web</h1><span>Libretro v1 · Software renderer</span></header>
+<div id="view"></div>
+<section aria-label="Player controls">
+  <input type="file" accept=".iso,.gcm,.rvz" hidden>
+  <button id="open">Open disc</button>
+  <button id="pause" disabled>Pause</button>
+  <button id="reset" disabled>Reset</button>
+  <button id="audio" disabled>Enable sound</button>
+  <button id="stop" disabled>Stop</button>
+</section>
+<footer><output>Ready for ISO, GCM or RVZ</output><span>Local files only · Session saves</span></footer>
+<p><kbd>Enter</kbd> Start &nbsp; <kbd>X / Z</kbd> A / B &nbsp; <kbd>S / A</kbd> X / Y &nbsp;
+<kbd>Q / W / E</kbd> L / R / Z<br>
+<kbd>Arrows</kbd> Main stick &nbsp; <kbd>IJKL</kbd> C-stick &nbsp; <kbd>TFGH</kbd> D-pad</p>
+<script type="module" src="/player.js"></script>
+</html>

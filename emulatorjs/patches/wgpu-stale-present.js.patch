@@ -1,0 +1,40 @@
+# wasm-dolphin/src/wgpu-stale-present.js
+# SHA256 189c567fa270de719ffbd94cb0cf0c238c86a5c2613b9c415986b33802c24d4f
+# Retain only live texture generations and the last completed backbuffer.
+--- a/wgpu-stale-present.js
++++ b/wgpu-stale-present.js
+@@ -24,4 +24,8 @@
+   const shown = new Map(); // texture id -> content generation at its last present
+   let lastTag = 0, lastEpoch = 0;
++  // A completed backbuffer can still be presented after its source dies.
++  // A private key keeps that generation separate from a reused texture id.
++  const retired = Symbol("retired backbuffer source");
++  let retiredId = 0;
+   // Lifetime (the integrity gate takes deltas): null until a tagged present.
+   let stale = null;
+@@ -38,8 +42,25 @@
+       written.set(id, ++seq);
+     },
++    destroyed(id, lastSource) {
++      if (!id) return;
++      if (id === lastSource && !retiredId) {
++        retiredId = id;
++        written.set(retired, written.get(id) ?? 0);
++        shown.set(retired, shown.get(id));
++      }
++      written.delete(id);
++      shown.delete(id);
++    },
++    newBackbuffer() {
++      if (!retiredId) return;
++      retiredId = 0;
++      written.delete(retired);
++      shown.delete(retired);
++    },
+     // A present of texture `id` with frame tag `tag` (0: untagged) in tag
+     // epoch `epoch`. True when it is stale.
+     present(id, tag, epoch = 0) {
+       if (!tag || !id) return false;
++      if (id === retiredId) id = retired;
+       stale ??= 0;
+       if (epoch !== lastEpoch) shown.clear();

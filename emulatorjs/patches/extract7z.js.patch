@@ -1,0 +1,9 @@
+# emulatorjs/data/compression/extract7z.js
+# SHA256 4ac9933b995a516cb6b3ca4027db860278372a20c21c405d93ceb1998498853a
+# Prefix bytes 279968
+# Use ccall to avoid eval under CSP. Patch the final expression of the minified line.
+--- a/extract7z.js
++++ b/extract7z.js
+@@ -1 +1 @@
+-Module.cwrap("extract","number",["string"]),onmessage=function(e){try{Module.FS_createDataFile("/","1.7z",e.data,!0,!1)}catch(e){console.log(e)}un7zip("1.7z"),FS.unlink("1.7z"),close()};
++path=>Module.ccall("extract","number",["string"],[path]),onmessage=function(e){try{Module.FS_createDataFile("/","1.7z",e.data,!0,!1)}catch(e){console.log(e)}un7zip("1.7z"),FS.unlink("1.7z"),close()};

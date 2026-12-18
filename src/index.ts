@@ -39,6 +39,7 @@ export async function openGameCube(container: HTMLElement, file: File, options: 
   frame.src = url.href;
   owners.add(container);
   const release = () => { frame.remove(); owners.delete(container); };
+  const lifetime = new AbortController();
   let cancel: () => void = () => {};
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -51,12 +52,20 @@ export async function openGameCube(container: HTMLElement, file: File, options: 
         try {
           const boot = (frame.contentWindow as (Window & { bootDolphin?: Boot }) | null)?.bootDolphin;
           if (!boot) throw new Error('Missing Dolphin runtime. Serve the complete dist directory.');
-          boot(file, renderer, storage, message => options.onError?.(new Error(message))).then(resolve, reject);
+          boot(file, renderer, storage, (message, terminal) => {
+            const error = new Error(message);
+            if (terminal) {
+              lifetime.abort(error);
+              reject(error);
+            }
+            options.onError?.(error);
+          }).then(resolve, reject);
         } catch (error) { reject(error); }
       };
       container.append(frame);
     });
-    return session(engine, release, id, renderer, storage);
+    lifetime.signal.throwIfAborted();
+    return session(engine, release, id, renderer, storage, lifetime.signal);
   } catch (error) {
     release();
     throw error;

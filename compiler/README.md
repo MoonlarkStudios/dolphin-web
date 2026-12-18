@@ -1,0 +1,155 @@
+# PowerPC-to-Wasm compiler
+
+Dolphin owns PowerPC analysis, translation, interpretation and execution.
+The [EmulatorJS worker](../emulatorjs/README.md#automatic-compilation-on-the-webgpu-worker)
+and [direct host](../browser/README.md#experimental-region-compilation)
+use Rust to bound the module transfers they submit to the CPU.
+
+## Module boundaries
+
+- The [browser queue](../browser/region-queue.js) validates ranges, tracks
+  cumulative charges and copies accepted payloads into engine memory.
+- The [Wasm adapter](region-policy/src/lib.rs) exposes one function,
+  `region_bytes`. It maps the seven unsigned counts to the Rust types and
+  encodes a refusal as zero. No guest or host pointer crosses this boundary.
+- The [transfer policy](src/regions.rs) owns the size calculation, overflow
+  checks and limits. Change these here and check the independent arithmetic
+  in [the Wasm test](tests/region-policy.mjs).
+- The [job prototype](src/job.rs) explores bounded storage for future
+  translation passes. Only the workspace tests and probe use it.
+
+The [crate root](src/lib.rs) declares modules and reexports types. Keep
+APIs in leaf modules and use named fields for pass data, following the
+[Google Rust style guide](https://google.github.io/styleguide/rustguide.html).
+The library forbids unsafe code. Only the adapter and test probe need
+stable symbol names for their standalone Wasm exports.
+
+## Compiler research
+
+The [Phase 5B replays](../BENCHMARK.md#phase-5b-region-execution-and-conditional-branches)
+found too few eligible integer fallthroughs to justify starting a Rust
+backend with that optimization. Keep the branch case as a correctness
+fixture.
+
+### What each backend buys us
+
+| Backend | Unit of compilation | What happens at a branch | Lesson for Rust |
+| --- | --- | --- | --- |
+| [JIT64](audit/jit64.md) | Analyzed PowerPC instructions lowered to x86-64 | A forked register cache can write back the taken exit while retaining values on fallthrough | Compute the values visible on each exit before eliminating writes |
+| [JITArm64](audit/jitarm64.md) | Analyzed instructions lowered to AArch64 | The taken exit can flush registers while keeping the compiler's current bindings | Separate the state a guest observes from the compiler's knowledge of live values |
+| [Browser block JIT](audit/wasm.md#block-jit) | One eligible block or prefix | A complete block returns to the scanner for accounting and link resolution | Reuse its fallback and timing rules |
+| [Optional regions](audit/wasm.md#region-compiler) | Function fragments assembled into region modules | Generated code can continue internally or transfer to another function | Measure guest work reached per installed byte under each mode |
+| [Four-block probe](../ARCHITECTURE.md#phase-4m-four-block-gameplay) | Four previously emitted bodies | Each interior transfer checks a live target through an import | Select the compilation unit before emitting its instructions |
+
+Native references use the unpatched Dolphin commit and browser references
+use the port snapshot from [runtime.json](../scripts/runtime.json).
+The audit distinguishes that snapshot from our own staged sources. Neither
+native backend was timed in this phase. See the [prior art review](audit/prior-art.md)
+for comparisons with v86, QEMU, PPSSPP and static PowerPC recompilers.
+
+### First candidate
+
+A direct link can avoid a lookup after a block has paid to exit. Both
+native compilers can avoid creating that exit on the common path in
+the first place. Our [four-block experiment](../BENCHMARK.md#phase-4o-compiled-block-entry)
+still committed state at interior boundaries and used more CPU time
+than ordinary dispatch in both scenes.
+
+Consider an integer operation writing a register, a conditional branch
+and a fallthrough operation that overwrites the same register. On the
+taken exit the first value is observable. On fallthrough the compiler
+may keep it in a Wasm local. If a stop, exception or exhausted budget
+forces an exit at the branch, it must still publish the first value.
+The second operation must never be charged on any of those exits.
+
+1. Ask Dolphin for a bounded analysis of the branch and its fallthrough.
+   Recompute liveness for the exact range. Exclude count register changes,
+   link updates, idle loops, helpers, memory and floating point initially.
+   Reject unsupported shapes before emission. Leave unselected entries
+   on the ordinary path.
+2. Give Rust owned input values and code dependencies. Build a small
+   intermediate representation with explicit register effects, next PC,
+   cumulative cycles and the values to publish on each exit. Keep every
+   required interrupt and budget check. Browser engines choose physical
+   registers.
+3. Have the emulation thread revalidate every source range, mode, entry
+   and live external target. Invalidate the whole unit on a change to
+   either source range. Check both paths against Dolphin's interpreter,
+   including partial progress, invalidation and a stop before fallthrough.
+
+### Phase 5B decision
+
+The [standalone comparison](../test/desktop/README.md#compare-warm-regions-and-count-conditional-branches)
+found 97.66% coverage of non-idle guest cycles in A and 6.31% in B.
+Both scenes installed every cached module. In B, both floating-point
+exception bits were set at every recorded mode refusal. An integer-only
+fallthrough could remove at most 0.103% and 0.289% of compiled entries
+under the [measured restrictions](../ARCHITECTURE.md#phase-5b-compiler-measurements).
+
+1. Test an opt-in region adapter in the direct host before committing to
+   a new emitter. The [Phase 5C adapter](../ARCHITECTURE.md#phase-5c-direct-region-adapter)
+   limits submitted bytes. Installed memory remains an open measurement.
+2. For B, measure the cost of mode changes and the work reachable
+   before the next sensitive instruction. A mode-specific path must
+   preserve exception behavior and return to ordinary execution before
+   unsupported operations. Test both exception bits, exact exit state,
+   memory faults, budget exhaustion and invalidation against Dolphin.
+3. Use Rust for bounded analysis of owned snapshots. Compare coverage
+   per installed byte for hot paths with guarded memory operations
+   before building another emitter. A successful tiny integer compiler
+   alone would say little about the workloads measured here.
+
+Use the [matched protocol](../test/desktop/README.md#compare-compiled-block-entry)
+for the direct control. Keep diagnostic runs separate from timings.
+Reject mismatched state, input, clocks or picture delivery. Report CPU
+and elapsed time in both orders, tail field duration, audio continuity
+and [memory by owner](audit/memory.md). Keep a candidate experimental
+if its benefit reverses with order or costs playback quality.
+
+### Guarded region experiment
+
+The [Phase 5D probe](../ARCHITECTURE.md#phase-5d-floating-point-exception-modes)
+extends the pinned compiler under an explicit execution contract. This
+is separate from the direct region demo. A mode restriction at a hot
+entry can outweigh the cost of dispatch itself. Measure region cycles,
+live code and elapsed time together, and keep the block interpreter
+available at the first unsupported instruction.
+
+The [assembled-region tests](../test/region-fe-oracle.mjs) use small
+PowerPC programs with no commercial game assets. They cover more than
+individual arithmetic instructions. For example, a conversion sets
+an inexact flag inside a region, then a guest instruction enables that
+exception. Resuming one instruction too late would miss the trap.
+The test checks the exception vector and saved state against Dolphin.
+
+## Verify the Rust workspace
+
+The job prototype borrows one caller-supplied buffer. It checks
+the complete layout, copies the input snapshot and clears scratch.
+An overflow rejects the entire output. The borrow checker prevents
+reuse while the caller still uses a result. These guarantees apply to
+the job's byte buffers only. The [host contract](audit/memory.md#proposed-handoff)
+covers queues, stale work, installation and retirement separately.
+
+From the repository root, run the same [checks](check.sh) as CI. Use
+Node.js 22 or later and rustup. The [compiler toolchain](rust-toolchain.toml)
+pins Rust 1.93.0, rustfmt, Clippy and the Wasm target for this workspace.
+The upstream shader compiler has its own separate nightly toolchain.
+Both crates inherit the [workspace lints](Cargo.toml).
+
+```sh
+npm run check:compiler
+```
+
+The [native tests](tests/workspace.rs) cover exact fits, oversized
+requests, failed output, cancellation and reuse across passes and jobs.
+Rustdoc checks a successful write and an invalid borrow. The
+[adapter test](region-policy/src/lib.rs) checks argument order at the
+session boundary. The [Wasm fixture](examples/workspace_probe.rs)
+exports one test function. Its [Node runner](tests/wasm.mjs) checks
+1,369 combinations of sizes, including 32-bit overflow boundaries,
+and verifies zero imports and unchanged memory length. The separate
+[admission test](tests/region-policy.mjs) checks the sole function export,
+its arity and memory isolation. It compares results against independent
+arithmetic over 20,480 cases, including overflow, zero-sized jobs and
+exact limits.

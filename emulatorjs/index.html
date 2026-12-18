@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GameCube · Dolphin for EmulatorJS</title>
+<style>
+  :root { color-scheme:dark; font:16px/1.5 system-ui; background:#0b111b; color:#edf5ff }
+  body { max-width:920px; margin:3vh auto; padding:0 20px }
+  h1 { margin:0; font-size:1.5rem; letter-spacing:-.035em }
+  header,footer { display:flex; align-items:center; flex-wrap:wrap; gap:12px; justify-content:space-between }
+  header span,footer,p { color:#afbed1; font-size:.91rem }
+  #view { aspect-ratio:4/3; max-height:68vh; margin:18px auto; overflow:hidden;
+    background:#03060b; border:1px solid #314154; border-radius:12px }
+  #game { width:100%; height:100% }
+  #game:empty { display:grid; place-items:center; background:radial-gradient(ellipse at top,#15293a,transparent) }
+  #game:empty::after { content:"Choose a local GameCube disc"; color:#abc1d6 }
+  select { background:#19283c; color:inherit; padding:7px; font:inherit; border:1px solid #35455a; border-radius:8px }
+  button { background:#76e4da; color:#062523; font:inherit; font-weight:650;
+    border:0; padding:8px 15px; border-radius:8px; cursor:pointer }
+  output { color:#76e4da }
+</style>
+<header><h1>Dolphin for EmulatorJS</h1><span>GameCube · RetroArch 1.21</span></header>
+<div id="view"><div id="game"></div></div>
+<footer>
+  <input type="file" accept=".iso,.gcm,.rvz" hidden>
+  <button id="open">Open disc</button>
+  <label>Renderer <select id="renderer">
+    <option value="software">Software</option>
+    <option value="webgpu-worker">WebGPU · Direct (worker)</option>
+    <option value="webgpu">WebGPU · Direct</option>
+    <option value="webgpu-readback">WebGPU · Readback</option>
+  </select></label>
+  <output>Ready for RVZ, ISO or GCM</output>
+</footer>
+<script type="module" src="/player.js"></script>
+</html>

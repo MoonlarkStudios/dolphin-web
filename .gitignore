@@ -12,3 +12,19 @@
 *.gci
 *.wasm
 .env*
+
+/libretro-build/
+
+/emulatorjs-build/
+/compiler/target/
+
+# Local disc formats, memory cards and emulator snapshots
+*.ciso
+*.gcz
+*.wbfs
+*.wia
+*.state
+*.state[0-9]*
+*.s[0-9][0-9]
+*.mcd
+*.dtm

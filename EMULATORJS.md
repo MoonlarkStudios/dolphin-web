@@ -1,27 +1,19 @@
 # EmulatorJS compatibility
 
-**Keep a native EmulatorJS core as a separate feasibility project.** A player can already choose between two engines at launch. Its UI can map pause, resume, input, sound and state operations onto each engine's API. This preserves the WebGPU path while leaving room for a future port. The library has no dependency on a particular player or game catalog.
+The [EmulatorJS prototype](emulatorjs/README.md) runs the GameCube adapter through the EmulatorJS fork of RetroArch. The three builds have separate entry points.
 
-## What the current build provides
+| Build | Inspect with | Verified interface |
+| --- | --- | --- |
+| Standalone TypeScript player | `npm run inspect:emulatorjs` | Six sampled Dolphin host functions |
+| Libretro browser worker | `npm run inspect:libretro` | All 25 Libretro v1 entry points |
+| Threaded EmulatorJS package | `npm run inspect:retroarch` | 25 Libretro entry points, 29 GameManager bindings and 11 Dolphin hooks |
 
-The [browser fork](https://github.com/Remenby31/wasm-dolphin/tree/aff2fd53b0a5d28c6615c83607978d6e80bcd54f) owns its own emulation worker, asynchronous lifecycle, input bridge, file mount, audio producer and GPU command replay. Its [worker adapter](https://github.com/Remenby31/wasm-dolphin/blob/aff2fd53b0a5d28c6615c83607978d6e80bcd54f/src/upstream-worker-adapter.js) coordinates those parts. Loading its WASM alone would leave the host responsibilities unresolved.
+The [browser fork](https://github.com/Remenby31/wasm-dolphin/tree/aff2fd53b0a5d28c6615c83607978d6e80bcd54f) normally owns emulation, input, audio and GPU replay. The [Libretro API](https://docs.libretro.com/development/cores/developing-cores/) puts frame pacing and output callbacks under frontend control. Our [adapter](libretro/core.cpp) provides software rendering in both Libretro builds. The threaded EmulatorJS build also supports [WebGPU replay](emulatorjs/gpu-worker.js) through the staged frontend.
 
-[EmulatorJS 4.2.3 GameManager](https://github.com/EmulatorJS/EmulatorJS/blob/v4.2.3/data/src/GameManager.js) calls into an Emscripten module. The [EmulatorJS build project](https://github.com/EmulatorJS/build) builds RetroArch core packages. [Libretro's API](https://docs.libretro.com/development/cores/developing-cores/) defines a different boundary between a frontend and its core.
+Software and WebGPU readback send XRGB8888 images through RetroArch. Direct WebGPU presents to the EmulatorJS canvas from the worker. RetroArch still owns input, timing and audio. The staged player handles GameManager screenshots from the displayed canvas. RetroArch video filters and overlays applied to its private WebGL surface are invisible in direct mode. Optional cheats, special content loads and memory interfaces remain unsupported.
 
-After building, run `npm run inspect:emulatorjs`. This resolves names through the pinned Emscripten glue and checks them against actual WASM functions. It found the following results on the pinned pair.
+The [EmulatorJS build](https://github.com/EmulatorJS/build/tree/b24e5b535034dc7c3428d76f236d4793881969b6) and [RetroArch makefile](https://github.com/EmulatorJS/RetroArch/blob/6dd4353937ef48b6ec0bfbdbb15d1c5992d86927/Makefile.emulatorjs) are pinned for [EmulatorJS 4.2.3 GameManager](https://github.com/EmulatorJS/EmulatorJS/blob/v4.2.3/data/src/GameManager.js). Only the linked package supplies its full API. The first two inspectors still support `--require-emulatorjs`, which deliberately fails for those artifacts.
 
-| Boundary | Sample | Present |
-| --- | --- | ---: |
-| Dolphin browser runtime | Disc boot, stop, pause, pad and two state file operations | 6 / 6 |
-| Libretro | Initialization, game load, frame execution, video and audio callback registration | 0 / 5 |
-| EmulatorJS frontend | Restart, input, main loop, state load and save-file flush | 0 / 5 |
+The [browser test](test/emulatorjs-browser.mjs) exercises the package through the loader. The [ROMD integration](ARCHITECTURE.md#first-romd-integration-checkpoint) selects the WebGPU worker when the verified package is installed. The local renderer menu and its default apply only to the demo.
 
-This is a minimum interface check for this exact artifact. Libretro symbols may be internal to a statically linked RetroArch build. Their absence from exports alone would say little about that kind of artifact. Here the required frontend bindings are also absent. `npm run inspect:emulatorjs -- --require-emulatorjs` deliberately fails on this version. Passing the sample would still require a real unmodified frontend launch test.
-
-## What would justify a core port
-
-1. Compare [Libretro's Dolphin fork](https://github.com/libretro/dolphin) with this browser port. Identify what must be carried over for the PowerPC-to-WASM JIT, thread scheduling, disc reads and WebGPU replay. Keep the working library as a control.
-2. Boot a freely distributable homebrew disc in an unmodified EmulatorJS build. Demonstrate actual video, audio, controller input, pause, reset, save and reload through GameManager. Resolve frame ownership between RetroArch and the browser worker before expanding compatibility.
-3. Compare time to first image, distinct game images per second, drift, audio interruptions and memory with the same workload in both hosts. Include an ordinary browser profile and integrated graphics. Compare rendered scenes with a trusted reference.
-
-Only register a GameCube system in a player after these integration tests pass. Changing a name or packaging the current files as a core archive cannot supply missing functions.
+Before changing the package pin, [qualify the linked worker](emulatorjs/README.md#qualify-a-local-player-package) and check save, quit and resume in the consumer library. The [native comparison](BENCHMARK.md#phase-5q-native-comparison) measures paced playback. The [continuous test](test/endurance.md) checks the regular package after one restore.

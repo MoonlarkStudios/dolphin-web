@@ -1,0 +1,73 @@
+name: Review
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  source:
+    name: TypeScript, unit and native tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: node --test test/native.mjs
+      - name: Verify deterministic core packaging without a disc
+        run: |
+          if ! command -v 7z >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends p7zip-full
+          fi
+          node --test test/core-archive.mjs
+      - name: Check the Rust workspace and both Wasm interfaces
+        run: npm run check:compiler
+      - name: Compare native and freestanding WASM pacing
+        env:
+          PACING_WASM_CLANG: /usr/lib/llvm-18/bin/clang
+        run: |
+          if [[ ! -x "$PACING_WASM_CLANG" || ! -x /usr/lib/llvm-18/bin/wasm-ld ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang-18 lld-18
+          fi
+          node --test test/pacing-wasm.mjs
+
+  player:
+    uses: ./.github/workflows/linked-player.yml
+    with:
+      directory: player
+      abbreviation: 12
+      differential: true
+
+  independent:
+    uses: ./.github/workflows/linked-player.yml
+    with:
+      directory: independent/checkout
+      abbreviation: 7
+
+  reproducible:
+    name: Compare independent release manifests
+    needs: [player, independent]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require identical hashes of every file and the release metadata
+        shell: bash
+        env:
+          FIRST: ${{ needs.player.outputs.manifest }}
+          SECOND: ${{ needs.independent.outputs.manifest }}
+        run: |
+          [[ "$FIRST" =~ ^[a-f0-9]{64}$ && "$FIRST" == "$SECOND" ]]
+          echo "Verified manifest SHA-256 $FIRST"

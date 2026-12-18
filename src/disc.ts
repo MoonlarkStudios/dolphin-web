@@ -1,5 +1,5 @@
 /** Read only the embedded disc header. Dolphin performs the full format validation. */
-export async function identifyDisc(file: File): Promise<string> {
+export async function readDiscHeader(file: File) {
   const extension = file.name.split('.').pop()?.toLowerCase();
   if (!/\.(iso|gcm|rvz)$/i.test(file.name)) throw new Error('Choose a GameCube ISO, GCM or RVZ.');
   const header = new DataView(await file.slice(0, 120).arrayBuffer());
@@ -9,5 +9,16 @@ export async function identifyDisc(file: File): Promise<string> {
   }
   if (header.getUint32(offset + 24) === 0x5d1c9ea3) throw new Error('Wii discs are unsupported.');
   if (header.getUint32(offset + 28) !== 0xc2339f3d) throw new Error('Expected a GameCube disc.');
-  return new TextDecoder().decode(new Uint8Array(header.buffer, offset, 6));
+  const identity = new Uint8Array(header.buffer, offset, 8);
+  // The six-byte game ID, disc number and revision identify retail media.
+  // Encode the raw bytes so filename sanitization can't collapse distinct IDs.
+  const key = Array.from(identity, byte => byte.toString(16).padStart(2, '0')).join('');
+  return {
+    id: new TextDecoder().decode(identity.subarray(0, 6)),
+    fileName: `gc-${key}.${extension}`
+  };
+}
+
+export async function identifyDisc(file: File): Promise<string> {
+  return (await readDiscHeader(file)).id;
 }

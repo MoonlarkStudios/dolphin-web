@@ -1,0 +1,46 @@
+# ejs-retroarch/frontend/drivers/platform_emulatorjs.c
+# SHA256 1bae4a049fbceac5c043a2aa688aea8fedf612aaead88472cfa7b57caa2b967b
+# Schedule platform ticks and synchronize browser and worker state.
+--- a/platform_emulatorjs.c
++++ b/platform_emulatorjs.c
+@@ -60,5 +60,5 @@
+ #endif
+
+-#ifdef PROXY_TO_PTHREAD
++#ifdef __EMSCRIPTEN__
+ #include <emscripten/wasm_worker.h>
+ #include <emscripten/proxying.h>
+@@ -74,5 +74,6 @@
+ #include "platform_emscripten.h"
+
+-void emscripten_mainloop(void);
++void Browser_Tick(void);
++int Browser_Fence(void);
+ /* javascript library functions */
+ void PlatformEmscriptenWatchCanvasSizeAndDpr(double *dpr);
+@@ -107,8 +108,8 @@
+    bool disable_detect_enter_fullscreen;
+    bool fullscreen;
+-   bool gl_context_lost;
+-   volatile bool power_state_charging;
+-   volatile bool power_state_supported;
+-   volatile bool window_hidden;
++   _Atomic bool gl_context_lost;
++   _Atomic bool power_state_charging;
++   _Atomic bool power_state_supported;
++   _Atomic bool window_hidden;
+    volatile bool command_flag;
+ } emscripten_platform_data_t;
+@@ -221,4 +222,5 @@
+ {
+    printf("[INFO] WebGL context restored.\n");
++   if (!Browser_Fence()) return;
+    emscripten_platform_data->gl_context_lost = false;
+    /* there might be a better way to do this, but for now this works */
+@@ -725,5 +727,5 @@
+
+    PlatformEmscriptenGLContextEventInit();
+-   emscripten_set_main_loop(emscripten_mainloop, 0, 0);
++   emscripten_set_main_loop(Browser_Tick, 0, 0);
+ #ifdef PROXY_TO_PTHREAD
+    emscripten_set_main_loop_timing(EM_TIMING_SETIMMEDIATE, 0);

@@ -1,0 +1,5 @@
+{
+  "emulatorjs": ["EmulatorJS/EmulatorJS", "e150dc0491ae747028919fb82d6598954976ede6"],
+  "ejs-retroarch": ["EmulatorJS/RetroArch", "6dd4353937ef48b6ec0bfbdbb15d1c5992d86927"],
+  "ejs-build": ["EmulatorJS/build", "b24e5b535034dc7c3428d76f236d4793881969b6"]
+}

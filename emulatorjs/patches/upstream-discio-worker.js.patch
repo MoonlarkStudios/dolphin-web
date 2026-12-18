@@ -1,0 +1,85 @@
+# wasm-dolphin/src/upstream-discio-worker.js
+# SHA256 c0e33bb973494e1dffa22f1f8a01d8be81e0f82e35ec78546eb10c2b5547c5ac
+# Reuse the command decoder and send completed swaps to the display adapter.
+--- a/upstream-discio-worker.js
++++ b/upstream-discio-worker.js
+@@ -1498,5 +1498,5 @@
+
+ // Timed for replayBusy (its synchronous part: src/occupancy-stats.js).
+-self.addEventListener("message", (event) => workerBusy.run(handleWorkerMessage, event));
++
+ async function handleWorkerMessage(event) {
+   const data = event.data ?? {};
+@@ -1945,4 +1945,5 @@
+     wgpuInputBackbufferReadbackPending = false;
+     wgpuInputVisualBaselineReady = false;
++    wgpuStalePresent.newBackbuffer();
+     wgpuLastBackbufferSourceTextureId = 0;
+     wgpuReplayClassifier.recordLoadBoundary(loadRingBoundary);
+@@ -3066,4 +3067,5 @@
+   wgpuInputBackbufferReadbackPending = false;
+   wgpuInputVisualBaselineReady = false;
++  wgpuStalePresent.newBackbuffer();
+   wgpuLastBackbufferSourceTextureId = 0;
+   wgpuAtomicPassReplay = Boolean(requestedWgpuAtomicPassReplay);
+@@ -11866,5 +11868,5 @@
+         if (kk === 1) byB[bb] = rr;
+       }
+-      vpDiagBgTexByBinding.set(id, byB);
++      (vpDiagBgTexByBinding ??= new Map()).set(id, byB);
+     }
+   }
+@@ -12390,5 +12392,5 @@
+ // cannot, since every entry carries it.
+ const vpDiagRtDraws = new Map();   // texId -> cumulative draws into it
+-const vpDiagBgTexByBinding = new Map();  // bgId -> {binding: texId}
++let vpDiagBgTexByBinding;  // bgId -> {binding: texId}, only for viewport diagnostics
+ const vpDiagFsTexBinding = new Map();    // fsId -> texture binding it samples
+ const vpDiagFsSource = new Map();        // fsId -> translated WGSL
+@@ -12605,5 +12607,5 @@
+   const layTex = vpDiagPipeVtx.get(pipelineId);
+   const wantB = layTex ? vpDiagFsTexBinding.get(layTex.fsId) : undefined;
+-  const byB = vpDiagBgTexByBinding.get(self._wgCurBg1);
++  const byB = vpDiagBgTexByBinding?.get(self._wgCurBg1);
+   const texId = (byB && wantB !== undefined && byB[wantB] !== undefined)
+     ? byB[wantB]
+@@ -13687,5 +13689,6 @@
+   // Same queue: the copy runs before any later pass renders into f.tex.
+   wgpuVsync.shown(f);
+-  wgpuNewFrames.shown(f.tag, f.tagEpoch);
++  const kind = wgpuNewFrames.shown(f.tag, f.tagEpoch);
++  reportPresentation(kind);
+   // v3: streamed at queue time (streamWgpuVsyncFrame), not here.
+   recordPresentedFrame(f.coreFrame, f.shownVi, f.tag, f.tagEpoch);
+@@ -14207,4 +14210,5 @@
+       if (passFbId === 0) {
+         lastBackbufferSourceTextureId = currentBackbufferSourceTextureId;
++        wgpuStalePresent.newBackbuffer();
+         wgpuLastBackbufferSourceTextureId = currentBackbufferSourceTextureId;
+       }
+@@ -15217,5 +15221,5 @@
+             // textures textured draws later SAMPLE — if they are empty
+             // post-copy-to-vram, every consumer is black (§15a).
+-            if (!depthId && ct.format === "rgba8unorm" &&
++            if (wgpuDeepReplayDiagnostics && !depthId && ct.format === "rgba8unorm" &&
+                 ct.tex.width <= 1024) {
+               self._wgCopyTargets = self._wgCopyTargets || new Set();
+@@ -16560,6 +16564,5 @@
+             // (v3); shown and counted at the next rAF. A present with no
+             // backbuffer pass since the previous one queues nothing.
+-            queueWgpuVsyncFrame(api?.getFrame?.() ?? 0, wgpuExactCapture.currentBoot(), !hardwareInputMarkerApplied,
+-              presentFrameTag, presentFrameTagEpoch);
++            presentLibretro(presentFrameTag, presentFrameTagEpoch);
+           } else {
+             if (streamCapture.active && !hardwareInputMarkerApplied) streamCapture.offerCanvas(renderCanvas, api?.getFrame?.() ?? 0);
+@@ -16635,5 +16638,9 @@
+             }
+             m.delete(id);
+-            if (tag === 3) webGpuObjects.bindGroupSamplingMasks.delete(id);
++            if (tag === 2) {
++              self._wgCopyTargets?.delete(id);
++              wgpuStalePresent.destroyed(id, wgpuLastBackbufferSourceTextureId);
++            }
++            if (tag === 3) retireBindGroupMetadata(id);
+           }
+           break;

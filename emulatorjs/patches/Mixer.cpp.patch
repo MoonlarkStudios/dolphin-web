@@ -1,0 +1,66 @@
+# wasm-dolphin/vendor/dolphin/Source/Core/AudioCommon/Mixer.cpp
+# SHA256 7971aa1fefadf8b879c1571090b716d2c35b519c2fb2491dcdc862e51803d6de
+# Direct and worker mixer probes only. Observe accepted publications and actual copied windows.
+--- a/Mixer.cpp
++++ b/Mixer.cpp
+@@ -3,4 +3,5 @@
+
+ #include "AudioCommon/Mixer.h"
++#include "mixer-provenance.h"
+
+ #include <algorithm>
+@@ -73,4 +74,7 @@
+   const double out_sample_rate = m_mixer->m_output_sample_rate;
+   double in_sample_rate = double(m_input_sample_rate_dividend) / m_input_sample_rate_divisor;
++  if (auto* probe = mixer_provenance::channel(this == &m_mixer->m_dma_mixer,
++                                              this == &m_mixer->m_streaming_mixer))
++    probe->mixing(in_sample_rate);
+
+   const double emulation_speed = m_mixer->m_config_emulation_speed;
+@@ -467,4 +471,6 @@
+ void Mixer::MixerFifo::Enqueue()
+ {
++  auto* const probe = mixer_provenance::channel(this == &m_mixer->m_dma_mixer,
++                                                this == &m_mixer->m_streaming_mixer);
+   // import numpy as np
+   // import scipy.signal as signal
+@@ -525,4 +531,5 @@
+   if (next_head == m_queue_tail.load(std::memory_order_acquire))
+   {
++    if (probe) probe->drop();
+     WARN_LOG_FMT(AUDIO,
+                  "Granule Queue has completely filled and audio samples are being dropped. "
+@@ -537,4 +544,6 @@
+     m_queue[head][i] = m_next_buffer[(i + start_index) & GRANULE_MASK] * GRANULE_WINDOW[i];
+
++  static_assert(MAX_GRANULE_QUEUE_SIZE == mixer_provenance::slots && GRANULE_SIZE == 256);
++  if (probe) probe->publish(head);
+   m_queue_head.store(next_head, std::memory_order_release);
+   m_queue_fading.store(false, std::memory_order_relaxed);
+@@ -544,4 +553,6 @@
+ bool Mixer::MixerFifo::Dequeue(Granule* granule)
+ {
++  auto* const probe = mixer_provenance::channel(this == &m_mixer->m_dma_mixer,
++                                                this == &m_mixer->m_streaming_mixer);
+   const std::size_t granule_queue_size = m_granule_queue_size.load(std::memory_order_relaxed);
+   const std::size_t head = m_queue_head.load(std::memory_order_acquire);
+@@ -585,4 +596,5 @@
+     else
+     {
++      if (probe) probe->silence();
+       std::fill(granule->begin(), granule->end(), StereoPair{0.0f, 0.0f});
+       m_queue_fading.store(false, std::memory_order_relaxed);
+@@ -593,5 +605,13 @@
+
+   *granule = m_queue[tail];
++  if (probe)
++  {
++    // An empty FIFO may still copy its head slot. It was not published
++    // at the acquire above, even if a concurrent enqueue has tagged it.
++    if (tail == head) probe->silence();
++    else probe->consume(tail);
++    probe->advance(next_tail);
++  }
+   m_queue_tail.store(next_tail, std::memory_order_release);
+
+   return m_queue_fading.load(std::memory_order_relaxed);

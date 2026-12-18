@@ -1,4 +1,4 @@
-// Only the surface used at the revision pinned in scripts/runtime.mjs.
+// Only the surface used at the revision pinned in scripts/runtime.json.
 declare module '*/core-host.js' {
   interface StorageResult { persistent?: boolean; error?: string; reason?: string }
   interface TransferResult { saved?: boolean; loaded?: boolean; bytes?: ArrayBuffer; error?: string; persisted?: StorageResult }

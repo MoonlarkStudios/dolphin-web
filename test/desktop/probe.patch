@@ -1,0 +1,97 @@
+--- a/Core/State.cpp
++++ b/Core/State.cpp
+@@ -2,6 +2,8 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+
+ #include "Core/State.h"
++#include "Core/BrowserFifo.h"
++#include "Core/DesktopReplay.h"
+
+ #include <algorithm>
+ #include <filesystem>
+@@ -219,11 +221,19 @@
+   return true;
+ }
+
+-static bool LoadFromBuffer(Core::System& system, std::span<u8> buffer)
++static bool LoadFromBuffer(Core::System& system, std::span<u8> buffer, bool browser = false)
+ {
+   u8* ptr = buffer.data();
+   PointerWrap p(&ptr, buffer.size(), PointerWrap::Mode::Read);
++  if (browser)
++    desktop_replay::browser_reader.store(&p);
+   DoState(system, p);
++  if (browser)
++  {
++    desktop_replay::browser_reader.store(nullptr);
++    if (ptr != buffer.data() + buffer.size())
++      return false;
++  }
+   return p.IsReadMode();
+ }
+
+@@ -832,7 +842,7 @@
+     if (!buffer.empty())
+     {
+       was_file_read = true;
+-      loaded_successfully = LoadFromBuffer(system, buffer);
++      loaded_successfully = LoadFromBuffer(system, buffer, desktop_replay::requested());
+     }
+   }
+
+@@ -862,6 +872,7 @@
+     }
+   }
+
++  desktop_replay::after_load(system, was_file_read && loaded_successfully);
+   if (s_on_after_load_callback)
+     s_on_after_load_callback();
+ }
+--- a/Core/HW/GCPad.cpp
++++ b/Core/HW/GCPad.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+
+ #include "Core/HW/GCPad.h"
++#include "Core/DesktopReplay.h"
+
+ #include "Common/Common.h"
+ #include "Core/HW/GCPadEmu.h"
+@@ -55,6 +56,8 @@
+
+ GCPadStatus GetStatus(int pad_num)
+ {
++  if (desktop_replay::active)
++    return desktop_replay::pad(pad_num);
+   return static_cast<GCPad*>(s_config.GetController(pad_num))->GetInput();
+ }
+
+--- a/VideoCommon/Fifo.cpp
++++ b/VideoCommon/Fifo.cpp
+@@ -14,6 +14,7 @@
+ #include "Common/MemoryUtil.h"
+ #include "Common/MsgHandler.h"
+
++#include "Core/BrowserFifo.h"
+ #include "Core/Config/MainSettings.h"
+ #include "Core/ConfigManager.h"
+ #include "Core/CoreTiming.h"
+@@ -54,9 +55,16 @@
+ {
+   p.DoArray(m_video_buffer, FIFO_SIZE);
+   u8* write_ptr = m_video_buffer_write_ptr;
+-  p.DoPointer(write_ptr, m_video_buffer);
++  if (desktop_replay::browser_reader.load() == &p)
++  {
++    desktop_replay::read_fifo(p, m_video_buffer, FIFO_SIZE, write_ptr, m_video_buffer_read_ptr);
++  }
++  else
++  {
++    p.DoPointer(write_ptr, m_video_buffer);
++    p.DoPointer(m_video_buffer_read_ptr, m_video_buffer);
++  }
+   m_video_buffer_write_ptr = write_ptr;
+-  p.DoPointer(m_video_buffer_read_ptr, m_video_buffer);
+   if (p.IsReadMode() && m_use_deterministic_gpu_thread)
+   {
+     // We're good and paused, right?

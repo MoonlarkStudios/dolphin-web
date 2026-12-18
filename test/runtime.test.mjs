@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { identifyDisc } from '../dist/disc.js';
+import { identifyDisc, readDiscHeader } from '../dist/disc.js';
 import { session } from '../dist/session.js';
-import { inspectBindings } from '../scripts/emulatorjs.mjs';
+import { inspectBindings, libretroApi } from '../scripts/emulatorjs.mjs';
 
 function disc(ext, magic = 0xc2339f3d) {
   const data = new DataView(new ArrayBuffer(128));
@@ -17,6 +17,24 @@ function disc(ext, magic = 0xc2339f3d) {
 
 test('GameCube ISO, GCM and RVZ read only the embedded header', async () => {
   for (const ext of ['iso', 'gcm', 'RVZ']) assert.equal(await identifyDisc(disc(ext)), 'TEST01');
+});
+
+test('EmulatorJS state keys survive renames and separate games, discs and revisions', async () => {
+  for (const ext of ['iso', 'gcm', 'rvz']) {
+    const media = disc(ext);
+    const { fileName } = await readDiscHeader(media);
+    assert.equal(fileName, 'gc-5445535430310000.' + ext);
+    const renamed = new File([media], 'other.' + ext.toUpperCase());
+    assert.equal((await readDiscHeader(renamed)).fileName, fileName);
+    const keys = new Set([fileName]);
+    for (const index of [0, 5, 6, 7]) {
+      const data = new Uint8Array(await renamed.arrayBuffer());
+      data[(ext === 'rvz' ? 88 : 0) + index] = 0x2f;
+      const other = new File([data], renamed.name);
+      keys.add((await readDiscHeader(other)).fileName);
+    }
+    assert.equal(keys.size, 5);
+  }
 });
 
 test('bad headers, Wii discs and unrelated formats are rejected before boot', async () => {
@@ -88,8 +106,31 @@ test('the ABI check resolves minified function exports and rejects dangling bind
   const wasm = await WebAssembly.compile(Uint8Array.from([
     0,97,115,109,1,0,0,0, 1,4,1,96,0,0, 3,2,1,0, 7,5,1,1,97,0,0, 10,4,1,2,0,11
   ]));
+  for (const name of ['DolphinGuestChainForTest', 'DolphinGuestProfile', 'DolphinWeb_AotTestRam',
+    'DolphinWeb_JitOracleRun', 'DolphinWeb_JitRegionStats', 'GameConfigMmuForTest']) {
+    const binding = 'Module["_' + name + '"]=wasmExports["a"];';
+    assert.throws(() => inspectBindings(wasm, binding, [], false, true), /probe binding/);
+    assert.doesNotThrow(() => inspectBindings(wasm, binding));
+  }
   const abi = inspectBindings(wasm, 'Module["_BootDisc"]=wasmExports["a"];Module["_retro_run"]=wasmExports["b"];');
   assert.ok(!abi.dolphinMissing.includes('BootDisc'));
   assert.ok(abi.libretroMissing.includes('retro_run'));
   assert.ok(abi.emulatorJsMissing.includes('simulate_input'));
+  const select = 'Module["_DolphinGuestService"]=wasmExports["a"];';
+  const report = 'Module["_DolphinGuestServiceStats"]=wasmExports["a"];';
+  for (const binding of [select, report]) {
+    assert.throws(() => inspectBindings(wasm, binding), /service binding/);
+    assert.throws(() => inspectBindings(wasm, binding, [], true), /service binding/);
+  }
+  assert.doesNotThrow(() => inspectBindings(wasm, select + report, [], true));
+});
+
+test('the Libretro check includes the complete v1 surface, including optional stubs', async () => {
+  const wasm = await WebAssembly.compile(Uint8Array.from([0,97,115,109,1,0,0,0]));
+  const { libretroMissing } = inspectBindings(wasm, '');
+  assert.equal(new Set(libretroApi).size, 25);
+  assert.deepEqual(libretroMissing, libretroApi);
+  for (const name of ['retro_unserialize', 'retro_cheat_set', 'retro_load_game_special', 'retro_get_memory_data']) {
+    assert.ok(libretroMissing.includes(name));
+  }
 });

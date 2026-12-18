@@ -1,0 +1,25 @@
+# wasm-dolphin/vendor/dolphin/Source/Core/VideoBackends/WebGPU/WebGPUCommandStream.cpp
+# SHA256 fa5035683e31774a62f9c90894b12dd8329388aaed8132771f5b237bd52594b8
+# Reclaim consumed bind-group descriptions on single and batch slot reuse.
+--- a/WebGPUCommandStream.cpp
++++ b/WebGPUCommandStream.cpp
+@@ -3,4 +3,5 @@
+
+ #include "VideoBackends/WebGPU/WebGPUCommandStream.h"
++#include "webgpu-command-slot.h"
+
+ #include <algorithm>
+@@ -601,5 +602,5 @@
+   DolphinWeb::WebGpuProducerProfile::ScopedSample producer_profile(
+       DolphinWeb::WebGpuProducerProfile::Phase::RingPublish);
+-  m_slots[w % m_capacity] = rec;
++  dolphin_web::ReplaceCommand(m_slots[w % m_capacity], rec, CmdOp::CreateBindGroup);
+   // Release: the slot write above must be visible to the consumer
+   // before it observes the bumped write index. Sequentially consistent
+@@ -639,5 +640,5 @@
+       DolphinWeb::WebGpuProducerProfile::Phase::RingPublish);
+   for (u32 i = 0; i < count; ++i)
+-    m_slots[(w + i) % m_capacity] = records[i];
++    dolphin_web::ReplaceCommand(m_slots[(w + i) % m_capacity], records[i], CmdOp::CreateBindGroup);
+   m_header->write.store(w + count, std::memory_order_seq_cst);
+   WakeParkedConsumer();

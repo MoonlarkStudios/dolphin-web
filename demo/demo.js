@@ -15,7 +15,7 @@ function update() {
     pressed.clear();
     el('metrics').textContent = '';
   }
-  for (const id of ['pause', 'save', 'load', 'audio']) el(id).disabled = busy || !game;
+  for (const id of ['pause', 'save', 'load', 'audio', 'export']) el(id).disabled = busy || !game;
   for (const id of ['open', 'renderer', 'storage']) el(id).disabled = busy || !!game;
   el('stop').disabled = !controller && (busy || !game);
   el('pause').textContent = game?.state === 'paused' ? 'Resume' : 'Pause';
@@ -52,6 +52,16 @@ el('pause').onclick = () => action(async () => {
 el('audio').onclick = () => action(() => game.setMuted(game.metrics().audioRunning));
 el('save').onclick = () => action(async () => status(await game.save(1) ? 'Saved in browser' : 'Saved for this session'));
 el('load').onclick = () => action(async () => { await game.load(1); status('Loaded slot 1'); });
+el('export').onclick = () => action(async () => {
+  const bytes = await game.exportState();
+  const url = URL.createObjectURL(new Blob([bytes], {type:'application/octet-stream'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'dolphin.sav';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  status('State download requested');
+});
 el('stop').onclick = () => {
   if (controller) return controller.abort();
   action(async () => {

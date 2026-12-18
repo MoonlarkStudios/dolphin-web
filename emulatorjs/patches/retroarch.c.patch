@@ -1,0 +1,12 @@
+# ejs-retroarch/retroarch.c
+# SHA256 5f6f772c4ccbe695a7f64a593716d35188c6ac74690bf2ee236a42cf85d3f1c1
+# Transfer worker exit handling to the browser before driver cleanup.
+--- a/retroarch.c
++++ b/retroarch.c
+@@ -6122,4 +6122,6 @@
+       return;
+
++   extern bool Browser_DeferExit(void);
++   if (Browser_DeferExit()) return;
+    main_exit(NULL);
+    emscripten_force_exit(0);
