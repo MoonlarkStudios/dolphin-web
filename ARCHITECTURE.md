@@ -60,12 +60,29 @@ engine implementation. A session loads only one of those builds.
 | Browser devices | Own the audio output and WebGPU device. Keep command replay on the GPU worker and exchange bulk data through shared memory. | Check zero GPU readbacks in direct mode, audio continuity, device loss and stale output after restore. |
 | Pinned Dolphin port | Execute guest code, emulate hardware, produce GPU commands and translate shaders. | Verify source provenance and replay fixed guest inputs before changing the engine pin. |
 
+## Deployment targets
+
+Applications can reuse the engine through different frontends. Each
+frontend owns its own lifecycle and asset layout. Keep the engine's
+state format distinct from the frontend's save envelope and the host
+application's durable save identity.
+
+| Consumer | Integration point | Current scope |
+| --- | --- | --- |
+| ROMD and other EmulatorJS applications | [Versioned local package](emulatorjs/README.md#qualify-a-local-player-package) | Primary integration. The package pairs the frontend, linked RetroArch worker, browser assets and checksums. ROMD pins its manifest. |
+| Applications that own their player UI | [TypeScript session API](README.md#embed) | Local library. The default build uses the upstream host. The [direct build](browser/README.md) exercises the shared engine and serves as a performance reference. |
+| Other Libretro frontends | [Libretro API](libretro/README.md) | The adapter is linked into RetroArch. The separate software demo tests the adapter. Compatibility with arbitrary Wasm loaders or native frontends is unverified. |
+
+For a standalone SDK, test a second application through the public
+session API, including asset resolution, input, sound, save and restore,
+and close followed by a fresh launch. For a separate core distribution,
+exercise a second frontend's loader, threading model and device callbacks.
+Keep application-specific routing and account data outside both interfaces.
+
 ### First ROMD integration checkpoint
 
-The [ROMD integration](https://github.com/MoonlarkStudios/romd/pull/278) uses its existing EmulatorJS player with a versioned
-[RetroArch package](emulatorjs/README.md#build-and-play) and the Dolphin
-Libretro core. The direct host stays available for controlled measurements
-and isolating regressions. Keep guest execution and compiler changes in
+The [ROMD integration](https://github.com/MoonlarkStudios/romd/pull/278)
+uses its existing EmulatorJS player. Keep guest execution and compiler changes in
 the shared engine or Dolphin sources so either frontend can exercise them.
 The Libretro adapter translates callbacks, controller state and serialized
 state. The browser platform owns worker scheduling, WebGPU presentation

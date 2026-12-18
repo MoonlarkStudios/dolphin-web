@@ -5,6 +5,13 @@ Run local GameCube discs in a desktop browser. This private project uses a
 The host application owns the game library, authorization and save identity.
 The runtime needs no account or backend. No game files are included.
 
+The primary deployment target is the [versioned EmulatorJS package](emulatorjs/README.md#stage-a-versioned-local-player-package).
+It includes RetroArch linked with our Dolphin Libretro core, the browser
+workers and a verified asset manifest. ROMD consumes this package locally.
+The separate `npm run build` command builds the standalone TypeScript
+library. See [deployment targets](ARCHITECTURE.md#deployment-targets)
+for the support and packaging boundaries.
+
 ## Choose a player
 
 | Goal | Start here | Execution path |
@@ -13,8 +20,7 @@ The runtime needs no account or backend. No game files are included.
 | Embed the standalone TypeScript library | [Run the local player](#start-the-local-player) or [embed it](#embed) | The default library uses the pinned port’s own host. |
 | Compare execution across frontends | [Build the direct host](browser/README.md) | The reference player shares the engine and compiler with the Libretro core and bypasses RetroArch. |
 
-For the ROMD integration use the versioned [EmulatorJS package](emulatorjs/README.md#stage-a-versioned-local-player-package).
-The host chooses the threaded WebGPU worker. A rising
+ROMD chooses the threaded WebGPU worker. A rising
 [`chained` count](emulatorjs/README.md#automatic-compilation-on-the-webgpu-worker)
 confirms execution entered compiled regions. Device support, scene complexity
 and CPU contention affect playback. The local EmulatorJS demo also offers
