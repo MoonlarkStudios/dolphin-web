@@ -31,8 +31,12 @@ window boundary drains in-flight fields for these reads. Neither a new
 save load nor a pause is used to start the next window.
 
 Read the JSON lines in order. `start` identifies the manifest SHA-256 and
-browser, `booted` precedes compiler readiness, and `restored` records the
-initial memory, audio rate and module count. Each `window` contains the
+browser. `booted.bootMs` measures disc selection through the running
+caption. `restored` records memory, audio rate, module count, region
+preparation time and completed scratch passes. Preparation overlaps boot
+and gameplay. Never add it to boot time. A `fifo-warning` records the
+phase when the first unknown graphics opcode alert reached the harness.
+Investigate these warnings separately even if every motion check passed. Each `window` contains the
 measurements below. `summary` lists failed checks by 1-based window index.
 Keep the exit code and the full report. A missing summary means the run
 did not finish.

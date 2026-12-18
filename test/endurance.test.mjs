@@ -365,3 +365,12 @@ test('failure details preserve late pthread signals and bounded code frames with
   assert.equal(events[1].frames.length, 10);
   assert.ok(!JSON.stringify(events).includes('private'));
 });
+
+test('FIFO alerts report an anonymous warning separately from fatal worker signals', () => {
+  const page = new EventEmitter(), events = [], warnings = [];
+  observeFailures(page, events, (...args) => warnings.push(args));
+  page.emit('console', {text:() => 'Warning: GFX FIFO: Unknown Opcode (private)'});
+  page.emit('console', {text:() => 'unrelated'});
+  assert.deepEqual(warnings, [[]]);
+  assert.deepEqual(events, []);
+});
