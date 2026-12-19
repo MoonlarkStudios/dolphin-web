@@ -409,7 +409,7 @@ and `leadP95Ms` within the passive interval alongside uncovered time.
 A larger queue can cover stalls while increasing latency. These values
 exclude hardware latency and cannot establish speaker output.
 
-### Restore during compilation
+## Restore during compilation
 
 Use one fresh session with the regular player and no startup or function
 trial. Keep the save, CPU affinity, package and browser version in your

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import {createTranslationPacer, scheduledLeadMs} from './translation-pacing.js';
 import {beginRegionPlan} from './regions.js';
 import {planMountedDisc} from './region-volume.js';
 import {createAotAssemblerClient} from './devices/aot-assembler-worker.js';
@@ -21,11 +22,26 @@ export function createMountedAssembler(options, signal, createWorker) {
 // RetroArch synchronously. No command can interleave a translation slice.
 // Dolphin owns CPU-side installation and re-verification after a restore.
 export function beginMountedRegions(core) {
-  const session = beginRegionPlan(core, () => false,
-    signal => planMountedDisc(core, signal), createMountedAssembler);
-  // The first successful restore may predate the asynchronous planner import.
   const replay = core.presentation;
-  if (replay?.stats.epoch) session.stopWarmup();
-  else replay?.resetEvents.addEventListener('change', session.stopWarmup, {once:true});
-  return session;
+  const pacing = createTranslationPacer(() => {
+    const stats = replay?.stats;
+    if (!stats?.active || stats.appliedEpoch !== stats.epoch || globalThis.document?.hidden) return null;
+    return scheduledLeadMs(core.AL?.currentCtx);
+  });
+  const session = beginRegionPlan(core, () => false, signal => planMountedDisc(core, signal),
+    {createAssembler:createMountedAssembler, beforeTranslate:pacing.beforeTranslate});
+  function restored() {
+    session.stopWarmup();
+    pacing.arm();
+  }
+  // The first successful restore may predate the asynchronous planner import.
+  if (replay?.stats.epoch) restored();
+  else replay?.resetEvents.addEventListener('change', restored, {once:true});
+  return {
+    metrics:() => ({...session.metrics(), translationPacing:pacing.metrics()}),
+    close() {
+      replay?.resetEvents.removeEventListener('change', restored);
+      session.close();
+    }
+  };
 }

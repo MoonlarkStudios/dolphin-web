@@ -28,7 +28,7 @@ export function beginRegions(core, file, busy) {
 
 // The host owns discovery and disc access. Both hosts share translation,
 // memory limits, compilation identity and the same CPU install queue.
-export function beginRegionPlan(core, busy, prepare, createAssembler) {
+export function beginRegionPlan(core, busy, prepare, {createAssembler, beforeTranslate} = {}) {
   return regionSession(busy, async (signal, access, warmup) => {
     if (!probeWasmFeatures().tailCall) return;
     const quote = await policy(signal);
@@ -48,6 +48,8 @@ export function beginRegionPlan(core, busy, prepare, createAssembler) {
       helperNames, mask:keyParts.codegenMask, sliceMs:4,
       async yieldNow() {
         await yieldToEventLoop();
+        if (beforeTranslate && !signal.aborted) await beforeTranslate(signal);
+        // Recheck cancellation and ownership after every host wait.
         await access();
       }
     });

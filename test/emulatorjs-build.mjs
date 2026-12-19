@@ -212,21 +212,39 @@ test('the mounted planner observes a restore before or after its dynamic import'
   const {pathToFileURL} = await import('node:url');
   const dir = await stageRegions(t);
   writeFileSync(join(dir, 'regions.js'), `
-    export function beginRegionPlan(core) {
-      return {stopWarmup:() => ++core.stops};
+    export function beginRegionPlan(core, busy, prepare, {beforeTranslate}) {
+      core.beforeTranslate = beforeTranslate;
+      return {stopWarmup:() => ++core.stops, metrics:() => ({}), close:() => ++core.closed};
     }
   `);
   const {beginMountedRegions} = await import(pathToFileURL(join(dir, 'mounted-regions.js')));
   for (const epoch of [0, 1]) {
     const resetEvents = new EventTarget();
-    const core = {stops:0, presentation:{stats:{epoch}, resetEvents}};
-    beginMountedRegions(core);
+    const stats = {epoch, appliedEpoch:0, active:true};
+    const core = {stops:0, closed:0, presentation:{stats, resetEvents}};
+    const session = beginMountedRegions(core);
     assert.equal(core.stops, epoch);
     ++core.presentation.stats.epoch;
     resetEvents.dispatchEvent(new Event('change'));
     resetEvents.dispatchEvent(new Event('change'));
     assert.equal(core.stops, 1);
+    const controller = new AbortController();
+    await core.beforeTranslate(controller.signal);
+    assert.equal(session.metrics().translationPacing.pauses, 0);
+    stats.appliedEpoch = stats.epoch;
+    core.AL = {currentCtx:{audioCtx:{state:'running', currentTime:1}, sources:{1:{audioQueue:[]}}}};
+    const pending = core.beforeTranslate(controller.signal);
+    assert.equal(session.metrics().translationPacing.pauses, 1);
+    controller.abort();
+    await pending;
+    session.close();
+    assert.equal(core.closed, 1);
   }
+  const resetEvents = new EventTarget();
+  const core = {stops:0, closed:0, presentation:{stats:{epoch:0}, resetEvents}};
+  beginMountedRegions(core).close();
+  resetEvents.dispatchEvent(new Event('change'));
+  assert.equal(core.stops, 0);
 });
 
 test('the mounted assembler transfers identical modules and distinguishes invalid input from worker failure', async t => {
@@ -310,7 +328,7 @@ test('a delayed module must still match the live core when assembly completes', 
       _DolphinWeb_JitSetRegionsEnabled:() => ++enabled
     };
     const started = Promise.withResolvers(), resume = Promise.withResolvers();
-    const session = beginRegionPlan(core, () => false, () => ({discKey:'test', plan}), options => ({
+    const createAssembler = options => ({
       async assemble(fragments) {
         const {bytes} = assembleRegion(fragments, options);
         started.resolve();
@@ -318,7 +336,8 @@ test('a delayed module must still match the live core when assembly completes', 
         return bytes;
       },
       terminate() { closed = true; }
-    }));
+    });
+    const session = beginRegionPlan(core, () => false, () => ({discKey:'test', plan}), {createAssembler});
     await started.promise;
     if (change === 'bases') core.bases = [2048, 64];
     if (change === 'layout') ++core.layout;

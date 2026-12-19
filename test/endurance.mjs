@@ -254,7 +254,7 @@ function preparationMetrics(page, config) {
     const regions = window.EJS_emulator?.Module?.dolphinRegions?.();
     if (regions?.state !== 'ready') throw Error('Compiler preparation failed');
     const result = {prepareMs:regions.ms, warmed:regions.warmed,
-      assemblyFallback:regions.assemblyFallback};
+      assemblyFallback:regions.assemblyFallback, translationPacing:regions.translationPacing};
     if (target !== undefined) {
       const {functions, entries, codeBytes, declined, invalid, deferred, refused, stale} = regions;
       if (functions?.target !== target) throw Error('Missing region function trial');

@@ -8,7 +8,7 @@ export function regionAssets() {
   const assets = new Map();
   for (const name of ['regions.js', 'region-session.js', 'region-queue.js', 'region-warmup.js', 'region-compiler.js'])
     assets.set(name, readFileSync('browser/' + name));
-  for (const name of ['mounted-regions.js','region-volume.js','region-planner.js'])
+  for (const name of ['mounted-regions.js','region-volume.js','region-planner.js','translation-pacing.js'])
     assets.set(name, readFileSync('emulatorjs/' + name));
   assets.set('region-policy.wasm',
     readFileSync('compiler/target/wasm32-unknown-unknown/release/region_policy.wasm'));
