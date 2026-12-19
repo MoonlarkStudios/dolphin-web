@@ -427,3 +427,13 @@ playback. Compare `audio.restore.passive.early.firstFive`, `nextTen` and
 `full` separately. The fixed windows exclude timer overshoot. Check the
 later interval for displaced gaps and compare the time to readiness.
 A silent scheduled buffer still provides coverage.
+
+Use `early.baselineMs` and `early.untilPlayback` to check the entire
+interval from acknowledgement until the input test begins. The portion
+between 15 seconds and that baseline is `early.after15`, or null for an
+exact boundary. Compare `early.first45` across arms to catch a stall moved
+into gameplay. Exclude a null result from equal-duration comparisons.
+Check `restored.regionCounts` for equivalent work and
+`restored.translationPacing` for actual exposure. These counters record
+timer waits and elapsed time. They cannot establish audible output or
+time to first input in an embedding application.

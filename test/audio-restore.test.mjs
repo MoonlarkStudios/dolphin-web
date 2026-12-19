@@ -588,6 +588,13 @@ test('early restore includes both sides of the five-second boundary and excludes
   assert.equal(passive.early.firstFive.uncoveredMs, 1000);
   assert.equal(passive.early.nextTen.uncoveredMs, 2000);
   assert.equal(passive.early.full.uncoveredMs, 3000);
+  assert.equal(passive.early.baselineMs, 15250);
+  assert.equal(passive.early.untilPlayback.uncoveredMs, 3250);
+  assert.equal(passive.early.after15.uncoveredMs, 250);
+  assert.equal(passive.early.first45.uncoveredMs, 3250);
+  const short = {...raw, to:44.9};
+  const partial = audioCoverage({from:15.25, to:44.9, intervals:schedule});
+  assert.equal(audioRestoreReport(short, partial, 'early').passive.early.first45, null);
   raw.prefix.end = 14.999;
   assert.throws(() => audioRestoreReport(raw, audio, 'early'), /Invalid passive/);
 });

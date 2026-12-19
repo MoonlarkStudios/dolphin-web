@@ -184,7 +184,7 @@ export function audioRestoreReport(sample, audio, mode) {
   };
 }
 
-function passiveReport({start, from, events, intervals, prefix}, afterAck, mode) {
+function passiveReport({start, from, to, events, intervals, prefix}, afterAck, mode) {
   const {ack, end, loadReturnMs, loadAckMs, producer, fields} = prefix;
   if (!(start <= ack && ack + prefixSeconds(mode) <= end && end <= from) ||
       ![loadReturnMs, loadAckMs].every(value => Number.isFinite(value) && value >= 0) ||
@@ -203,7 +203,13 @@ function passiveReport({start, from, events, intervals, prefix}, afterAck, mode)
   const early = mode === 'early' && {
     firstFive:audioCoverage({from:ack, to:ack + 5, intervals}),
     nextTen:audioCoverage({from:ack + 5, to:ack + 15, intervals}),
-    full:audioCoverage({from:ack, to:ack + 15, intervals})
+    full:audioCoverage({from:ack, to:ack + 15, intervals}),
+    baselineMs:ms(from - ack),
+    untilPlayback:audioCoverage({from:ack, to:from, intervals}),
+    after15:from > ack + 15 ? audioCoverage({from:ack + 15, to:from, intervals}) : null,
+    // Compare equal lengths even when one arm takes longer to reach
+    // readiness. Report a short clock explicitly instead of extrapolating.
+    first45:to >= ack + 45 ? audioCoverage({from:ack, to:ack + 45, intervals}) : null
   };
   const {leadP05Ms, leadP50Ms, leadP95Ms} = coverage;
   return {ackMs:ms(ack - start), uncoveredMs:coverage.uncoveredMs, worstGapMs:coverage.worstGapMs,

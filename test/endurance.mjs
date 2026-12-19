@@ -253,12 +253,13 @@ function preparationMetrics(page, config) {
   return page.evaluate(target => {
     const regions = window.EJS_emulator?.Module?.dolphinRegions?.();
     if (regions?.state !== 'ready') throw Error('Compiler preparation failed');
-    const result = {prepareMs:regions.ms, warmed:regions.warmed,
+    const {functions, entries, codeBytes, declined, invalid, deferred, refused, stale} = regions;
+    const regionCounts = {entries, codeBytes, declined, invalid, deferred, refused, stale};
+    const result = {prepareMs:regions.ms, warmed:regions.warmed, regionCounts,
       assemblyFallback:regions.assemblyFallback, translationPacing:regions.translationPacing};
     if (target !== undefined) {
-      const {functions, entries, codeBytes, declined, invalid, deferred, refused, stale} = regions;
       if (functions?.target !== target) throw Error('Missing region function trial');
-      result.regionFunctions = {...functions, entries, codeBytes, declined, invalid, deferred, refused, stale};
+      result.regionFunctions = {...functions, ...regionCounts};
     }
     return result;
   }, config.functionBytes);
