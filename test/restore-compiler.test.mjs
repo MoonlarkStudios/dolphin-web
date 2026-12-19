@@ -15,12 +15,14 @@ test('restore compiler counts thread CPU time inside marks, ignoring enclosing a
     {...task, ts:500, dur:500}, {...task, name:'wasm.ExecuteCompilationUnits'}]});
   trace.collect({value:[begin, {...task, ts:900}, {...task, ts:2000}, {...task, tdur:4600},
     {...task, name:'wasm.CompileLazy', tdur:undefined}, {...task, name:'wasm.SyncCompile', tdur:400}]});
-  assert.deepEqual(trace.finish(), {
+  let bounds;
+  assert.deepEqual(trace.finish(window => { bounds = window; }), {
     elapsedMs:7,
     topTier:{completed:2, crossing:2, missingClock:0, cpuMs:9.7},
     lazy:{completed:1, crossing:0, missingClock:1, cpuMs:null},
     sync:{completed:1, crossing:0, missingClock:0, cpuMs:0.4}
   });
+  assert.deepEqual([bounds.start.ts, bounds.end.ts], [1000, 8000]);
 });
 
 test('rejects missing, duplicate, cross-process or reversed markers and invalid tasks', () => {

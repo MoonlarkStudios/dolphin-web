@@ -219,3 +219,177 @@ Changing execution changes guest progress and the work reached in five
 seconds. The comparison measures sensitivity to region dispatch. It cannot
 assign individual Chromium compiler batches to modules. Check the following
 gameplay window for deferred costs. Use an ordinary run for qualification.
+
+## Compare generated Wasm function sizes
+
+Set the [endurance inputs](endurance.md) first. Use separate Chromium
+launches with the same checkpoint, browser, package, CPU affinity and
+duration. Reverse the order on a repeat. For an unprofiled comparison,
+omit `ENDURANCE_RESTORE_PROFILE` in both arms.
+
+```sh
+for bytes in 0 24000; do
+  ENDURANCE_SECONDS=30 ENDURANCE_AUDIO_TRACE=fields \
+    ENDURANCE_RESTORE_PROFILE=1 ENDURANCE_FUNCTION_BYTES="$bytes" \
+    node test/endurance.mjs > "/private/functions-$bytes.jsonl"
+done
+```
+
+An unset target serves the ordinary package. Explicit zero runs the
+instrumented control with the default formation. Values from 1 to 96000
+request a fragment body size in bytes through the pinned translator.
+The harness changes only the region adapter served on loopback. It passes
+the same target into the module key. The verified package remains intact.
+`start.manifestSha256` identifies the input package and
+`start.regionAdapterSha256` identifies the experimental response.
+These runs cannot qualify a release. Leave `ENDURANCE_RESTORE_REGIONS`
+unset to retain cross-region dispatch and normal guarded activation.
+
+Read `restored.regionFunctions` alongside `prepareMs`, `modules` and
+`warmed`. The harness reads body lengths from the queued Wasm code
+sections once during preparation. It reports the number of fragments,
+their nearest-rank `p95` and `max` sizes, and the largest dispatcher
+separately. `codeBytes` counts complete modules. A single oversized first
+block can survive the target. `aboveTarget` counts surviving exceptions
+and is null in the control. The translator can leave oversized continuation
+blocks as exits. `budgetRefused` counts refusals under the continuation
+budget and excludes those oversized blocks.
+
+Compare queued `entries`, module counts and refusals before interpreting
+a size reduction. Lost entries can move work into other execution paths.
+Equal counts cannot prove identical guest coverage. Check `window.chained`
+per emulated second, speed, motion and both audio intervals. A positive
+transfer count proves some handoffs succeeded. The separate
+`npm run test:region-continue` CPU differential checks specific entry sets,
+taken branches, return state and invalidation against the interpreter.
+
+## Split previously discovered blocks
+
+Build the [regular worker](../emulatorjs/README.md) first. Keep its
+frontend response file and objects in place. With the same toolchain
+and source pins, run the following from the repository root.
+
+```sh
+npm run build:browser-dispatch -- region-xer region-rfi region-continue region-split
+npm run test:region-rfi
+npm run test:region-continue
+node test/region-fe-oracle.mjs --split
+node test/region-fe-oracle.mjs --split --no-fprf
+export PATH="$DOLPHIN_SOURCE/.tools/python/bin:$DOLPHIN_SOURCE/.tools/emsdk/upstream/emscripten:$PATH"
+cmake --build libretro-build/cmake --target dolphin_split_worker
+node test/region-split/package.mjs
+```
+
+Set the [endurance inputs](endurance.md) and choose the same CPU affinity
+for each launch. Leave `ENDURANCE_FUNCTION_BYTES` and
+`ENDURANCE_RESTORE_REGIONS` unset. Reverse the order on a repeat.
+
+```sh
+for bytes in 0 24000; do
+  ENDURANCE_SECONDS=30 ENDURANCE_AUDIO_TRACE=passive ENDURANCE_SPLIT_BYTES="$bytes" \
+    node test/endurance.mjs > "/private/split-$bytes.jsonl"
+done
+```
+
+Both arms load the same test-only RetroArch archive in place of the
+bundle archive. `start.split` identifies the trial. Check
+`probeArchiveSha256` for the paired worker, `manifestSha256` for the
+input package, and `probeTranslatorSha256` and `regionAdapterSha256` for
+the loopback modules. These runs do not qualify a player build.
+
+Zero runs ordinary translation on the probe. A target from 1 to 96000
+bytes asks the native emitter to group adjacent blocks in discovery
+order. The original logical body still determines continuation budgets
+and entry claims. Only then does the assembler substitute smaller Wasm
+functions. If another member claimed any entries, the original body
+remains in place. The target is an estimate. The exit code and dispatch
+table change with each grouping, and individual blocks remain intact.
+
+Each split reuses the block expressions from one discovery and lowering
+pass. The probe pays for both the logical body and the extra function
+wrappers. The ordinary translator can still retry oversized continuations.
+The CPU checks compare the unsplit translation byte for byte and test
+fragment ownership, nested calls, both branch outcomes, budget exits,
+FPU refusal and invalidation against the interpreter.
+
+`restored.regionFunctions.splits` records logical and physical body counts,
+expanded fragments, trimmed fallbacks and the largest module by body
+count. Compare these with queued entries, continuation refusals and
+successful transfers per guest second. Check preparation time and both
+audio intervals. For a separate Chromium compiler trace use
+`ENDURANCE_AUDIO_TRACE=fields ENDURANCE_RESTORE_PROFILE=1`.
+
+## Sample the guest worker during restore
+
+After packaging the split worker, add these variables to a split trial.
+
+```sh
+ENDURANCE_DISPATCH_PROFILE=1 ENDURANCE_RESTORE_PROFILE=1 ENDURANCE_AUDIO_TRACE=fields \
+  ENDURANCE_SPLIT_BYTES=0 ENDURANCE_SECONDS=30 node test/endurance.mjs
+```
+
+Use a fresh browser per arm. The profiler checks the probe archive and
+symbol map against the same package receipt. A short sample identifies
+one local CPU worker by its Dolphin execution loop. A second sample runs
+across restore. Only samples inside the compiler trace's five-second
+window, starting at the presentation reset acknowledgement, count.
+
+`restored.dispatch.counts` partitions wall-clock samples by leaf. Divide
+by `samples - counts.outside` for shares inside the guest loop. The
+generated code buckets distinguish the external dispatcher, internal
+dispatcher, exit stub and fragment bodies. Core leaves distinguish block
+execution, cache lookup, region chaining and slow lookup. Inlining can
+fold several operations into one leaf. Anonymous Wasm functions have
+their own bucket because module-local indices can overlap. The page's
+markers supply no CPU clock for this worker. Do not convert sample shares
+to CPU milliseconds or treat the profiled launch as ordinary gameplay.
+
+## Select functions seen just after restore
+
+Use one four-core training launch per scene, followed by fresh browser
+launches for each comparison. Keep the disc, save, bundle and worker
+fixed. Set the ordinary [endurance inputs](endurance.md) first. Choose
+a new output path outside the checkout in a private directory.
+
+```sh
+export ENDURANCE_SECONDS=30 ENDURANCE_SEGMENT_SECONDS=30
+plan="$private/restore.plan"
+ENDURANCE_AUDIO_TRACE=fields ENDURANCE_RESTORE_PROFILE=1 ENDURANCE_DISPATCH_PROFILE=1 \
+  ENDURANCE_SPLIT_BYTES=0 ENDURANCE_SPLIT_RECORD="$plan" \
+  taskset -c 2-5 node test/endurance.mjs
+for mode in none sampled all; do
+  ENDURANCE_AUDIO_TRACE=passive ENDURANCE_SPLIT_BYTES=24000 \
+    ENDURANCE_SPLIT_PLAN="$plan" ENDURANCE_SPLIT_POLICY="$mode" \
+    taskset -c 2,3 node test/endurance.mjs
+done
+```
+
+Adjust the affinity to the machine. Repeat with four cores and reverse
+the order on a second pass. For separate profiled comparisons, use the
+same three policies with the tracing variables from the training run.
+Keep the record variable unset during replay.
+
+Training selects every distinct named guest fragment on sampled stacks
+inside Dolphin's execution loop, including callers of helpers. This is
+a sample of one scene. It can miss briefly executed code. The dispatch
+report counts only the leaf of each sample. The private plan contains
+sorted logical positions and a digest binding the probe archive, disc
+key, ordered logical groups, entry ownership, code lengths and admitted
+member information. No raw addresses, names or guest code are exported.
+A different save with the same roster can use the same plan. Check the
+save independently for matched comparisons.
+
+All three policies pay the same native translation cost, including
+generating alternative bodies. At assembly, `none` keeps all logical
+functions, `sampled` expands only sampled functions with intact entry
+ownership, and `all` expands every eligible function. Trimmed claims keep
+the original body in all three. A mismatch during preparation prevents
+the session from enabling regions. The ordinary zero-byte control omits
+the extra native emission and is a different baseline.
+
+Require the recording's `restored.planSha256` to match `start.planSha256`
+on each replay. Compare `restored.regionFunctions.selection` for requested,
+eligible and sampled counts and `splits.expanded` for actual substitutions.
+Reject missing windows and check transfer rates alongside audio coverage
+and guest speed. These policies are private tests of the same scene. They
+do not learn or store a profile in the shipped browser player.

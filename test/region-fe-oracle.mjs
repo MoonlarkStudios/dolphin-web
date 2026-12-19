@@ -10,6 +10,8 @@ import {checkReturns} from './region-return-cases.mjs';
 import {checkRfi} from './region-rfi-cases.mjs';
 import {checkUnmatched} from './region-unmatched-cases.mjs';
 import {checkContinuation} from './region-continuation-cases.mjs';
+import {checkFunctionCap} from './region-function-cases.mjs';
+import {checkSplitOracle} from './region-split/oracle.mjs';
 import {checkGather} from './region-gather-cases.mjs';
 import {pairedInstaller} from './region-pair.mjs';
 
@@ -19,6 +21,7 @@ const comparisons = new Map([
   ['--xer', {names:['region-msr','region-xer'], label:'XER', check:checkXer}],
   ['--returns', {names:['region-xer','region-returns'], label:'returns', check:checkReturns}],
   ['--rfi', {names:['region-xer','region-rfi'], label:'RFI', check:checkRfi}],
+  ['--split', {names:['region-rfi','region-split'], label:'split', check:checkContinuation}],
   ['--continue', {names:['region-rfi','region-continue'], label:'continuation', check:checkContinuation}],
   ['--unmatched', {names:['region-rfi','region-unmatched'], label:'unmatched', check:checkUnmatched}]
 ]);
@@ -281,6 +284,11 @@ if (check) {
   const pair = sharedCompiler && pairedInstaller({baseline, core, compile, install, regionHeapOfBytes, patchRegionHeap});
   check({baseline, core, mask, modes, pc, state, compile, compare, install, checkNested, makeRng, randomState, pair});
 }
-if (check === checkContinuation) checkGather({baseline, core, state, compile, compare, pc});
+if (check === checkContinuation) {
+  await checkFunctionCap({core, pc, state, compare, compile, install, upstream, mask:current.codegen});
+  if (args[0] === '--split')
+    await checkSplitOracle({core, pc, state, compare, install, source, upstream, mask:current.codegen});
+  checkGather({baseline, core, state, compile, compare, pc});
+}
 console.log(trials, 'region ' + label, 'trials matched, fprf=' + fprf);
 assert.ok(probes.equals(verifyProbeSet(names)), 'Probes changed during the oracle run');

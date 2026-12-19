@@ -85,6 +85,28 @@ add_msr_probe(region-returns DOLPHIN_GUEST_REGION_XER=1 DOLPHIN_GUEST_REGION_RET
 add_msr_probe(region-rfi DOLPHIN_GUEST_REGION_XER=1 DOLPHIN_GUEST_REGION_RFI=1)
 add_msr_probe(region-continue DOLPHIN_GUEST_REGION_XER=1 DOLPHIN_GUEST_REGION_RFI=1 DOLPHIN_GUEST_REGION_CONTINUE=1)
 target_sources(dolphin_browser_region-continue PRIVATE "${RETRO_ROOT}/test/gather-oracle.cpp")
+
+# Only the split oracle and the dedicated test worker get the split
+# translator. The staged source used for release links stays untouched.
+function(add_split_probes)
+  set(dir "libretro-build/region-split")
+  set(patch "${RETRO_ROOT}/test/region-split/CachedInterpreter.cpp.patch")
+  set(split "${RETRO_ROOT}/${dir}/CachedInterpreter.cpp")
+  add_custom_command(OUTPUT "${split}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${interpreter}" "${split}"
+    COMMAND git apply --no-index --whitespace=error-all "--directory=${dir}" "${patch}"
+    DEPENDS "${interpreter}" "${patch}" WORKING_DIRECTORY "${RETRO_ROOT}" VERBATIM)
+  set(interpreter "${split}")
+  add_msr_probe(region-split DOLPHIN_GUEST_REGION_XER=1 DOLPHIN_GUEST_REGION_RFI=1 DOLPHIN_GUEST_REGION_CONTINUE=1)
+  target_sources(dolphin_browser_region-split PRIVATE "${RETRO_ROOT}/test/gather-oracle.cpp")
+  add_retroarch(dolphin_split_worker "${RETRO_ROOT}/${dir}" "${frontend}" "${entrypoint}" "${split}" ${sources})
+  target_compile_definitions(dolphin_split_worker PRIVATE DOLPHIN_WEB_REGION_RUNTIME=1)
+  target_include_directories(dolphin_split_worker PRIVATE "${RETRO_ROOT}/compiler/runtime")
+  target_compile_options(dolphin_split_worker PRIVATE
+    -UDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH -DDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH=1)
+endfunction()
+add_split_probes()
 add_msr_probe(region-unmatched DOLPHIN_GUEST_REGION_XER=1 DOLPHIN_GUEST_REGION_RFI=1 DOLPHIN_GUEST_REGION_UNMATCHED=1)
 # Keep the interrupt and MMIO probes out of all timed binaries.
 set(vi_probe "${guest}/VideoInterface.cpp" "${guest}/PixelEngine.cpp")
