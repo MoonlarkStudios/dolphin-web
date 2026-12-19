@@ -10,6 +10,7 @@ import {checkReturns} from './region-return-cases.mjs';
 import {checkRfi} from './region-rfi-cases.mjs';
 import {checkUnmatched} from './region-unmatched-cases.mjs';
 import {checkContinuation} from './region-continuation-cases.mjs';
+import {checkFunctionCap} from './region-function-cases.mjs';
 import {checkGather} from './region-gather-cases.mjs';
 import {pairedInstaller} from './region-pair.mjs';
 
@@ -281,6 +282,9 @@ if (check) {
   const pair = sharedCompiler && pairedInstaller({baseline, core, compile, install, regionHeapOfBytes, patchRegionHeap});
   check({baseline, core, mask, modes, pc, state, compile, compare, install, checkNested, makeRng, randomState, pair});
 }
-if (check === checkContinuation) checkGather({baseline, core, state, compile, compare, pc});
+if (check === checkContinuation) {
+  await checkFunctionCap({core, pc, state, compare, compile, install, upstream, mask:current.codegen});
+  checkGather({baseline, core, state, compile, compare, pc});
+}
 console.log(trials, 'region ' + label, 'trials matched, fprf=' + fprf);
 assert.ok(probes.equals(verifyProbeSet(names)), 'Probes changed during the oracle run');
