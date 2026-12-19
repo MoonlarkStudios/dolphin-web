@@ -211,3 +211,21 @@ harness relative to disc selection. Compare it with `booted.bootMs`.
 The compiler stage overlaps live execution. The stage alone cannot
 establish which code generated the command. Dolphin can suppress later
 alerts for the session, so a single report is a lower bound.
+
+## Audio while the compiler prepares regions
+
+Set `ENDURANCE_STARTUP_AUDIO=1` to observe the page from just after the
+Running caption to the harness's first observation of compiler readiness.
+This adds a `startup` event. It does not hold a restore to fill the sample.
+The existing readiness poll can add up to one polling interval plus page
+delays. Use `restored.prepareMs` for the compiler's own elapsed time.
+
+Compare `firstThree` for a fixed three seconds on the audio clock. It is
+null if preparation was observed to finish sooner. `whole` covers the
+entire observed interval. Compare percentages as well as totals because
+these windows can differ in length. The `audio` object reports the usual
+Web Audio coverage and lead. The `submissions` and `frames` objects
+describe OpenAL queue submissions and page animation callbacks. Both
+include the intervals from the start to the first event and from the last
+event to the end. `over50` counts intervals over 50 ms. Animation callbacks
+cannot establish how many new pictures reached the display.

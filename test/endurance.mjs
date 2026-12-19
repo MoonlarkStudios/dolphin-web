@@ -14,6 +14,7 @@ import {functionTarget, functionTrial} from './region-function-trial.mjs';
 import {planDigest, savePlan, splitStudy, studyInput} from './region-split/study.mjs';
 import {profileDispatch} from './region-split/dispatch.mjs';
 import {armRegionTrial} from './restore-region-trial.mjs';
+import {observeStartup, startupReport} from './startup-audio.mjs';
 import {observeDisplay} from './endurance-display.mjs';
 
 function toggle(name, value = '0') {
@@ -23,7 +24,7 @@ function toggle(name, value = '0') {
 
 export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUNDLE:bundle,
   ENDURANCE_CPU_THREAD:thread, ENDURANCE_GPU_IDLE:gpuIdle, ENDURANCE_SYNC_ON_IDLE:sync,
-  ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace, ENDURANCE_RESTORE_PROFILE:profile,
+  ENDURANCE_STARTUP_AUDIO:startup, ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace, ENDURANCE_RESTORE_PROFILE:profile,
   ENDURANCE_RESTORE_REGIONS:regions, ENDURANCE_FUNCTION_BYTES:target, ENDURANCE_SPLIT_BYTES:split,
   ENDURANCE_DISPATCH_PROFILE:dispatch, ENDURANCE_SPLIT_RECORD:record,
   ENDURANCE_SPLIT_PLAN:plan, ENDURANCE_SPLIT_POLICY:policy,
@@ -58,6 +59,7 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
       cpuThread:thread === undefined ? undefined : toggle('ENDURANCE_CPU_THREAD', thread),
       syncOnIdle:sync === undefined ? undefined : toggle('ENDURANCE_SYNC_ON_IDLE', sync)}),
     display:toggle('ENDURANCE_DISPLAY', display),
+    startupAudio:toggle('ENDURANCE_STARTUP_AUDIO', startup),
     audioTrace:usesAudioPrefix(audioTrace) ? audioTrace : audioTrace === '1'};
 }
 
@@ -222,6 +224,7 @@ async function run(browser, url, config, emit, diagnostic) {
     null, {timeout:90000});
   if (await page.locator('output').textContent() !== 'Running') throw Error('Worker startup failed');
   const bootMs = Math.round(performance.now() - launch);
+  if (config.startupAudio) await page.evaluate(observeStartup);
   const activeSync = await page.evaluate(checkWorkerBoot, trial);
   if (syncOnIdle !== undefined && activeSync !== syncOnIdle) throw Error('SyncOnSkipIdle mismatch');
   emit({event:'booted', bootMs, syncOnIdle:activeSync});
@@ -230,6 +233,8 @@ async function run(browser, url, config, emit, diagnostic) {
     const state = window.EJS_emulator?.Module?.dolphinRegions?.()?.state;
     return (state && state !== 'preparing') || window.EJS_emulator?.failedToStart;
   }, null, {timeout:180000, polling:500});
+  if (config.startupAudio)
+    emit({event:'startup', ...startupReport(await page.evaluate(() => window.finishStartup()))});
   const playback = (seconds, report, segment) => {
     diagnostic.segment = segment;
     return playFromSave({page, config, diagnostic, memory, verify}, seconds, report);
@@ -334,6 +339,7 @@ async function main() {
       ...(config.cpuThread !== undefined && {cpuThreadRequested:config.cpuThread}),
       ...(config.gpuSpinUs !== undefined && {gpuSpinUsRequested:config.gpuSpinUs}),
       ...(config.syncOnIdle !== undefined && {syncOnIdleRequested:config.syncOnIdle}),
+      ...(config.startupAudio && {startupAudio:true}),
       ...(config.display && {display:true}),
       ...(config.restoreProfile && {restoreProfile:true}),
       ...(config.restoreRegions !== undefined && {restoreRegions:config.restoreRegions}),

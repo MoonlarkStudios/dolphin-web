@@ -34,10 +34,12 @@ function armPassivePrefix({count, fields, marks}) {
   const {resetEvents, stats} = presentation;
   const clock = AL.currentCtx.audioCtx;
   const epoch = stats.epoch + 1;
+  let loadStart, loadAckMs;
   let ack, counters, before, interrupted = false;
   const snapshot = () => Array.from({length:count}, (_, i) => Atomics.load(counters, i + 1));
   function changed() {
-    if (ack !== undefined || stats.epoch !== epoch || stats.appliedEpoch !== epoch) return;
+    if (loadStart === undefined || ack !== undefined || stats.epoch !== epoch || stats.appliedEpoch !== epoch) return;
+    loadAckMs = performance.now() - loadStart;
     ack = clock.currentTime;
     if (marks) performance.mark(marks.start);
     if (counters) before = trace?.ack(ack) ?? snapshot();
@@ -61,7 +63,10 @@ function armPassivePrefix({count, fields, marks}) {
         if (Atomics.load(counters, 0) !== 2) throw Error('Unexpected producer counter version');
       }
       if (fields) trace.begin(snapshot);
+      // Include synchronous work before the audio reset. The event can arrive during the call.
+      loadStart = performance.now();
       const deadline = restore();
+      const loadReturnMs = performance.now() - loadStart;
       for (;;) {
         const left = deadline - performance.now();
         if (interrupted || document.hidden || !stats.active || stats.epoch > epoch ||
@@ -70,7 +75,7 @@ function armPassivePrefix({count, fields, marks}) {
         const end = clock.currentTime;
         if (ack !== undefined && end >= ack + 5) {
           if (marks) performance.mark(marks.end);
-          const prefix = {ack, end};
+          const prefix = {ack, end, loadReturnMs, loadAckMs};
           if (counters) prefix.producer = snapshot().map((word, i) => (word - before[i]) >>> 0);
           if (fields) prefix.fields = trace.finish(end);
           const {finishAudioRestore} = window;
@@ -154,11 +159,13 @@ export function audioRestoreReport(sample, audio, mode) {
   const startupGapMs = gap(start, from);
   const trace = summarizeRefillTrace(events, intervals, start, from, to);
   checkRefillTrace({startupGapMs, trace}, audio, true);
-  let first = Infinity, signal = Infinity;
+  let first = Infinity, signal = Infinity, afterAck = Infinity;
   for (const item of intervals) {
     if (item.end <= item.at || item.at >= to) continue;
     first = Math.min(first, item.at);
-    if (item.signal) signal = Math.min(signal, item.at);
+    if (!item.signal) continue;
+    signal = Math.min(signal, item.at);
+    if (prefix && item.end > prefix.ack) afterAck = Math.min(afterAck, Math.max(item.at, prefix.ack));
   }
   if (!Number.isFinite(signal)) throw Error('No restore audio signal');
   return {
@@ -166,12 +173,14 @@ export function audioRestoreReport(sample, audio, mode) {
     firstSecondGapMs:gap(from, from + 1),
     nextFourSecondsGapMs:gap(from + 1, from + 5),
     remainingGapMs:gap(from + 5, to),
-    ...trace, ...(prefix && {passive:passiveReport(sample)})
+    ...trace, ...(prefix && {passive:passiveReport(sample, afterAck)})
   };
 }
 
-function passiveReport({start, from, events, intervals, prefix:{ack, end, producer, fields}}) {
+function passiveReport({start, from, events, intervals, prefix}, afterAck) {
+  const {ack, end, loadReturnMs, loadAckMs, producer, fields} = prefix;
   if (!(start <= ack && ack + 5 <= end && end <= from) ||
+      ![loadReturnMs, loadAckMs].every(value => Number.isFinite(value) && value >= 0) ||
       events.fences.some(fence => fence.at < end && fence.end > ack))
     throw Error('Invalid passive audio interval or overlapping worker fence');
   if (producer && (!Array.isArray(producer) || producer.length !== producerKeys.length ||
@@ -182,7 +191,12 @@ function passiveReport({start, from, events, intervals, prefix:{ack, end, produc
     {start, ack, end, gap:largestAudioGap(events, intervals, ack, end)});
   if (detail && (detail.largestGap?.durationMs ?? 0) !== coverage.worstGapMs)
     throw Error('VI gap and audio coverage disagree');
+  const {leadP05Ms, leadP50Ms, leadP95Ms} = coverage;
   return {ackMs:ms(ack - start), uncoveredMs:coverage.uncoveredMs, worstGapMs:coverage.worstGapMs,
+    loadReturnMs:Math.round(loadReturnMs * 100) / 100, loadAckMs:Math.round(loadAckMs * 100) / 100,
+    // A signal-bearing buffer may straddle acknowledgement or first appear during gameplay.
+    firstSignalMs:Number.isFinite(afterAck) ? ms(afterAck - ack) : null,
+    leadP05Ms, leadP50Ms, leadP95Ms,
     gapsOver1Ms:coverage.gapsOver1Ms, nonSilent:coverage.nonSilent, ...gameplay,
     ...(producer && {producer:Object.fromEntries(producerKeys.map((key, i) => [key, producer[i]]))}),
     ...detail};

@@ -9,7 +9,7 @@ import {audioCoverage} from './audio-schedule.mjs';
 
 const origin = 1700000000000;
 
-function player() {
+function player(now) {
   const clock = Object.assign(new EventTarget(), {currentTime:0, state:'running'});
   const document = new EventTarget();
   const source = {id:1, bufQueue:[{id:0}], bufsProcessed:0, audioQueue:[]};
@@ -27,7 +27,7 @@ function player() {
   const page = {
     async evaluate(fn, arg) {
       runInNewContext('(' + fn + ')(arg)', {window, arg, document, SharedArrayBuffer,
-        performance:{timeOrigin:origin, now:() => clock.currentTime * 1000,
+        performance:{timeOrigin:origin, now:now ?? (() => clock.currentTime * 1000),
           mark(name) { marks.push([name, clock.currentTime]); }},
         setTimeout(cb, ms) { clock.currentTime += ms / 1000; cb(); },
         requestAnimationFrame(cb) { frame = cb; return 7; },
@@ -125,18 +125,26 @@ test('release diagnostics reject evidence mismatched to the window and invalid s
 });
 
 test('passive timing uses the acknowledgement event and excludes the subsequent native checks', async () => {
-  const {page, clock, window, stats, presentation, timer, packet, schedule, document, core} = player();
+  let wall = 100;
+  const {page, clock, window, stats, presentation, timer, packet, schedule, document, core} = player(() => wall);
   await observeAudioRestore(page, 'passive');
-  presentation.reset();
-  presentation.resetEvents.dispatchEvent(new Event('change')); // accepted only
-  clock.currentTime = .125;
-  stats.appliedEpoch = 1;
-  presentation.resetEvents.dispatchEvent(new Event('change'));
-  packet(.125, .625);
-  timer(.70);
-  timer(.725);
-  packet(1.125, 5.125);
-  await window.restoreWithAudioPrefix(() => 30000);
+  await window.restoreWithAudioPrefix(() => {
+    wall += 75; // load work before the reset, invisible on the audio clock
+    presentation.reset();
+    presentation.resetEvents.dispatchEvent(new Event('change')); // accepted only
+    queueMicrotask(() => {
+      wall += 140;
+      clock.currentTime = .125;
+      stats.appliedEpoch = 1;
+      presentation.resetEvents.dispatchEvent(new Event('change'));
+      wall += 600; // delayed observation must not inflate the acknowledgement
+      packet(.125, .625);
+      timer(.70);
+      timer(.725);
+      packet(1.125, 5.125);
+    });
+    return 30000;
+  });
   assert.equal(clock.currentTime, 5.125);
   assert.equal(window.restoreWithAudioPrefix, undefined);
   assert.equal(getEventListeners(presentation.resetEvents, 'change').length, 0);
@@ -158,12 +166,15 @@ test('passive timing uses the acknowledgement event and excludes the subsequent 
   assert.equal(report.startupGapMs, 1000);
   assert.equal(report.startup.fences.generationMs, 375);
   assert.equal(report.passive.ackMs, 125);
+  assert.equal(report.passive.loadReturnMs, 75);
+  assert.equal(report.passive.loadAckMs, 215);
   assert.equal(report.passive.durationMs, 5000);
   assert.equal(report.passive.uncoveredMs, 500);
   assert.equal(report.passive.emptyNoPollMs, 25);
   assert.equal(report.passive.fences.count, 0);
   assert.throws(() => audioRestoreReport(raw, audio), /passive/);
-  for (const prefix of [undefined, {ack:.125, end:5.124}, {ack:.125, end:5.126}])
+  for (const prefix of [undefined, {...raw.prefix, end:5.124}, {...raw.prefix, end:5.126},
+    {...raw.prefix, loadReturnMs:-1}, {...raw.prefix, loadAckMs:NaN}])
     assert.throws(() => audioRestoreReport({...raw, prefix}, audio, 'passive'), /passive/);
 });
 
@@ -176,13 +187,15 @@ test('passive timing requires an event, a stable page and an uninterrupted audio
   ]) {
     const p = player();
     await observeAudioRestore(p.page, 'passive');
-    p.presentation.reset();
-    p.stats.appliedEpoch = 1;
-    if (interrupt) {
-      p.presentation.resetEvents.dispatchEvent(new Event('change'));
-      interrupt(p);
-    }
-    await assert.rejects(p.window.restoreWithAudioPrefix(() => interrupt ? 30000 : 100), /interrupted/);
+    await assert.rejects(p.window.restoreWithAudioPrefix(() => {
+      p.presentation.reset();
+      p.stats.appliedEpoch = 1;
+      if (interrupt) {
+        p.presentation.resetEvents.dispatchEvent(new Event('change'));
+        interrupt(p);
+      }
+      return interrupt ? 30000 : 100;
+    }), /interrupted/);
     assert.equal(getEventListeners(p.presentation.resetEvents, 'change').length, 0);
     assert.equal(p.window.restoreWithAudioPrefix, undefined);
   }
@@ -234,6 +247,8 @@ test('producer captures only the passive interval and unwraps independent v2 cou
   const audio = audioCoverage({from:5.125, to:35.125, intervals:schedule});
   const {passive} = audioRestoreReport(raw, audio, 'producer');
   assert.equal(passive.durationMs, 5000);
+  assert.equal(passive.loadAckMs, 125); // synchronous event during the load
+  assert.equal(passive.loadReturnMs, 250);
   assert.equal(passive.fences.count, 0);
   assert.deepEqual(passive.producer, {
     texLoads:1, texBytes:2, texDecodeUs:3, texCopyPushUs:4, shaderCompiles:5,
@@ -370,6 +385,32 @@ async function fieldCapture() {
   const audio = audioCoverage({from:5.125, to:35.125, intervals:schedule});
   return {raw, audio};
 }
+
+test('passive lead is windowed but a late signal can arrive during gameplay', async () => {
+  const {raw} = await fieldCapture();
+  const report = () => audioRestoreReport(raw, audioCoverage(raw), 'fields').passive;
+  raw.intervals.splice(0, 2,
+    {at:.10, end:.125, queued:.10, signal:true}, // ends at acknowledgement
+    {at:.12, end:.14, queued:.11, signal:true}, // straddles acknowledgement
+    {at:.15, end:.15, queued:.13, signal:true}, // cancelled
+    {at:.18, end:.22, queued:.14, signal:false},
+    {at:.50, end:5.125, queued:.48, signal:false});
+  const passive = report();
+  assert.equal(passive.firstSignalMs, 0);
+  assert.equal(passive.nonSilent, 1);
+  assert.deepEqual([passive.leadP05Ms, passive.leadP50Ms, passive.leadP95Ms], [10, 20, 40]);
+
+  raw.intervals[1].signal = false;
+  const playback = raw.intervals.at(-1);
+  playback.at = 5.5;
+  playback.queued = 5.4;
+  const late = report();
+  assert.equal(late.nonSilent, 0);
+  assert.equal(late.firstSignalMs, 5375);
+  assert.equal(late.leadP95Ms, 40);
+  playback.signal = false;
+  assert.equal(report().firstSignalMs, null);
+});
 
 test('fields align scanouts around acknowledgement, shared brackets and wrapping counters', async () => {
   const {raw, audio} = await fieldCapture();

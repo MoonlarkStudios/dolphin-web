@@ -393,3 +393,18 @@ eligible and sampled counts and `splits.expanded` for actual substitutions.
 Reject missing windows and check transfer rates alongside audio coverage
 and guest speed. These policies are private tests of the same scene. They
 do not learn or store a profile in the shipped browser player.
+
+## Check for hidden startup delays
+
+In passive and field observations, `audio.restore.passive.loadReturnMs` and
+`loadAckMs` use wall time from entry to the save-load callback. The
+presentation reset acknowledgement can occur before the callback returns.
+The existing `ackMs` uses the audio clock and starts at the driver reset.
+
+`passive.firstSignalMs` measures time from acknowledgement to a scheduled
+signal-bearing buffer. It is zero if a buffer straddles acknowledgement,
+can extend into the gameplay interval, and is null if no such buffer was
+observed before the first window ended. Compare `leadP05Ms`, `leadP50Ms`
+and `leadP95Ms` within the passive interval alongside uncovered time.
+A larger queue can cover stalls while increasing latency. These values
+exclude hardware latency and cannot establish speaker output.
