@@ -99,6 +99,60 @@ test('repeated paused resets flush old generations while retaining fresh writes 
   assert.deepEqual(records().records.map(r => [r.epoch, r.flags]), [[0, 0], [2, PREFILL], [2, 0]]);
 });
 
+test('a producer preempted across reset retries a slot reused by the consumer', t => {
+  const {ring, consumer, left, right} = fixture({capacityFrames:128, prefillMs:0});
+  write(ring, pcm(128, -32768));
+  reset(ring);
+  write(ring, pcm(128, 16384));
+  const load = Atomics.load, firstAck = 9;
+  let raced = false;
+  const hook = t.mock.method(Atomics, 'load', (view, index) => {
+    if (view === ring.words && index === firstAck && !raced) {
+      raced = true;
+      // Publish tick one, then start reusing slot zero. Its ack is for
+      // generation one but its read head is still zero, 256 frames behind.
+      consumer.render(0, left, right);
+      Atomics.store(view, firstAck, 1);
+    }
+    return load(view, index);
+  });
+  const accepted = write(ring, pcm(128, 8192));
+  hook.mock.restore();
+  assert.ok(raced && left.every(x => x === .5));
+  assert.equal(accepted, 128);
+  consumer.render(128, left, right);
+  assert.ok(left.every(x => x === .25));
+  const state = snapshot(ring);
+  assert.equal(state.consumed, 256);
+  assert.equal(state.flushed, 128);
+  assert.equal(state.rejected, 0);
+  assert.equal(state.faults, 0);
+});
+
+test('unstable publication and impossible stable depths reject without moving the write head', t => {
+  for (const unstable of [false, true]) {
+    const {ring} = fixture({capacityFrames:128, prefillMs:0});
+    const load = Atomics.load, ticks = 7, firstRead = 10;
+    let reads = 0;
+    const hook = t.mock.method(Atomics, 'load', (view, index) => {
+      if (view === ring.words && !unstable && index === firstRead) return 1; // ahead of writer
+      if (view === ring.words && unstable && index === ticks) {
+        assert.ok(++reads <= 6, 'unbounded producer retry');
+        return reads;
+      }
+      return load(view, index);
+    });
+    const accepted = write(ring, pcm(128, 1));
+    if (!unstable) assert.throws(() => snapshot(ring), /Invalid delivery depth/);
+    hook.mock.restore();
+    const state = snapshot(ring);
+    assert.equal(accepted, 0);
+    assert.equal(state.accepted, 0);
+    assert.equal(state.rejected, 128);
+    assert.equal(state.faults, 1);
+  }
+});
+
 test('a reset during a render suppresses the old quantum even if the same slots are reused', () => {
   const {ring, consumer, right, records} = fixture({capacityFrames:128, prefillMs:0});
   const left = Array(128).fill(0);

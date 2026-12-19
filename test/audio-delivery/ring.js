@@ -51,7 +51,22 @@ function queued(words, at) {
 export function write({words, samples, mask}, pcm, frames = pcm.length / 2) {
   if (!(pcm instanceof Int16Array) || !Number.isInteger(frames) || frames < 0 || frames * 2 > pcm.length)
     throw RangeError('Expected complete stereo int16 frames');
-  const depth = queued(words, slot(Atomics.load(words, ticks)));
+  // A preempted producer can see a new acknowledgement with an old read
+  // head when the worklet starts reusing the slot. Retry only a bounded
+  // number of times, then reject this packet without moving the write head.
+  let depth;
+  for (let attempt = 0; attempt < 3; ++attempt) {
+    const tick = Atomics.load(words, ticks);
+    const observed = queued(words, slot(tick));
+    if (tick !== Atomics.load(words, ticks)) continue;
+    depth = observed;
+    break;
+  }
+  if (depth === undefined || depth > words[capacity]) {
+    words[rejected] += frames;
+    Atomics.add(words, faults, 1);
+    return 0;
+  }
   const count = Math.min(frames, words[capacity] - depth);
   const head = Atomics.load(words, writeHead);
   for (let i = 0; i < count; ++i) {
@@ -75,6 +90,7 @@ export function snapshot({words}) {
     const played = words[at + consumed], audible = words[at + signal], waiting = words[at + prefill];
     const acknowledged = words[at + ack], rendered = tick * quantum;
     if (tick !== Atomics.load(words, ticks)) continue;
+    if (depth > words[capacity]) throw Error('Invalid delivery depth');
     return {capacity:words[capacity], prefillFrames:words[threshold], generation:epoch,
       resets:epoch, ack:acknowledged, accepted, rejected:words[rejected], queued:depth, peak:words[peak],
       flushed:accepted - depth - played, consumed:played, delivered:played, signal:audible,
