@@ -55,7 +55,10 @@ reset acknowledgement. Check the first five seconds in both modes and
 the full first fifteen seconds in early mode. The runner rejects missing
 quanta, epoch changes, suspended output, driver errors, rejected driver
 frames or a mismatch between submitted frames, complete packets and the
-staged tail.
+staged tail. A duplicate or skipped render timestamp invalidates the
+entire launch, even if all processors appear to agree. Retain failed
+records and count any fresh replacement launches separately. Never fill
+a missing quantum with silence or interpolate across it.
 
 - `production` contains changes in Libretro stereo frames requested, mixed,
   padded, handed off and accepted. Acceptance by RetroArch does not imply

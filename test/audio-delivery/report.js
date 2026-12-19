@@ -13,7 +13,9 @@ function windowOf({records, overflow}, from, to) {
   let i = start, next = records[i].frame;
   while (next < to) {
     const r = records[i++];
-    check(r && r.frame === next && r.frames === 128 && r.played >= 0 && r.played <= r.frames);
+    if (!r || r.frame !== next)
+      throw Error('[endurance:delivery-records] Expected frame ' + next + ', received ' + (r?.frame ?? 'end'));
+    check(r.frames === 128 && r.played >= 0 && r.played <= r.frames);
     next += r.frames;
   }
   return {start, rows:records.slice(start, i)};

@@ -105,6 +105,12 @@ test('straddling activity and an unbracketed tail cannot prove producer starvati
   assert.equal(bins.noPull, 47);
 });
 
+test('a repeated callback exposes both render timestamps and invalidates the trace', () => {
+  const data = fixture();
+  data.live.records[2].frame = 48000;
+  assert.throws(() => deliveryReport(data, audioCoverage), /Expected frame 48128, received 48000/);
+});
+
 test('incomplete, mismatched and stale timelines fail closed', () => {
   for (const change of [
     data => data.live.records.splice(10, 1),
