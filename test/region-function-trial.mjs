@@ -72,7 +72,7 @@ export function bodySurvey(target) {
 // Prepare the diagnostic before starting the server. Keep the package on
 // disk intact. A trial identifies both the input manifest and the one
 // changed response. Refuse a different adapter instead of guessing hooks.
-export function functionTrial(routes, target, split = false) {
+export function functionTrial(routes, target, split = false, study) {
   if (target === undefined) return;
   if (functionTarget(String(target)) !== target) throw Error('Invalid function target');
   const path = '/data/cores/dolphin-webgpu/regions.js';
@@ -86,7 +86,12 @@ export function functionTrial(routes, target, split = false) {
   }
   // Splitting during native emission must keep upstream JS retry policy
   // unchanged. Separate its code identity from the capped retry experiment.
-  const identity = split && target ? 'formation:' + (0x62000000 + target) : 'functionCap:' + target;
+  // Distinguish policies on the same translated fragments. Formation
+  // is an integer salt in regionModuleKey. The full digest is recorded
+  // separately and this test adapter never reads cached code.
+  const studyKey = study && digest(Buffer.from(JSON.stringify([target, study])));
+  const identity = studyKey ? 'formation:' + (2**48 + parseInt(studyKey.slice(0, 12), 16)) :
+    split && target ? 'formation:' + (0x62000000 + target) : 'functionCap:' + target;
   replace('const translator = coreRegionTranslator(core, {',
     `const survey = (${bodySurvey})(${target});
     const translator = coreRegionTranslator(core, {
@@ -97,13 +102,13 @@ export function functionTrial(routes, target, split = false) {
     'if (queue.push(region, bases)) { warmup.offer(region.bytes); survey.observe(region.bytes); }');
   replace('totals:{...queue.snapshot(),',
     'totals:{...queue.snapshot(), functions:survey.finish(queue.snapshot(), done?.budgetRefused),');
-  const worker = split && splitWorker(routes, source, target);
+  const worker = split && splitWorker(routes, source, target, study);
   const body = Buffer.from(worker ? worker.source : source);
   const replacements = new Map([[path, body]]);
   if (worker) {
     replacements.set('/' + core, worker.archive);
     replacements.set(worker.path, worker.translator);
   }
-  return {sha256:digest(body), digests:worker?.digests,
+  return {sha256:digest(body), digests:study ? {...worker.digests, studyKey} : worker?.digests,
     transform:(route, bytes) => replacements.get(route) ?? bytes};
 }

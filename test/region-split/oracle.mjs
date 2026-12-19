@@ -26,7 +26,10 @@ export async function checkSplitOracle({core, source, upstream, mask, ...fixture
     assert.equal(result.continuations?.length ?? 0, 0);
     return result.fragment;
   }
-  const pack = logical => assembleRegion(physicalBodies(claimEntries(logical)),
-    {...assemble, fragmentEntries:true}).bytes;
+  const pack = (logical, policy) => {
+    const claimed = claimEntries(logical);
+    const bodies = physicalBodies(claimed, undefined, policy?.select(claimed));
+    return assembleRegion(bodies, {...assemble, fragmentEntries:true}).bytes;
+  };
   await checkSplitCases({core, upstream, ...fixtures, translate, pack});
 }

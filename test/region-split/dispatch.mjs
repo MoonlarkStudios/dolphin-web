@@ -67,9 +67,13 @@ export async function profileDispatch(page, archive, restore) {
     let compiler, bounds, sample;
     try {
       compiler = await traceRestoreCompiler(browser, restore, marks => { bounds = marks; });
-    } finally {
-      sample = await finish();
+    } catch (error) {
+      // A worker crash can also reject Profiler.stop. Preserve the
+      // restore failure while still releasing the profiling session.
+      await finish().catch(() => {});
+      throw error;
     }
+    sample = await finish();
     return {compiler, ...dispatchSamples(sample, bounds)};
   } finally {
     await cdp.detach();

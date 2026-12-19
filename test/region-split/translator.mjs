@@ -42,9 +42,9 @@ export function readSplit(heap, ptr, read) {
 // claimEntries can trim a fragment after translation. Preserve the
 // original fallback in that case. Expanding before claiming would let a
 // conflicting piece take ownership of another member's entries.
-export function physicalBodies(claimed, stats) {
+export function physicalBodies(claimed, stats, allow) {
   const bodies = [];
-  for (const fragment of claimed) {
+  for (const [index, fragment] of claimed.entries()) {
     const {pieces, entries} = fragment;
     if (!pieces) {
       bodies.push(fragment);
@@ -54,6 +54,10 @@ export function physicalBodies(claimed, stats) {
     const intact = pieces.every(piece => piece.entries.every(entry => entry === entries[next++]));
     if (!intact || next !== entries.length) {
       if (stats) ++stats.trimmed;
+      bodies.push(fragment);
+      continue;
+    }
+    if (allow && !allow(index)) {
       bodies.push(fragment);
       continue;
     }

@@ -11,6 +11,7 @@ import {checkWorkerBoot, requestWorkerBoot, workerBootOptions} from './worker-bo
 import {beginRestoreIo, endRestoreIo} from './restore-io.mjs';
 import {restoreMarks, traceRestoreCompiler} from './restore-compiler.mjs';
 import {functionTarget, functionTrial} from './region-function-trial.mjs';
+import {planDigest, savePlan, splitStudy, studyInput} from './region-split/study.mjs';
 import {profileDispatch} from './region-split/dispatch.mjs';
 import {armRegionTrial} from './restore-region-trial.mjs';
 import {observeDisplay} from './endurance-display.mjs';
@@ -24,7 +25,8 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   ENDURANCE_CPU_THREAD:thread, ENDURANCE_GPU_IDLE:gpuIdle, ENDURANCE_SYNC_ON_IDLE:sync,
   ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace, ENDURANCE_RESTORE_PROFILE:profile,
   ENDURANCE_RESTORE_REGIONS:regions, ENDURANCE_FUNCTION_BYTES:target, ENDURANCE_SPLIT_BYTES:split,
-  ENDURANCE_DISPATCH_PROFILE:dispatch,
+  ENDURANCE_DISPATCH_PROFILE:dispatch, ENDURANCE_SPLIT_RECORD:record,
+  ENDURANCE_SPLIT_PLAN:plan, ENDURANCE_SPLIT_POLICY:policy,
   ENDURANCE_SECONDS:duration = '1800', ENDURANCE_SEGMENT_SECONDS:segment = duration}) {
   if (!bundle || !save || !/\.(iso|gcm|rvz)$/i.test(disc ?? ''))
     throw Error('Set ENDURANCE_BUNDLE, GAMECUBE_DISC (ISO/GCM/RVZ) and GAMECUBE_STATE (raw save)');
@@ -48,7 +50,9 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   const dispatchProfile = toggle('ENDURANCE_DISPATCH_PROFILE', dispatch);
   if (dispatchProfile && (!restoreProfile || split === undefined))
     throw Error('ENDURANCE_DISPATCH_PROFILE requires restore profiling and the split worker');
-  return {disc, save, bundle, seconds, segmentSeconds, restoreProfile, dispatchProfile, functionBytes, split:split !== undefined,
+  const study = splitStudy({record, plan, policy}, {split, dispatchProfile, segments:seconds / segmentSeconds});
+  return {disc, save, bundle, seconds, segmentSeconds, restoreProfile, dispatchProfile,
+    functionBytes, split:split !== undefined, study,
     ...(regions !== undefined && {restoreRegions:toggle('ENDURANCE_RESTORE_REGIONS', regions)}),
     ...workerBootOptions({gpuIdle,
       cpuThread:thread === undefined ? undefined : toggle('ENDURANCE_CPU_THREAD', thread),
@@ -250,9 +254,10 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
     return result;
   }, config.functionBytes);
   if (config.split) {
-    const {splits, fragments} = preparation.regionFunctions;
+    const {splits, fragments, selection} = preparation.regionFunctions;
+    const expectSplit = config.functionBytes > 0 && config.study?.mode !== 'none';
     if (!splits?.logical || splits.physical !== fragments ||
-        (config.functionBytes ? !splits.expanded : splits.expanded !== 0))
+        selection?.mode !== config.study?.mode || (expectSplit ? !splits.expanded : splits.expanded !== 0))
       throw Error('Unconfirmed split function setting or incomplete queue');
   }
   await page.locator('#save').setInputFiles(config.save);
@@ -269,9 +274,14 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
     const result = await profileDispatch(page, config.archive, restore);
     preparation.compiler = result.compiler;
     preparation.dispatch = result.summary;
-  } else if (config.restoreProfile)
+    if (config.study?.mode === 'record') {
+      config.recorded = await page.evaluate(frames =>
+        window.EJS_emulator.Module.recordSplitPlan(frames), result.owners);
+      preparation.planSha256 = planDigest(config.recorded);
+    }
+  } else if (config.restoreProfile) {
     preparation.compiler = await traceRestoreCompiler(page.context().browser(), restore);
-  else await restore();
+  } else await restore();
   if (config.restoreRegions !== undefined) await page.evaluate(() => window.confirmRegionTrial());
   verify();
   diagnostic.stage = 'baseline';
@@ -305,7 +315,8 @@ async function main() {
     throw Error('Invalid disc or checkpoint');
   const {chromium} = await import('playwright');
   const {routes, version, manifestSha256} = release(config.bundle);
-  const trial = functionTrial(routes, config.functionBytes, config.split);
+  const study = studyInput(config.study);
+  const trial = functionTrial(routes, config.functionBytes, config.split, study);
   if (config.dispatchProfile) config.archive = trial.digests.probeArchiveSha256;
   const server = await serveFiles(routes, 0, {blobScripts:true, transform:trial?.transform});
   const emit = event => console.log(JSON.stringify(event));
@@ -318,6 +329,8 @@ async function main() {
       ...(trial && {functionBytes:config.functionBytes, regionAdapterSha256:trial.sha256, ...trial.digests}),
       ...(config.split && {split:true}),
       ...(config.dispatchProfile && {dispatchProfile:true}),
+      ...(study && {splitPolicy:study.mode}),
+      ...(study?.plan && {planSha256:planDigest(study.plan)}),
       ...(config.cpuThread !== undefined && {cpuThreadRequested:config.cpuThread}),
       ...(config.gpuSpinUs !== undefined && {gpuSpinUsRequested:config.gpuSpinUs}),
       ...(config.syncOnIdle !== undefined && {syncOnIdleRequested:config.syncOnIdle}),
@@ -331,6 +344,7 @@ async function main() {
     await Promise.race([run(browser, server.url, config, emit, diagnostic), new Promise((_, reject) => {
       timer = setTimeout(() => reject(Error('Endurance deadline exceeded')), (config.seconds + prefixSeconds + 360) * 1000);
     })]);
+    if (config.study?.mode === 'record' && !process.exitCode) savePlan(config.study.record, config.recorded);
   } catch (error) {
     // The worker exception may arrive after a fence has thrown "unwind".
     // Let pending events through before closing. Never poll or retry the guest.

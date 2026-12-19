@@ -343,3 +343,53 @@ fold several operations into one leaf. Anonymous Wasm functions have
 their own bucket because module-local indices can overlap. The page's
 markers supply no CPU clock for this worker. Do not convert sample shares
 to CPU milliseconds or treat the profiled launch as ordinary gameplay.
+
+## Select functions seen just after restore
+
+Use one four-core training launch per scene, followed by fresh browser
+launches for each comparison. Keep the disc, save, bundle and worker
+fixed. Set the ordinary [endurance inputs](endurance.md) first. Choose
+a new output path outside the checkout in a private directory.
+
+```sh
+export ENDURANCE_SECONDS=30 ENDURANCE_SEGMENT_SECONDS=30
+plan="$private/restore.plan"
+ENDURANCE_AUDIO_TRACE=fields ENDURANCE_RESTORE_PROFILE=1 ENDURANCE_DISPATCH_PROFILE=1 \
+  ENDURANCE_SPLIT_BYTES=0 ENDURANCE_SPLIT_RECORD="$plan" \
+  taskset -c 2-5 node test/endurance.mjs
+for mode in none sampled all; do
+  ENDURANCE_AUDIO_TRACE=passive ENDURANCE_SPLIT_BYTES=24000 \
+    ENDURANCE_SPLIT_PLAN="$plan" ENDURANCE_SPLIT_POLICY="$mode" \
+    taskset -c 2,3 node test/endurance.mjs
+done
+```
+
+Adjust the affinity to the machine. Repeat with four cores and reverse
+the order on a second pass. For separate profiled comparisons, use the
+same three policies with the tracing variables from the training run.
+Keep the record variable unset during replay.
+
+Training selects every distinct named guest fragment on sampled stacks
+inside Dolphin's execution loop, including callers of helpers. This is
+a sample of one scene. It can miss briefly executed code. The dispatch
+report counts only the leaf of each sample. The private plan contains
+sorted logical positions and a digest binding the probe archive, disc
+key, ordered logical groups, entry ownership, code lengths and admitted
+member information. No raw addresses, names or guest code are exported.
+A different save with the same roster can use the same plan. Check the
+save independently for matched comparisons.
+
+All three policies pay the same native translation cost, including
+generating alternative bodies. At assembly, `none` keeps all logical
+functions, `sampled` expands only sampled functions with intact entry
+ownership, and `all` expands every eligible function. Trimmed claims keep
+the original body in all three. A mismatch during preparation prevents
+the session from enabling regions. The ordinary zero-byte control omits
+the extra native emission and is a different baseline.
+
+Require the recording's `restored.planSha256` to match `start.planSha256`
+on each replay. Compare `restored.regionFunctions.selection` for requested,
+eligible and sampled counts and `splits.expanded` for actual substitutions.
+Reject missing windows and check transfer rates alongside audio coverage
+and guest speed. These policies are private tests of the same scene. They
+do not learn or store a profile in the shipped browser player.

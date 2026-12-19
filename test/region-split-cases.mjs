@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import {splitSelection} from './region-split/selection.mjs';
 import assert from 'node:assert/strict';
 
 export async function checkSplitCases({core, pc, state, compare, install, upstream, translate, pack}) {
@@ -68,6 +69,39 @@ export async function checkSplitCases({core, pc, state, compare, install, upstre
       compare(lazy, 5, () => assert.equal(core.dispatchRegion(), 0), 1000, entry);
       assert.equal(core.pc(), labels.fp);
 
+      core.load(labels.fp, wordsToBytes([asm.nop()]));
+      core.invalidate(labels.fp, 4);
+      compare(state(0), 0, () => assert.equal(core.dispatchRegion(), 0), 1000, entry);
+      assert.equal(core.regionCount(), count);
+    }
+
+    // Form the same module from two logical fragments. Keep one intact
+    // while splitting the other, then reverse their roles. The first
+    // fragment calls the second and must resume on both branch paths.
+    const through = (labels.middle - entry) / 4;
+    for (const selected of [0, 1]) {
+      const caller = await translate(entry, words.slice(0, through), 1);
+      const callee = await translate(labels.middle, words.slice(through), 1);
+      const claimed = [caller, callee];
+      assert.ok(claimed.every(f => f.pieces.length > 1));
+      const study = splitSelection({mode:'sampled', plan:{owners:[selected]}});
+      const bytes = pack(claimed, study);
+      const module = new WebAssembly.Module(bytes);
+      assert.deepEqual(regionModuleEntries(module), starts);
+      const [section] = WebAssembly.Module.customSections(module, REGION_ENTRY_FRAGMENTS_SECTION);
+      const expected = claimed.flatMap((f, index) => index === selected ? f.pieces : [f]);
+      assert.deepEqual([...new Uint32Array(section)],
+        starts.map(at => expected.findIndex(f => f.entries.includes(at))));
+      install({bytes, entries:starts, members:[{ranges, hash}]});
+      assert.equal(core.regionCount(), count + starts.length);
+      for (const input of [0, 1]) {
+        const initial = state(0x900);
+        initial[3] = input;
+        compare(initial, words.length - (input ? 0 : 2), () => assert.equal(core.dispatchRegion(), 1), 1000, entry);
+        assert.equal(core.pc(), exit);
+      }
+      compare(state(0), 1, () => assert.equal(core.dispatchRegion(), 1), 1, entry);
+      assert.equal(core.pc(), labels.middle);
       core.load(labels.fp, wordsToBytes([asm.nop()]));
       core.invalidate(labels.fp, 4);
       compare(state(0), 0, () => assert.equal(core.dispatchRegion(), 0), 1000, entry);

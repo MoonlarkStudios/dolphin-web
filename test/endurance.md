@@ -21,7 +21,8 @@ The runner verifies the bundle manifest and hashes before serving the
 package on loopback through the local `webgpu-worker` demo.
 The explicit [function size](audio-restore.md#compare-generated-wasm-function-sizes)
 and [split worker](audio-restore.md#split-previously-discovered-blocks)
-experiments substitute diagnostic responses on loopback.
+experiments, including [dispatch profiling](audio-restore.md#sample-the-guest-worker-during-restore)
+and [selective splitting](audio-restore.md#select-functions-seen-just-after-restore), substitute diagnostic responses on loopback.
 The demo exercises the player package independently of ROMD. Verify the
 package version and digest that ROMD loads before comparing results.
 Authorization, profiles and the library UI need separate integration checks.
