@@ -14,7 +14,7 @@ import {functionTarget, functionTrial} from './region-function-trial.mjs';
 import {planDigest, savePlan, splitStudy, studyInput} from './region-split/study.mjs';
 import {profileDispatch} from './region-split/dispatch.mjs';
 import {armRegionTrial} from './restore-region-trial.mjs';
-import {observeStartup, startupReport} from './startup-audio.mjs';
+import {armStartup, observeStartup, startupReport} from './startup-audio.mjs';
 import {observeDisplay} from './endurance-display.mjs';
 
 function toggle(name, value = '0') {
@@ -218,13 +218,13 @@ async function run(browser, url, config, emit, diagnostic) {
   const {cpuThread, gpuSpinUs, syncOnIdle} = config;
   const trial = cpuThread !== undefined || gpuSpinUs !== undefined || syncOnIdle !== undefined;
   if (trial) await page.evaluate(requestWorkerBoot, {cpuThread, gpuSpinUs, syncOnIdle});
+  if (config.startupAudio) await page.evaluate(`(${armStartup})(${observeStartup})`);
   launch = performance.now();
   await page.locator('footer input[type=file]').setInputFiles(config.disc);
   await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
     null, {timeout:90000});
   if (await page.locator('output').textContent() !== 'Running') throw Error('Worker startup failed');
   const bootMs = Math.round(performance.now() - launch);
-  if (config.startupAudio) await page.evaluate(observeStartup);
   const activeSync = await page.evaluate(checkWorkerBoot, trial);
   if (syncOnIdle !== undefined && activeSync !== syncOnIdle) throw Error('SyncOnSkipIdle mismatch');
   emit({event:'booted', bootMs, syncOnIdle:activeSync});

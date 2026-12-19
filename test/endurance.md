@@ -214,8 +214,8 @@ alerts for the session, so a single report is a lower bound.
 
 ## Audio while the compiler prepares regions
 
-Set `ENDURANCE_STARTUP_AUDIO=1` to observe the page from just after the
-Running caption to the harness's first observation of compiler readiness.
+Set `ENDURANCE_STARTUP_AUDIO=1` to observe the page from the mutation that
+sets the Running caption to the harness's first observation of compiler readiness.
 This adds a `startup` event. It does not hold a restore to fill the sample.
 The existing readiness poll can add up to one polling interval plus page
 delays. Use `restored.prepareMs` for the compiler's own elapsed time.

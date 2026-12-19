@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {audioCoverage} from './audio-schedule.mjs';
 
+// First arm the caption observer. Waiting for a round trip from Playwright
+// after Running could drop precisely the stalls we want to measure.
+export function armStartup(start) {
+  const caption = document.querySelector('output');
+  const observer = new MutationObserver(() => {
+    if (caption.textContent !== 'Running') return;
+    observer.disconnect();
+    start();
+  });
+  observer.observe(caption, {childList:true});
+}
+
 // Runs on the page between the Running caption and observation of compiler
 // readiness. No additional field fences, driver queries or simulated input.
 export function observeStartup() {
@@ -8,12 +20,21 @@ export function observeStartup() {
   const context = AL.currentCtx;
   const clock = context.audioCtx;
   const {getSourceParam} = AL;
-  if (clock.state !== 'running' || typeof getSourceParam !== 'function')
+  const sources = Object.values(context.sources);
+  if (clock.state !== 'running' || sources.length !== 1 || typeof getSourceParam !== 'function')
     throw Error('Startup audio unavailable');
   const from = clock.currentTime;
   const submissions = [], frames = [];
   let interrupted = document.hidden, frame;
   const interrupt = () => { interrupted = true; };
+  // Chromium may deliver the initial running notification just after
+  // the caption, even though the context was already running at entry.
+  // Any suspension or further transition invalidates this observation.
+  let notified = false;
+  function stateChanged() {
+    if (clock.state !== 'running' || notified) interrupt();
+    notified = true;
+  }
   const append = series => {
     if (series.length >= 131072) interrupt();
     else series.push(clock.currentTime);
@@ -24,10 +45,11 @@ export function observeStartup() {
   }
   frame = requestAnimationFrame(tick);
   document.addEventListener('visibilitychange', interrupt);
-  clock.addEventListener('statechange', interrupt);
+  clock.addEventListener('statechange', stateChanged);
   // The linked OpenAL driver checks AL_SOURCE_STATE after queueing a packet.
   AL.getSourceParam = function(api, id, param) {
-    if (api === 'alGetSourcei' && param === 0x1010) append(submissions);
+    if (api === 'alGetSourcei' && param === 0x1010 && context.sources[id] === sources[0])
+      append(submissions);
     return getSourceParam.apply(this, arguments);
   };
   window.finishStartup = () => {
@@ -35,7 +57,7 @@ export function observeStartup() {
     AL.getSourceParam = getSourceParam;
     cancelAnimationFrame(frame);
     document.removeEventListener('visibilitychange', interrupt);
-    clock.removeEventListener('statechange', interrupt);
+    clock.removeEventListener('statechange', stateChanged);
     if (interrupted || AL.currentCtx !== context || clock.state !== 'running')
       throw Error('Startup clock interrupted');
     const to = clock.currentTime;
@@ -52,13 +74,13 @@ export function startupReport({from, to, frames, submissions, intervals}) {
     const visit = at => {
       const dt = at - previous;
       if (!Number.isFinite(dt) || dt < 0 || at > to) throw Error('Invalid startup event');
-      if (dt > 0.05) ++over50;
+      if (at > previous + 0.05) ++over50;
       longest = Math.max(longest, dt);
       previous = at;
     };
     for (const at of series) {
       if (at > to) throw Error('Invalid startup event');
-      if (at > end) break;
+      if (at >= end) break;
       visit(at);
       ++count;
     }
