@@ -108,7 +108,7 @@ export class Consumer {
   }
 
   // Called only on the audio thread. No messages, waits or allocations.
-  render(frame, left, right) {
+  render(frame, left, right, reportedFrame = frame) {
     const {words, samples, mask} = this.ring;
     if (left?.length !== quantum || right?.length !== quantum) {
       Atomics.add(words, faults, 1);
@@ -139,7 +139,7 @@ export class Consumer {
     left.fill(0, played);
     right.fill(0, played);
     const flags = !this.primed ? PREFILL : played < quantum ? SHORTAGE : 0;
-    if (!this.timeline.write(frame, quantum, active > 0, flags, played, depth, epoch))
+    if (!this.timeline.write(frame, quantum, active > 0, flags, played, depth, epoch, reportedFrame))
       Atomics.add(words, faults, 1);
     const next = slot(tick + 1);
     words[next + ack] = epoch;

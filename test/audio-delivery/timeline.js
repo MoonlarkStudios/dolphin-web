@@ -3,7 +3,7 @@
 // published prefix without pausing the audio thread. Keep the frame clock
 // as a double so it cannot wrap at 2^32 frames. Never store PCM here.
 const headerBytes = 2 * Int32Array.BYTES_PER_ELEMENT;
-const fields = 7;
+const fields = 8;
 const recordBytes = fields * Float64Array.BYTES_PER_ELEMENT;
 const maxRecords = 131072;
 
@@ -28,7 +28,7 @@ export class Timeline {
 
   // played counts the rendered prefix before any silence due to starvation.
   // The processor owns the meaning of flags, depth and epoch.
-  write(frame, frames, signal, flags = 0, played = frames, depth = 0, epoch = 0) {
+  write(frame, frames, signal, flags = 0, played = frames, depth = 0, epoch = 0, reportedFrame = frame) {
     const count = Atomics.load(this.header, 0);
     if (count >= this.capacity) {
       Atomics.store(this.header, 1, 1);
@@ -42,6 +42,7 @@ export class Timeline {
     this.values[at + 4] = played;
     this.values[at + 5] = depth;
     this.values[at + 6] = epoch;
+    this.values[at + 7] = reportedFrame;
     Atomics.store(this.header, 0, count + 1);
     return true;
   }
@@ -55,7 +56,8 @@ export function readTimeline(buffer) {
   const records = [];
   for (let i = 0; i < count * fields; i += fields) {
     records.push({frame:values[i], frames:values[i + 1], signal:Boolean(values[i + 2]),
-      flags:values[i + 3], played:values[i + 4], depth:values[i + 5], epoch:values[i + 6]});
+      flags:values[i + 3], played:values[i + 4], depth:values[i + 5], epoch:values[i + 6],
+      ...(values[i + 7] !== values[i] && {reportedFrame:values[i + 7]})});
   }
   return {records, overflow};
 }

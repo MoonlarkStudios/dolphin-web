@@ -9,7 +9,7 @@ export function deliveryTrial(routes) {
   const probeArchiveSha256 = digest(archive);
   if (JSON.parse(readFileSync(directory + 'worker.json')).archive !== probeArchiveSha256)
     throw Error('Mismatched audio probe archive');
-  for (const file of ['capture', 'report', 'meter', 'processor', 'production', 'ring', 'timeline'])
+  for (const file of ['capture', 'report', 'meter', 'processor', 'production', 'ring', 'timeline', 'render-clock'])
     routes.set('/delivery/' + file + '.js', 'test/audio-delivery/' + file + '.js');
   return {probeArchiveSha256, transform:(route, body) => route === '/' + core ? archive : body};
 }

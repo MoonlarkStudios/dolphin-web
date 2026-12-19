@@ -2,6 +2,7 @@
 import {createProduction, readProduction} from './production.js';
 import {createRing, reset, snapshot, write} from './ring.js';
 import {createTimeline, readTimeline} from './timeline.js';
+import {armClock} from './render-clock.js';
 import {deliveryReport} from './report.js';
 
 function requireTrial(test, stage) {
@@ -49,6 +50,7 @@ export async function capture(core) {
     consumer.connect(mute);
     return {consumer, ring, samples};
   });
+  armClock(clock, [meter, ...shadows.map(s => s.consumer)]);
   const deadline = performance.now() + 2000;
   const clocks = [timeline, ...shadows.map(s => s.samples)].map(b => new Int32Array(b, 0, 1));
   while (clocks.some(c => !Atomics.load(c, 0))) {

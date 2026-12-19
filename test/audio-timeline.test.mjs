@@ -70,7 +70,8 @@ test('the silent meter distinguishes disconnect, connected silence and post-gain
   const render = (frame, frames, input) => {
     globalThis.currentFrame = frame;
     const output = [new Float32Array(frames).fill(1), new Float32Array(frames).fill(1)];
-    const active = meter.process([input], [output]);
+    const renderFrame = Float32Array.from({length:frames}, (_, i) => frame + i);
+    const active = meter.process([input], [output], {renderFrame});
     for (const channel of output) assert.ok(channel.every(sample => sample === 0));
     return active;
   };

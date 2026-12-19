@@ -18,7 +18,22 @@ function windowOf({records, overflow}, from, to) {
     check(r.frames === 128 && r.played >= 0 && r.played <= r.frames);
     next += r.frames;
   }
-  return {start, rows:records.slice(start, i)};
+  if (i < records.length) check(records[i].frame === next);
+  const rows = records.slice(start, i);
+  // Surface a held worklet global only if the independent ramp advanced
+  // normally and the global caught up on the next render. Preserve all
+  // other clock disagreements as failed observations.
+  for (let j = start; j < i; ++j) {
+    const r = records[j];
+    if (r.reportedFrame === undefined) continue;
+    if (r.reportedFrame !== r.frame - 128 ||
+        records[j - 1]?.frame !== r.reportedFrame || records[j - 1].reportedFrame !== undefined ||
+        records[j + 1]?.frame !== r.frame + 128 || records[j + 1].reportedFrame !== undefined)
+      throw Error('[endurance:delivery-records] Expected frame ' + r.frame + ', global reported ' + r.reportedFrame);
+  }
+  const nextRecord = records[i];
+  return {start, rows, bracket:nextRecord?.frame === to && nextRecord.frames === 128 &&
+    nextRecord.reportedFrame === undefined};
 }
 
 // Signal is classified once per render quantum. Only frame delivery and
@@ -47,7 +62,8 @@ function transport(rows, live, from, to) {
   let shadowOnly = 0, liveOnly = 0, acknowledged = false;
   const depth = [];
   for (const [i,r] of rows.entries()) {
-    check(r.frame === live[i].frame && (r.epoch === 1 || (!acknowledged && !r.epoch && !r.signal)));
+    check(r.reportedFrame === live[i].reportedFrame &&
+      r.frame === live[i].frame && (r.epoch === 1 || (!acknowledged && !r.epoch && !r.signal)));
     const start = Math.max(from, r.frame);
     const end = Math.min(to, r.frame + r.frames);
     const n = end - start;
@@ -140,13 +156,16 @@ export function deliveryReport({start, ack, seconds, packets, live, measurements
   check(from % 128 === 0);
   const summarize = duration => {
     const to = from + rate * duration;
-    const {rows, start:index} = windowOf(live, from, to);
-    const samples = production.slice(index, Math.min(live.records.length, index + rows.length + 1));
+    const windows = [live, ...measurements].map(m => windowOf(m, from, to));
+    const [{rows, start:index}, {rows:immediate}, {rows:buffered}] = windows;
+    // The extra sample is outside the signal window. Only use it to
+    // bracket the last production interval when all clocks agree.
+    const extra = windows.every(w => w.bracket) ? 1 : 0;
+    const samples = production.slice(index, index + rows.length + extra);
     check(samples.length >= rows.length && samples.every(s => s?.epoch === 1));
-    if (samples.length > rows.length) check(live.records[index + rows.length]?.frame === to);
-    const [immediate, buffered] = measurements.map(m => windowOf(m, from, to).rows);
     const scheduled = coverage({from:ack, to:ack + duration, intervals});
-    return {seconds:duration, scheduleGapMs:scheduled.uncoveredMs,
+    return {seconds:duration, heldGlobals:rows.filter(r => r.reportedFrame !== undefined).length,
+      scheduleGapMs:scheduled.uncoveredMs,
       packets:packets.filter(t => t >= ack && t < ack + duration).length,
       production:difference(samples[0], samples.at(-1)), live:signal(rows, from, to),
       immediate:transport(immediate, rows, from, to), buffered:transport(buffered, rows, from, to),

@@ -55,10 +55,22 @@ reset acknowledgement. Check the first five seconds in both modes and
 the full first fifteen seconds in early mode. The runner rejects missing
 quanta, epoch changes, suspended output, driver errors, rejected driver
 frames or a mismatch between submitted frames, complete packets and the
-staged tail. A duplicate or skipped render timestamp invalidates the
-entire launch, even if all processors appear to agree. Retain failed
-records and count any fresh replacement launches separately. Never fill
-a missing quantum with silence or interpolate across it.
+staged tail.
+
+The three processors each read a sample index from an audio-rate
+parameter ramp. The browser can hold the worklet global clock during
+audio graph changes. Chromium updates [the worklet global](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/modules/webaudio/base_audio_context.cc#L939-L953)
+only after acquiring the graph lock, while [parameter automation](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/modules/webaudio/audio_param_handler.cc#L1249)
+reads the destination sample frame. The diagnostic compares both clocks
+without inferring a timestamp from the number of callbacks.
+
+A repeated or skipped ramp timestamp invalidates the launch. Each
+interval must have complete, consecutive quanta on all three ramps.
+`heldGlobals` counts a repeated global frame only when all three processors
+independently observe that same single-quantum hold, both neighbors
+agree with the ramp, and the global immediately catches up. Any other
+disagreement fails the trace. Report these observations separately and
+retain failed launch counts. Never interpolate across a missing quantum.
 
 - `production` contains changes in Libretro stereo frames requested, mixed,
   padded, handed off and accepted. Acceptance by RetroArch does not imply

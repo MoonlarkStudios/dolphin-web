@@ -6,6 +6,7 @@ import {options} from './endurance.mjs';
 import {requestWorkerBoot} from './worker-boot.mjs';
 import {audioCoverage} from './audio-schedule.mjs';
 import {PREFILL, SHORTAGE} from './audio-delivery/ring.js';
+import {armClock, renderedFrame} from './audio-delivery/render-clock.js';
 import {deliveryReport} from './audio-delivery/report.js';
 
 const env = {GAMECUBE_DISC:'disc.iso', GAMECUBE_STATE:'scene', ENDURANCE_BUNDLE:'package',
@@ -103,6 +104,43 @@ test('straddling activity and an unbracketed tail cannot prove producer starvati
   assert.equal(bins.dry, 50);
   assert.equal(bins.bracketed, 49);
   assert.equal(bins.noPull, 47);
+});
+
+test('the render ramp encodes time independently at both ends of a quantum', () => {
+  const calls = [];
+  const param = {setValueAtTime:(...args) => calls.push(args), linearRampToValueAtTime:(...args) => calls.push(args)};
+  armClock({sampleRate:48000, currentTime:1}, [{parameters:new Map([['renderFrame', param]])}]);
+  assert.equal(calls[0][0], 48000 + 128 * 8);
+  for (const [index, time] of calls) assert.equal(time, index / 48000);
+  assert.equal(renderedFrame({renderFrame:[-1]}, 128), -1);
+  const renderFrame = Float32Array.from({length:128}, (_, i) => 48000 + i);
+  assert.equal(renderedFrame({renderFrame}, 128), 48000);
+  renderFrame[127] = 48126;
+  assert.throws(() => renderedFrame({renderFrame}, 128), /sample clock/);
+  assert.throws(() => renderedFrame({renderFrame:[100]}, 128), /sample clock/);
+});
+
+test('a held global needs three independent matching ramps and immediate clock recovery', () => {
+  const data = fixture();
+  const logs = [data.live, ...data.measurements];
+  data.live.records[2].reportedFrame = 48000;
+  assert.throws(() => deliveryReport(data, audioCoverage), /delivery-records/);
+  for (const log of logs) log.records[2].reportedFrame = 48000;
+  assert.equal(deliveryReport(data, audioCoverage).firstFive.heldGlobals, 1);
+  for (const log of logs) log.records[3].reportedFrame = 48000;
+  assert.throws(() => deliveryReport(data, audioCoverage), /delivery-records/);
+});
+
+test('an optional outer sample cannot prove inactivity unless all three clocks agree', () => {
+  for (const change of [
+    data => data.live.records.at(-1).reportedFrame = 287872,
+    data => data.measurements[0].records.pop(),
+    data => data.measurements[1].records.at(-1).frames = 64
+  ]) {
+    const data = fixture();
+    change(data);
+    assert.equal(deliveryReport(data, audioCoverage).firstFive.bins.bracketed, 49);
+  }
 });
 
 test('a repeated callback exposes both render timestamps and invalidates the trace', () => {

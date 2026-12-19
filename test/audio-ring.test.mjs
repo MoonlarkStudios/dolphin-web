@@ -213,7 +213,8 @@ test('the worklet registers a 48 kHz stereo source on the AudioContext frame clo
   const worker = new Processor(options);
   write(ring, pcm(1, -32768));
   const outputs = [[new Float32Array(128), new Float32Array(128)]];
-  assert.equal(worker.process([], outputs), true);
+  const renderFrame = Array.from({length:128}, (_, i) => globals.currentFrame + i);
+  assert.equal(worker.process([], outputs, {renderFrame}), true);
   assert.equal(outputs[0][0][0], -1);
   assert.equal(readTimeline(timeline).records[0].frame, globals.currentFrame);
   Atomics.store(stopped, 0, 1);
