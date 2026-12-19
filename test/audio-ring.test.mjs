@@ -206,7 +206,8 @@ test('the worklet registers a 48 kHz stereo source on the AudioContext frame clo
   await import('./audio-delivery/processor.js');
   const ring = createRing({prefillMs:0});
   const timeline = createTimeline(1);
-  const options = {processorOptions:{buffer:ring.buffer, timeline}};
+  const stopped = new Int32Array(new SharedArrayBuffer(4));
+  const options = {processorOptions:{buffer:ring.buffer, timeline, stopped}};
   assert.throws(() => new Processor(options), /48 kHz/);
   globalThis.sampleRate = 48000;
   const worker = new Processor(options);
@@ -215,4 +216,7 @@ test('the worklet registers a 48 kHz stereo source on the AudioContext frame clo
   assert.equal(worker.process([], outputs), true);
   assert.equal(outputs[0][0][0], -1);
   assert.equal(readTimeline(timeline).records[0].frame, globals.currentFrame);
+  Atomics.store(stopped, 0, 1);
+  assert.equal(worker.process([], outputs), false);
+  assert.equal(readTimeline(timeline).overflow, false);
 });

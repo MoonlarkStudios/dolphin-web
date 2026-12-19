@@ -79,7 +79,8 @@ test('meter publishes one production slot per quantum only when requested', asyn
   const {heap, main} = fixture();
   const production = createProduction(heap, 20, 2);
   const timeline = createTimeline(2);
-  const meter = options => new Meter({processorOptions:structuredClone(options)});
+  const stopped = new Int32Array(new SharedArrayBuffer(4));
+  const meter = options => new Meter({processorOptions:structuredClone({...options, stopped})});
   const render = (node, frame) => {
     globalThis.currentFrame = frame;
     return node.process([[]], [[new Float32Array(128)]]);

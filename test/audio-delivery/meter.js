@@ -7,6 +7,7 @@ import {signalOf, Timeline} from './timeline.js';
 class DeliveryMeter extends AudioWorkletProcessor {
   constructor({processorOptions}) {
     super();
+    this.stopped = processorOptions.stopped;
     this.timeline = new Timeline(processorOptions.timeline);
     this.production = processorOptions.production;
     if (this.production && this.production.capacity !== this.timeline.capacity)
@@ -14,6 +15,7 @@ class DeliveryMeter extends AudioWorkletProcessor {
   }
 
   process(inputs, outputs) {
+    if (Atomics.load(this.stopped, 0)) return false;
     const input = inputs[0];
     const output = outputs[0];
     for (let c = 0; c < output.length; ++c) output[c].fill(0);

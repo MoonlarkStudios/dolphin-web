@@ -7,10 +7,12 @@ class DeliveryProcessor extends AudioWorkletProcessor {
     super();
     if (sampleRate !== 48000) throw Error('Delivery probe requires 48 kHz');
     const {buffer, timeline} = options.processorOptions;
+    this.stopped = options.processorOptions.stopped;
     this.consumer = new Consumer(buffer, new Timeline(timeline));
   }
 
   process(_inputs, outputs) {
+    if (Atomics.load(this.stopped, 0)) return false;
     return this.consumer.render(currentFrame, outputs[0][0], outputs[0][1]);
   }
 }

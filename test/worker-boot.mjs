@@ -17,7 +17,7 @@ export function workerBootOptions({cpuThread, gpuIdle, syncOnIdle}) {
 
 // Playwright serializes this function into a fresh demo page before disc
 // selection. Apply settings before callMain, once per player instance.
-export function requestWorkerBoot({cpuThread, gpuSpinUs, syncOnIdle, paceTranslation}) {
+export function requestWorkerBoot({cpuThread, gpuSpinUs, syncOnIdle, paceTranslation, audio48k}) {
   if ('EJS_dolphinWebGPU' in window) throw Error('Expected a fresh worker trial');
   async function setCpuThread(FS) {
     const {identifyDisc} = await import('/disc.js');
@@ -40,6 +40,14 @@ export function requestWorkerBoot({cpuThread, gpuSpinUs, syncOnIdle, paceTransla
         if (cpuThread !== undefined) await setCpuThread(Module.FS);
         if (gpuSpinUs !== undefined) Module._DolphinWeb_SetGpuSpinBudget(gpuSpinUs);
         if (syncOnIdle !== undefined) Module.dolphinSyncOnSkipIdle = syncOnIdle;
+        if (audio48k) {
+          // Match the 48 kHz device clock in both arms without resampling
+          // in the worklet or changing the regular player's configuration.
+          const file = '/home/web_user/.config/retroarch/retroarch.cfg';
+          const cfg = Module.FS.readFile(file, {encoding:'utf8'});
+          if (/^\s*audio_out_rate\s*=/m.test(cfg)) throw Error('Unexpected existing output rate');
+          Module.FS.writeFile(file, cfg + '\naudio_out_rate = 48000\n');
+        }
         if (paceTranslation) Module.dolphinPaceTranslation = true;
         window.workerBootApplied = true;
         return options.start(args);

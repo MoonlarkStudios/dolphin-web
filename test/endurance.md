@@ -23,6 +23,8 @@ The explicit [function size](audio-restore.md#compare-generated-wasm-function-si
 and [split worker](audio-restore.md#split-previously-discovered-blocks)
 experiments, including [dispatch profiling](audio-restore.md#sample-the-guest-worker-during-restore)
 and [selective splitting](audio-restore.md#select-functions-seen-just-after-restore), substitute diagnostic responses on loopback.
+The [audio delivery comparison](audio-delivery/README.md) uses a separate
+worker for mixer provenance and two silent AudioWorklet consumers.
 The demo exercises the player package independently of ROMD. Verify the
 package version and digest that ROMD loads before comparing results.
 Authorization, profiles and the library UI need separate integration checks.

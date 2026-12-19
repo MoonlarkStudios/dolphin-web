@@ -16,7 +16,10 @@ restore with both later ones inside each process. Verify all three
 segments passed. Repeat in fresh browsers to check variability. Leave
 display diagnostics off when measuring the audio schedule.
 
-The timing run uses the unchanged regular package. It observes the
+For a dedicated comparison of fresh mixer input, post-resampler packets,
+listener signal and worklet delivery, use the [audio production probe](audio-delivery/README.md).
+
+The timing run below uses the unchanged regular package. It observes the
 existing browser callbacks without changing the refill policy or asking
 the core to advance. The first 30-second window of each segment includes
 `audio.restore`. Its clocks have two distinct origins.

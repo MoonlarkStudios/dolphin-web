@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import {PREFILL, SHORTAGE} from './ring.js';
+
+const rate = 48000;
+const ms = frames => Math.round(frames / 48 * 100) / 100;
+const frame = time => Math.round(time * rate);
+const check = ok => { if (!ok) throw Error('[endurance:delivery-records]'); };
+
+function windowOf({records, overflow}, from, to) {
+  check(!overflow && to > from);
+  const start = records.findIndex(r => r.frame + r.frames > from);
+  check(start >= 0 && records[start].frame <= from);
+  let i = start, next = records[i].frame;
+  while (next < to) {
+    const r = records[i++];
+    check(r && r.frame === next && r.frames === 128 && r.played >= 0 && r.played <= r.frames);
+    next += r.frames;
+  }
+  return {start, rows:records.slice(start, i)};
+}
+
+// Signal is classified once per render quantum. Only frame delivery and
+// missing frames have sample precision. A buffer may carry silence.
+function signal(rows, from, to) {
+  let audible = 0, quiet = 0, worst = 0, first;
+  for (const r of rows) {
+    const start = Math.max(from, r.frame);
+    const n = Math.min(to, r.frame + r.frames) - start;
+    if (r.signal) {
+      first ??= start;
+      audible += n;
+      quiet = 0;
+    } else {
+      quiet += n;
+      worst = Math.max(worst, quiet);
+    }
+  }
+  return {signalMs:ms(audible), worstQuietMs:ms(worst),
+    firstSignalMs:first === undefined ? null : ms(first - from)};
+}
+
+function transport(rows, live, from, to) {
+  check(rows.length === live.length);
+  let prefill = 0, shortage = 0, flush = 0, gap = 0, worst = 0;
+  let shadowOnly = 0, liveOnly = 0, acknowledged = false;
+  const depth = [];
+  for (const [i,r] of rows.entries()) {
+    check(r.frame === live[i].frame && (r.epoch === 1 || (!acknowledged && !r.epoch && !r.signal)));
+    const start = Math.max(from, r.frame);
+    const end = Math.min(to, r.frame + r.frames);
+    const n = end - start;
+    if (!r.epoch) {
+      flush += n;
+      gap += n;
+    } else {
+      acknowledged = true;
+      check((r.flags === PREFILL && !r.played) ||
+        r.flags === (r.played < r.frames ? SHORTAGE : 0));
+      const delivered = Math.max(0, Math.min(end, r.frame + r.played) - start);
+      if (delivered) gap = 0;
+      gap += n - delivered;
+      if (r.flags === PREFILL) prefill += n;
+      else shortage += n - delivered;
+      depth.push(r.depth);
+    }
+    worst = Math.max(worst, gap);
+    if (r.signal && !live[i].signal) shadowOnly += n;
+    if (live[i].signal && !r.signal) liveOnly += n;
+  }
+  check(acknowledged);
+  depth.sort((a,b) => a-b);
+  return {...signal(rows, from, to), shadowOnlyMs:ms(shadowOnly), liveOnlyMs:ms(liveOnly),
+    uncoveredMs:ms(flush + prefill + shortage), worstGapMs:ms(worst),
+    flushMs:ms(flush), prefillMs:ms(prefill), shortageMs:ms(shortage),
+    depthP50Ms:ms(depth[Math.floor(depth.length / 2)])};
+}
+
+function difference(a, b) {
+  const result = {};
+  for (const key of Object.keys(a)) {
+    if (key === 'epoch') continue;
+    if (typeof a[key] === 'object') result[key] = difference(a[key], b[key]);
+    else {
+      result[key] = b[key] - a[key];
+      // A rewind can recover a skipped window.
+      check(Number.isInteger(result[key]) && (key === 'skipped' || result[key] >= 0));
+    }
+  }
+  return result;
+}
+
+// Look for complete 100 ms intervals with no post-gain signal, no
+// worklet output and no packet arrivals. Bracket each bin with the
+// quantum starts at or outside its edges. The FIFOs use overlapping input
+// windows, so their counts must never be added or treated as output frames.
+function productionBins(live, immediate, buffered, samples, packets, from, to) {
+  const bins = {total:0, dry:0, bracketed:0, noHandoff:0, noPull:0, noFresh:0, noDma:0, noStream:0, noInput:0};
+  let cursor = 0, p = 0;
+  for (let start = from; start < to; start += 4800) {
+    const end = start + 4800;
+    check(end <= to);
+    while (p < packets.length && frame(packets[p]) < start) ++p;
+    let dry = p === packets.length || frame(packets[p]) >= end;
+    const first = cursor;
+    // 100 ms spans 37.5 quanta. Include both bins' boundary quantum
+    // when checking for signal, but count each counter interval once.
+    if (first && live[first - 1].frame + 128 > start &&
+        (live[first - 1].signal || immediate[first - 1].played || buffered[first - 1].played)) dry = false;
+    while (cursor < live.length && live[cursor].frame < end) {
+      const i = cursor++;
+      if (live[i].signal || immediate[i].played || buffered[i].played) dry = false;
+    }
+    ++bins.total;
+    if (!dry) continue;
+    ++bins.dry;
+    const a = samples[live[first].frame === start ? first : first - 1];
+    const b = samples[cursor];
+    // The final boundary may have no following sample when the probe
+    // disconnects. Never turn an unknown transition into a stalled stage.
+    if (!b) continue;
+    ++bins.bracketed;
+    if (a.handedOff === b.handedOff) ++bins.noHandoff;
+    if (a.pulls === b.pulls) ++bins.noPull;
+    if (a.dma.fresh === b.dma.fresh && a.stream.fresh === b.stream.fresh) ++bins.noFresh;
+    // Overflow drops an incoming window before publication.
+    const dma = a.dma.published === b.dma.published && a.dma.dropped === b.dma.dropped;
+    const stream = a.stream.published === b.stream.published && a.stream.dropped === b.stream.dropped;
+    if (dma) ++bins.noDma;
+    if (stream) ++bins.noStream;
+    if (dma && stream) ++bins.noInput;
+  }
+  return bins;
+}
+
+export function deliveryReport({start, ack, seconds, packets, live, measurements, production, intervals}, coverage) {
+  check([5,15].includes(seconds) && measurements.length === 2 && start <= ack);
+  const from = frame(ack);
+  check(from % 128 === 0);
+  const summarize = duration => {
+    const to = from + rate * duration;
+    const {rows, start:index} = windowOf(live, from, to);
+    const samples = production.slice(index, Math.min(live.records.length, index + rows.length + 1));
+    check(samples.length >= rows.length && samples.every(s => s?.epoch === 1));
+    if (samples.length > rows.length) check(live.records[index + rows.length]?.frame === to);
+    const [immediate, buffered] = measurements.map(m => windowOf(m, from, to).rows);
+    const scheduled = coverage({from:ack, to:ack + duration, intervals});
+    return {seconds:duration, scheduleGapMs:scheduled.uncoveredMs,
+      packets:packets.filter(t => t >= ack && t < ack + duration).length,
+      production:difference(samples[0], samples.at(-1)), live:signal(rows, from, to),
+      immediate:transport(immediate, rows, from, to), buffered:transport(buffered, rows, from, to),
+      bins:productionBins(rows, immediate, buffered, samples, packets, from, to)};
+  };
+  return {ackMs:ms(from - frame(start)), packetsObserved:packets.length,
+    queues:measurements.map(({counts}) => ({prefill:counts.prefillFrames,
+      accepted:counts.accepted, rejected:counts.rejected, peak:counts.peak})),
+    firstFive:summarize(5), ...(seconds === 15 && {firstFifteen:summarize(15)})};
+}

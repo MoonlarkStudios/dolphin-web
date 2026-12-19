@@ -65,7 +65,8 @@ test('the silent meter distinguishes disconnect, connected silence and post-gain
   });
   await import('./audio-delivery/meter.js');
   const timeline = createTimeline(3);
-  const meter = new Meter({processorOptions:{timeline}});
+  const stopped = new Int32Array(new SharedArrayBuffer(4));
+  const meter = new Meter({processorOptions:{timeline, stopped}});
   const render = (frame, frames, input) => {
     globalThis.currentFrame = frame;
     const output = [new Float32Array(frames).fill(1), new Float32Array(frames).fill(1)];
@@ -79,6 +80,9 @@ test('the silent meter distinguishes disconnect, connected silence and post-gain
   right[255] = -0.25;
   assert.ok(render(192, 256, [new Float32Array(256), right]));
   assert.equal(right[255], -0.25);
+  Atomics.store(stopped, 0, 1);
+  assert.equal(meter.process([], []), false);
+  Atomics.store(stopped, 0, 0);
   assert.equal(render(448, 128, []), false);
   assert.deepEqual(readTimeline(timeline), {records:[
     {frame:0, frames:64, signal:false, flags:0, played:0, depth:0, epoch:0},
