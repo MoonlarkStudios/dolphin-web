@@ -65,12 +65,17 @@ reads the destination sample frame. The diagnostic compares both clocks
 without inferring a timestamp from the number of callbacks.
 
 A repeated or skipped ramp timestamp invalidates the launch. Each
-interval must have complete, consecutive quanta on all three ramps.
-`heldGlobals` counts a repeated global frame only when all three processors
-independently observe that same single-quantum hold, both neighbors
-agree with the ramp, and the global immediately catches up. Any other
-disagreement fails the trace. Report these observations separately and
-retain failed launch counts. Never interpolate across a missing quantum.
+interval must have complete, consecutive samples on all three ramps.
+`globalClockContinuous` fails on any hold. `heldGlobals` and `longestHold`
+report total and peak affected quanta. A sample-clock observation can
+survive a global hold only when all three processors independently
+observe the same repeated value, both neighbors agree with the ramp,
+and the global catches up. A changing lag or any other disagreement
+fails the trace. Report held-clock observations separately and retain
+failed launch counts. Each interval must stand on its own. A hold
+that continues beyond the available confirmation at the five-second
+cut invalidates that capture even if the longer trace recovers.
+Never interpolate across a missing quantum.
 
 - `production` contains changes in Libretro stereo frames requested, mixed,
   padded, handed off and accepted. Acceptance by RetroArch does not imply

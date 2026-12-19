@@ -19,13 +19,15 @@ export function armClock(clock, nodes) {
 }
 
 // Before the scheduled ramp the caller leaves its outputs silent.
-// Validate both ends of the quantum, including the fractional tolerance
-// for evaluating automation in float32.
+// Validate every rendered sample, including the fractional tolerance
+// for evaluating automation in float32. A missing sample invalidates
+// the quantum even when its two endpoints are correct.
 export function renderedFrame({renderFrame:values}, length) {
   if (values[0] === -1) return -1;
   const frame = Math.round(values[0]);
-  if (values.length !== length || !Number.isSafeInteger(frame) || frame < 0 ||
-      Math.round(values[length - 1]) !== frame + length - 1)
+  if (values.length !== length || !Number.isSafeInteger(frame) || frame < 0)
     throw Error('Invalid sample clock');
+  for (let i = 1; i < length; ++i)
+    if (Math.round(values[i]) !== frame + i) throw Error('Discontinuous sample clock');
   return frame;
 }

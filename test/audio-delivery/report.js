@@ -20,19 +20,25 @@ function windowOf({records, overflow}, from, to) {
   }
   if (i < records.length) check(records[i].frame === next);
   const rows = records.slice(start, i);
-  // Surface a held worklet global only if the independent ramp advanced
-  // normally and the global caught up on the next render. Preserve all
-  // other clock disagreements as failed observations.
+  // Verify the global clock separately. A hold must repeat exactly the
+  // last confirmed frame until the global catches up to the sample ramp.
+  // An open-ended hold, changing lag or disagreement across processors
+  // cannot establish a common time base. Never retime a render.
+  let heldGlobals = 0, longestHold = 0;
   for (let j = start; j < i; ++j) {
-    const r = records[j];
-    if (r.reportedFrame === undefined) continue;
-    if (r.reportedFrame !== r.frame - 128 ||
-        records[j - 1]?.frame !== r.reportedFrame || records[j - 1].reportedFrame !== undefined ||
-        records[j + 1]?.frame !== r.frame + 128 || records[j + 1].reportedFrame !== undefined)
-      throw Error('[endurance:delivery-records] Expected frame ' + r.frame + ', global reported ' + r.reportedFrame);
+    const held = records[j].reportedFrame;
+    if (held === undefined) continue;
+    const first = j;
+    while (j + 1 < i && records[j + 1].reportedFrame === held) ++j;
+    if (held !== records[first].frame - 128 ||
+        records[first - 1]?.frame !== held || records[first - 1].reportedFrame !== undefined ||
+        records[j + 1]?.frame !== records[j].frame + 128 || records[j + 1].reportedFrame !== undefined)
+      throw Error('[endurance:delivery-records] Expected frame ' + records[first].frame + ', global reported ' + held);
+    heldGlobals += j - first + 1;
+    longestHold = Math.max(longestHold, j - first + 1);
   }
   const nextRecord = records[i];
-  return {start, rows, bracket:nextRecord?.frame === to && nextRecord.frames === 128 &&
+  return {start, rows, heldGlobals, longestHold, bracket:nextRecord?.frame === to && nextRecord.frames === 128 &&
     nextRecord.reportedFrame === undefined};
 }
 
@@ -164,7 +170,8 @@ export function deliveryReport({start, ack, seconds, packets, live, measurements
     const samples = production.slice(index, index + rows.length + extra);
     check(samples.length >= rows.length && samples.every(s => s?.epoch === 1));
     const scheduled = coverage({from:ack, to:ack + duration, intervals});
-    return {seconds:duration, heldGlobals:rows.filter(r => r.reportedFrame !== undefined).length,
+    return {seconds:duration, heldGlobals:windows[0].heldGlobals, longestHold:windows[0].longestHold,
+      globalClockContinuous:windows[0].heldGlobals === 0,
       scheduleGapMs:scheduled.uncoveredMs,
       packets:packets.filter(t => t >= ack && t < ack + duration).length,
       production:difference(samples[0], samples.at(-1)), live:signal(rows, from, to),

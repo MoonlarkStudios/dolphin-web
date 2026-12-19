@@ -115,12 +115,15 @@ test('the render ramp encodes time independently at both ends of a quantum', () 
   assert.equal(renderedFrame({renderFrame:[-1]}, 128), -1);
   const renderFrame = Float32Array.from({length:128}, (_, i) => 48000 + i);
   assert.equal(renderedFrame({renderFrame}, 128), 48000);
+  renderFrame[61] = 48060;
+  assert.throws(() => renderedFrame({renderFrame}, 128), /sample clock/);
+  renderFrame[61] = 48061;
   renderFrame[127] = 48126;
   assert.throws(() => renderedFrame({renderFrame}, 128), /sample clock/);
   assert.throws(() => renderedFrame({renderFrame:[100]}, 128), /sample clock/);
 });
 
-test('a held global needs three independent matching ramps and immediate clock recovery', () => {
+test('a held global needs three independent matching ramps and confirmed clock recovery', () => {
   const data = fixture();
   const logs = [data.live, ...data.measurements];
   data.live.records[2].reportedFrame = 48000;
@@ -128,6 +131,18 @@ test('a held global needs three independent matching ramps and immediate clock r
   for (const log of logs) log.records[2].reportedFrame = 48000;
   assert.equal(deliveryReport(data, audioCoverage).firstFive.heldGlobals, 1);
   for (const log of logs) log.records[3].reportedFrame = 48000;
+  const repeated = deliveryReport(data, audioCoverage).firstFive;
+  assert.equal(repeated.globalClockContinuous, false);
+  assert.equal(repeated.heldGlobals, 2);
+  assert.equal(repeated.longestHold, 2);
+  // A constant lag is not a held global. This would require inferring
+  // the actual render time, even though the three processors agree.
+  for (const log of logs) log.records[3].reportedFrame = 48128;
+  assert.throws(() => deliveryReport(data, audioCoverage), /delivery-records/);
+  for (const log of logs) {
+    log.records[3].reportedFrame = 48000;
+    log.records[3].frame = 48128;
+  }
   assert.throws(() => deliveryReport(data, audioCoverage), /delivery-records/);
 });
 
