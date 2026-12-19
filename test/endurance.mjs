@@ -10,6 +10,7 @@ import {audioRestoreReport, observeAudioRestore, usesAudioPrefix} from './audio-
 import {checkWorkerBoot, requestWorkerBoot, workerBootOptions} from './worker-boot.mjs';
 import {beginRestoreIo, endRestoreIo} from './restore-io.mjs';
 import {restoreMarks, traceRestoreCompiler} from './restore-compiler.mjs';
+import {functionTarget, functionTrial} from './region-function-trial.mjs';
 import {armRegionTrial} from './restore-region-trial.mjs';
 import {observeDisplay} from './endurance-display.mjs';
 
@@ -21,7 +22,7 @@ function toggle(name, value = '0') {
 export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUNDLE:bundle,
   ENDURANCE_CPU_THREAD:thread, ENDURANCE_GPU_IDLE:gpuIdle, ENDURANCE_SYNC_ON_IDLE:sync,
   ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace, ENDURANCE_RESTORE_PROFILE:profile,
-  ENDURANCE_RESTORE_REGIONS:regions,
+  ENDURANCE_RESTORE_REGIONS:regions, ENDURANCE_FUNCTION_BYTES:target,
   ENDURANCE_SECONDS:duration = '1800', ENDURANCE_SEGMENT_SECONDS:segment = duration}) {
   if (!bundle || !save || !/\.(iso|gcm|rvz)$/i.test(disc ?? ''))
     throw Error('Set ENDURANCE_BUNDLE, GAMECUBE_DISC (ISO/GCM/RVZ) and GAMECUBE_STATE (raw save)');
@@ -38,7 +39,10 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
     throw Error('ENDURANCE_RESTORE_PROFILE requires ENDURANCE_AUDIO_TRACE=fields');
   if (regions !== undefined && !restoreProfile)
     throw Error('ENDURANCE_RESTORE_REGIONS requires ENDURANCE_RESTORE_PROFILE=1');
-  return {disc, save, bundle, seconds, segmentSeconds, restoreProfile,
+  const functionBytes = functionTarget(target);
+  if (functionBytes !== undefined && regions !== undefined)
+    throw Error('Function trials require normal region dispatch');
+  return {disc, save, bundle, seconds, segmentSeconds, restoreProfile, functionBytes,
     ...(regions !== undefined && {restoreRegions:toggle('ENDURANCE_RESTORE_REGIONS', regions)}),
     ...workerBootOptions({gpuIdle,
       cpuThread:thread === undefined ? undefined : toggle('ENDURANCE_CPU_THREAD', thread),
@@ -227,12 +231,18 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
   verify();
   diagnostic.stage = 'restore';
   delete diagnostic.index;
-  const preparation = await page.evaluate(() => {
+  const preparation = await page.evaluate(target => {
     const regions = window.EJS_emulator?.Module?.dolphinRegions?.();
     if (regions?.state !== 'ready') throw Error('Compiler preparation failed');
     document.body.append(Object.assign(document.createElement('input'), {type:'file', hidden:true, id:'save'}));
-    return {prepareMs:regions.ms, warmed:regions.warmed};
-  });
+    const result = {prepareMs:regions.ms, warmed:regions.warmed};
+    if (target !== undefined) {
+      const {functions, entries, codeBytes, declined, invalid, deferred, refused, stale} = regions;
+      if (functions?.target !== target) throw Error('Missing region function trial');
+      result.regionFunctions = {...functions, entries, codeBytes, declined, invalid, deferred, refused, stale};
+    }
+    return result;
+  }, config.functionBytes);
   await page.locator('#save').setInputFiles(config.save);
   const restore = async () => {
     if (config.restoreProfile) await page.evaluate(beginRestoreIo);
@@ -279,7 +289,8 @@ async function main() {
     throw Error('Invalid disc or checkpoint');
   const {chromium} = await import('playwright');
   const {routes, version, manifestSha256} = release(config.bundle);
-  const server = await serveFiles(routes, 0, {blobScripts:true});
+  const trial = functionTrial(routes, config.functionBytes);
+  const server = await serveFiles(routes, 0, {blobScripts:true, transform:trial?.transform});
   const emit = event => console.log(JSON.stringify(event));
   const diagnostic = {stage:'launch', events:[]};
   let browser, timer;
@@ -287,6 +298,7 @@ async function main() {
     browser = await chromium.launch(chromiumOptions());
     emit({event:'start', version, manifestSha256, browser:browser.version(), seconds:config.seconds,
       segmentSeconds:config.segmentSeconds,
+      ...(trial && {functionBytes:config.functionBytes, regionAdapterSha256:trial.sha256}),
       ...(config.cpuThread !== undefined && {cpuThreadRequested:config.cpuThread}),
       ...(config.gpuSpinUs !== undefined && {gpuSpinUsRequested:config.gpuSpinUs}),
       ...(config.syncOnIdle !== undefined && {syncOnIdleRequested:config.syncOnIdle}),

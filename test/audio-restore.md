@@ -219,3 +219,46 @@ Changing execution changes guest progress and the work reached in five
 seconds. The comparison measures sensitivity to region dispatch. It cannot
 assign individual Chromium compiler batches to modules. Check the following
 gameplay window for deferred costs. Use an ordinary run for qualification.
+
+## Compare generated Wasm function sizes
+
+Set the [endurance inputs](endurance.md) first. Use separate Chromium
+launches with the same checkpoint, browser, package, CPU affinity and
+duration. Reverse the order on a repeat. For an unprofiled comparison,
+omit `ENDURANCE_RESTORE_PROFILE` in both arms.
+
+```sh
+for bytes in 0 24000; do
+  ENDURANCE_SECONDS=30 ENDURANCE_AUDIO_TRACE=fields \
+    ENDURANCE_RESTORE_PROFILE=1 ENDURANCE_FUNCTION_BYTES="$bytes" \
+    node test/endurance.mjs > "/private/functions-$bytes.jsonl"
+done
+```
+
+An unset target serves the ordinary package. Explicit zero runs the
+instrumented control with the default formation. Values from 1 to 96000
+request a fragment body size in bytes through the pinned translator.
+The harness changes only the region adapter served on loopback. It passes
+the same target into the module key. The verified package remains intact.
+`start.manifestSha256` identifies the input package and
+`start.regionAdapterSha256` identifies the experimental response.
+These runs cannot qualify a release. Leave `ENDURANCE_RESTORE_REGIONS`
+unset to retain cross-region dispatch and normal guarded activation.
+
+Read `restored.regionFunctions` alongside `prepareMs`, `modules` and
+`warmed`. The harness reads body lengths from the queued Wasm code
+sections once during preparation. It reports the number of fragments,
+their nearest-rank `p95` and `max` sizes, and the largest dispatcher
+separately. `codeBytes` counts complete modules. A single oversized first
+block can survive the target. `aboveTarget` counts surviving exceptions
+and is null in the control. The translator can leave oversized continuation
+blocks as exits. `budgetRefused` counts refusals under the continuation
+budget and excludes those oversized blocks.
+
+Compare queued `entries`, module counts and refusals before interpreting
+a size reduction. Lost entries can move work into other execution paths.
+Equal counts cannot prove identical guest coverage. Check `window.chained`
+per emulated second, speed, motion and both audio intervals. A positive
+transfer count proves some handoffs succeeded. The separate
+`npm run test:region-continue` CPU differential checks specific entry sets,
+taken branches, return state and invalidation against the interpreter.
