@@ -20,7 +20,7 @@ reverse order on repeat passes. Do not combine this with translation
 pacing, generated function trials or repeated restores. Keep raw traces,
 disc images and checkpoints private.
 
-## Three different observations
+## Regular and worklet observations
 
 1. The regular run leaves the frontend rate alone. RetroArch can submit
    44.1 kHz buffers to a 48 kHz Web Audio context.
@@ -147,3 +147,49 @@ at a bin boundary without counting any frame twice. These durations
 estimate where progress stopped on the render clock. A descheduled
 thread stays in its previous stage. A full slot cannot by itself
 distinguish compilation, CPU execution and GPU backpressure.
+
+## Test a refill during field admission
+
+Use paired fresh launches with the same package, diagnostic archive,
+checkpoint and CPU allocation. Keep all the worklet checks above.
+Reverse the order on the next pass.
+
+```sh
+ENDURANCE_AUDIO_DELIVERY=observe node test/endurance.mjs > /private/observe.jsonl
+ENDURANCE_AUDIO_DELIVERY=advance node test/endurance.mjs > /private/advance.jsonl
+```
+
+Both arms slice the existing field wait at roughly 8 ms for the first
+300 fields after restore. The worker keeps its original admission
+deadline. Between slices the engine command has returned. The worker
+can ask the browser to mix audio synchronously without granting another
+field, moving input or changing the owner of either callback.
+
+- `observe` counts opportunities. `advance` also checks for low output
+  once per wait, after each input has published at least two windows
+  during that wait. `serviceProxy` covers this extra dispatch and return.
+- The driver can request enough source frames to complete one packet.
+  At 48 kHz the limit is 256 stereo frames. The next ordinary demand
+  pays back the advance before requesting more audio. Any outstanding
+  balance blocks another advance. A failed handoff ends the trial.
+- A new publication can sit behind a rewind. This diagnostic deliberately
+  records any stale or replayed reads during the advance. The separate
+  [freshness trial](../desktop/README.md#diagnose-worker-audio-during-admission-waits)
+  retains its stricter admission rule.
+
+Read `delivery.service` after gameplay. `eligible` counts admissions
+meeting the publication rule. `checks` counts actual driver inquiries,
+`pulls` counts successful handoffs and `frames` must equal `debited`.
+`packets` counts complete OpenAL packets assembled during those handoffs
+using the change in driver writes and the staged tail. A handoff can
+finish with zero packets (`withoutPacket`). Packets can include data
+staged by an earlier call. Compare the `dma` and `stream` reads during
+advances with `allDma` and `allStream` across the same 300 fields in
+each arm. Check skipped windows and overflow as well as replay.
+
+These field totals do not share the fixed render windows. On a slow
+restore the service can outlast the worklets and extend into the
+playback check. The extra demand checks can lower `noPull` even when
+they deliver nothing. Evaluate listener signal, longest quiet stretch,
+missing frames, fresh input and visible gameplay together. Keep the
+regular player and the unsliced worklet arm as separate controls.

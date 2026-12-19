@@ -144,10 +144,11 @@ if options.audio_production:
     # The tap runs before scheduling a complete OpenAL packet. Keep its
     # driver object, link inputs and executable out of the release path.
     audio = 'audio/drivers/openal.o'
-    probe = objects / 'production'
+    probe = objects / 'production-service'
     if args.count(str(objects / audio)) != 1:
         raise SystemExit('Expected one OpenAL object in the RetroArch link.')
-    run(*frontend, probe / audio, 'CC=emcc -DDOLPHIN_AUDIO_PRODUCTION', f'OBJDIR={probe}', cwd=ra)
+    run(*frontend, probe / audio, 'CC=emcc -DDOLPHIN_AUDIO_PRODUCTION -DDOLPHIN_GUEST_SERVICE',
+        f'OBJDIR={probe}', cwd=ra)
     args[args.index(str(objects / audio))] = str(probe / audio)
     (out / 'audio-production.rsp').write_text(shlex.join(args) + '\n')
     run('ninja', '-j' + jobs, 'dolphin_audio_worker', cwd=cmake)

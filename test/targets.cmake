@@ -127,7 +127,8 @@ foreach(property IN ITEMS COMPILE_DEFINITIONS COMPILE_OPTIONS INCLUDE_DIRECTORIE
   get_target_property(regular dolphin_emulatorjs ${property})
   set_property(TARGET dolphin_audio_worker PROPERTY ${property} "${regular}")
 endforeach()
-target_compile_definitions(dolphin_audio_worker PRIVATE DOLPHIN_AUDIO_PRODUCTION=1 DOLPHIN_GUEST_MIXER=1)
+target_compile_definitions(dolphin_audio_worker PRIVATE
+  DOLPHIN_AUDIO_PRODUCTION=1 DOLPHIN_GUEST_MIXER=1 DOLPHIN_GUEST_SERVICE=1)
 target_include_directories(dolphin_audio_worker PRIVATE "${RETRO_ROOT}/test")
 
 # Change one thing at a time against the combined dispatch and exit control.

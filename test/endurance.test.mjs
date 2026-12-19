@@ -8,9 +8,22 @@ import {dirname, join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {EventEmitter, getEventListeners} from 'node:events';
 import {options, release, rss, summarize, failureSignal, observeFailures, measurePlayback} from './endurance.mjs';
-import {startGameplay} from './endurance-session.mjs';
+import {restoreGame, startGameplay} from './endurance-session.mjs';
 import {observeDisplay} from './endurance-display.mjs';
 import {audioCoverage} from './audio-schedule.mjs';
+
+test('restore rejects a service hook outside the delivery probe and incomplete probes', async () => {
+  const hook = () => {};
+  const complete = {_DolphinGuestService:hook, _DolphinGuestServiceStats:hook, _DolphinGuestAudioProduction:hook};
+  const window = {EJS_emulator:{started:true, getCore:() => 'dolphin'}, EJS_dolphinWebGPU:{worker:true}};
+  for (const key of Object.keys(complete)) {
+    for (const deliveryProbe of [false, true]) {
+      window.EJS_emulator.Module = deliveryProbe ? {...complete, [key]:undefined} : {[key]:hook};
+      await assert.rejects(runInNewContext('(' + restoreGame + ')({deliveryProbe})', {window, deliveryProbe}),
+        /Unexpected Dolphin worker configuration/);
+    }
+  }
+});
 
 test('one 30-minute session by default and explicit shorter smoke durations', () => {
   const env = {GAMECUBE_DISC:'local.iso', GAMECUBE_STATE:'save', ENDURANCE_BUNDLE:'package'};

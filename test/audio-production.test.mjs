@@ -37,13 +37,13 @@ test('validate shared storage, pointer extents, alignment, version and disjoint 
 
 test('the low nibble of each stable stamp indexes the native v2 stages', () => {
   const {heap, main} = fixture();
-  const production = createProduction(heap, 20, 11);
-  for (let i = 0; i < 11; ++i) {
+  const production = createProduction(heap, 20, 12);
+  for (let i = 0; i < 12; ++i) {
     Atomics.store(main, 10, (i << 4) | i);
     sampleProduction(production);
   }
   assert.deepEqual(readProduction(production).map(r => stageNames[r.stamp & 15]),
-    ['outside', 'waitSlot', 'padsProxy', 'pads', 'sync', 'outputProxy', 'present', 'demand', 'mix', 'handoff', 'resume']);
+    ['outside', 'waitSlot', 'padsProxy', 'pads', 'sync', 'outputProxy', 'present', 'demand', 'mix', 'handoff', 'resume', 'serviceProxy']);
 });
 
 test('read field credits once between stage stamps and reject invalid values offline', t => {
@@ -128,7 +128,7 @@ test('a transition invalidates only the stamp even if the stage repeats', t => {
 });
 
 test('reject an unknown stage on either side of the sample during offline decoding', t => {
-  for (const [before, after] of [[11, 0], [3, 0xffffffff], [15, 15]]) {
+  for (const [before, after] of [[12, 0], [3, 0xffffffff], [15, 15]]) {
     const {heap, main} = fixture();
     const production = createProduction(heap, 20, 1);
     Atomics.store(main, 10, before);

@@ -93,6 +93,8 @@ int main() {
   ap::words[10] = 0xfffffff1;
   ap::enter(Stage::waitSlot);
   check(0, 1); // serial wraps independently of the stage
+  ap::enter(Stage::serviceProxy);
+  check(1, 11);
   ap::words[1] = 0x7fffffff;
   ap::restore();
   assert(words[1] == 0); // the reset marker must never leak into an epoch

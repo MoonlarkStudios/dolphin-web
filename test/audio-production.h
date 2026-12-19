@@ -25,9 +25,9 @@ inline void observe_credits(const Counter& value) {
 }
 
 enum class Stage : uint32_t {
-  outside, waitSlot, padsProxy, pads, sync, outputProxy, present, demand, mix, handoff, resume
+  outside, waitSlot, padsProxy, pads, sync, outputProxy, present, demand, mix, handoff, resume, serviceProxy
 };
-static_assert(static_cast<uint32_t>(Stage::resume) < 16);
+static_assert(static_cast<uint32_t>(Stage::serviceProxy) < 16);
 
 // Synchronous proxy calls transfer the single writer to the callback and
 // back. The serial distinguishes a return to the same stage from a stall.

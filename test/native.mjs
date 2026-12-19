@@ -37,6 +37,8 @@ test('audio probe separates guest production, padding and partial frontend accep
   t => runFixture(t, 'audio-production'));
 test('worker audio advances only fresh input between admission slices',
   t => runFixture(t, 'worker-service'));
+test('the delivery probe tracks bounded refill against the next field grant',
+  t => runFixture(t, 'worker-service', ['-DDOLPHIN_AUDIO_PRODUCTION']));
 test('field control drains both slots and fences guest stops before resuming',
   t => runFixture(t, 'field-control', ['-pthread']));
 test('XFB scanouts bracket queued copies across swap boundaries', t => runFixture(t, 'guest-xfb'));
@@ -75,11 +77,16 @@ function openalFixture(t) {
 
 test('OpenAL handles partial packets, suspension under pressure and recovery', t => {
   const dir = openalFixture(t);
-  for (const flags of [[], ['-DDOLPHIN_GUEST_REFILL'], ['-DDOLPHIN_GUEST_REFILL', '-DDOLPHIN_GUEST_SERVICE']]) {
+  for (const flags of [[], ['-DDOLPHIN_GUEST_REFILL'], ['-DDOLPHIN_GUEST_SERVICE'],
+    ['-DDOLPHIN_GUEST_REFILL', '-DDOLPHIN_GUEST_SERVICE']]) {
     const exe = join(dir, flags.length ? 'probe' : 'openal');
     execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', ...flags, '-I', dir, 'test/openal.c', '-o', exe]);
     execFileSync(exe);
   }
 });
 test('an early worker pull is charged once before fitting actual OpenAL slots',
-  t => runFixture(t, 'worker-openal', ['-I', openalFixture(t)]));
+  t => {
+    const dir = openalFixture(t);
+    for (const flags of [['-DDOLPHIN_GUEST_REFILL'], ['-DDOLPHIN_AUDIO_PRODUCTION']])
+      runFixture(t, 'worker-openal', ['-I', dir, ...flags]);
+  });

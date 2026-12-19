@@ -3,7 +3,7 @@
 // remain at fixed offsets for this instance. Keep the heap views on the
 // page and worklet. Only the append-only sample log is read for analysis.
 export const stageNames = Object.freeze(['outside', 'waitSlot', 'padsProxy', 'pads', 'sync',
-  'outputProxy', 'present', 'demand', 'mix', 'handoff', 'resume']);
+  'outputProxy', 'present', 'demand', 'mix', 'handoff', 'resume', 'serviceProxy']);
 const resetting = 0x80000000;
 const words = 22; // epoch, six output counters, two six-counter FIFOs, stamps and field credits
 

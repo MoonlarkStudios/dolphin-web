@@ -10,7 +10,7 @@ import {audioRestoreReport, observeAudioRestore, prefixSeconds} from './audio-re
 import {checkWorkerBoot, requestWorkerBoot, workerBootOptions} from './worker-boot.mjs';
 import {beginRestoreIo, endRestoreIo} from './restore-io.mjs';
 import {restoreMarks, traceRestoreCompiler} from './restore-compiler.mjs';
-import {armDelivery, deliveryTrial, detachDelivery, summarizeDelivery} from './audio-delivery/trial.mjs';
+import {armDelivery, deliveryTrial, detachDelivery, summarizeDelivery, usesDeliveryProbe} from './audio-delivery/trial.mjs';
 import {functionTarget, functionTrial} from './region-function-trial.mjs';
 import {planDigest, savePlan, splitStudy, studyInput} from './region-split/study.mjs';
 import {profileDispatch} from './region-split/dispatch.mjs';
@@ -53,8 +53,7 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   const startupAudio = toggle('ENDURANCE_STARTUP_AUDIO', startup);
   if (audioTrace === 'early' && (startupAudio || segmentSeconds !== seconds || functionBytes !== undefined))
     throw Error('Early restore requires one segment without a startup or function trial');
-  if (delivery !== undefined && !['control','worklet'].includes(delivery))
-    throw Error('ENDURANCE_AUDIO_DELIVERY must be control or worklet');
+  const deliveryProbe = usesDeliveryProbe(delivery);
   if (delivery && (!['early', 'passive'].includes(audioTrace) || segmentSeconds !== seconds ||
       functionBytes !== undefined || pacing === '1'))
     throw Error('Audio delivery requires one early or passive restore without compiler trials');
@@ -69,7 +68,7 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
       cpuThread:thread === undefined ? undefined : toggle('ENDURANCE_CPU_THREAD', thread),
       syncOnIdle:sync === undefined ? undefined : toggle('ENDURANCE_SYNC_ON_IDLE', sync)}),
     display:toggle('ENDURANCE_DISPLAY', display),
-    startupAudio, audioDelivery:delivery, paceTranslation:toggle('ENDURANCE_TRANSLATION_PACING', pacing),
+    startupAudio, audioDelivery:delivery, deliveryProbe, paceTranslation:toggle('ENDURANCE_TRANSLATION_PACING', pacing),
     audioTrace:prefixSeconds(audioTrace) ? audioTrace : audioTrace === '1'};
 }
 
@@ -244,7 +243,7 @@ async function run(browser, url, config, emit, diagnostic) {
     if (driver.rate !== 48000 || c.AL.currentCtx.audioCtx.sampleRate !== 48000 ||
         Boolean(c._DolphinGuestAudioProduction) !== worklet)
       throw Error('[endurance:delivery-mode]');
-  }, config.audioDelivery === 'worklet');
+  }, config.deliveryProbe);
   emit({event:'booted', bootMs, syncOnIdle:activeSync, ...(audio48k && {outputRate:48000})});
   if (config.audioTrace !== 'early') await waitForCompiler(page, diagnostic);
   if (config.startupAudio)
@@ -299,12 +298,12 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
   await page.locator('#save').setInputFiles(config.save);
   const restore = async () => {
     if (config.restoreProfile) await page.evaluate(beginRestoreIo);
-    if (config.audioDelivery === 'worklet') preparation.deliverySetupMs = await armDelivery(page);
+    if (config.deliveryProbe) preparation.deliverySetupMs = await armDelivery(page, config.audioDelivery);
     if (config.audioTrace)
       await observeAudioRestore(page, config.audioTrace, config.restoreProfile ? restoreMarks : undefined);
     if (config.restoreRegions !== undefined) await page.evaluate(armRegionTrial, config.restoreRegions);
-    await page.evaluate(restoreGame, config.display);
-    if (config.audioDelivery === 'worklet')
+    await page.evaluate(restoreGame, {display:config.display, deliveryProbe:config.deliveryProbe});
+    if (config.deliveryProbe)
       preparation.deliveryDetachMs = await detachDelivery(page, prefixSeconds(config.audioTrace));
     // On a failed restore the runner discards the entire browser.
     if (config.restoreProfile) preparation.io = await page.evaluate(endRestoreIo);
@@ -350,9 +349,9 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
     windows.push(row);
     emit({event:'window', index:i + 1, ...row});
   }
-  if (config.audioDelivery === 'worklet') {
+  if (config.deliveryProbe) {
     diagnostic.stage = 'delivery';
-    emit({event:'delivery', ...await summarizeDelivery(page)});
+    emit({event:'delivery', ...await summarizeDelivery(page, config.audioDelivery)});
     verify();
   }
   return summarize(windows);
@@ -367,7 +366,7 @@ async function main() {
   const {routes, version, manifestSha256} = release(config.bundle);
   const study = studyInput(config.study);
   const trial = functionTrial(routes, config.functionBytes, config.split, study);
-  const delivery = config.audioDelivery === 'worklet' && deliveryTrial(routes);
+  const delivery = config.deliveryProbe && deliveryTrial(routes);
   if (config.dispatchProfile) config.archive = trial.digests.probeArchiveSha256;
   const server = await serveFiles(routes, 0, {blobScripts:true, transform:trial?.transform ?? delivery?.transform});
   const emit = event => console.log(JSON.stringify(event));
