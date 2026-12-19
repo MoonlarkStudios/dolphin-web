@@ -250,7 +250,8 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
     const regions = window.EJS_emulator?.Module?.dolphinRegions?.();
     if (regions?.state !== 'ready') throw Error('Compiler preparation failed');
     document.body.append(Object.assign(document.createElement('input'), {type:'file', hidden:true, id:'save'}));
-    const result = {prepareMs:regions.ms, warmed:regions.warmed};
+    const result = {prepareMs:regions.ms, warmed:regions.warmed,
+      assemblyFallback:regions.assemblyFallback};
     if (target !== undefined) {
       const {functions, entries, codeBytes, declined, invalid, deferred, refused, stale} = regions;
       if (functions?.target !== target) throw Error('Missing region function trial');

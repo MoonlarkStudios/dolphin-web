@@ -223,3 +223,53 @@ test('the mounted planner observes a restore before or after its dynamic import'
     assert.equal(core.stops, 1);
   }
 });
+
+test('the mounted assembler transfers identical modules and distinguishes invalid input from worker failure', async t => {
+  const dir = await stageRegions(t);
+  const {createMountedAssembler} = await import(join(dir, 'mounted-regions.js'));
+  const {installAotAssemblerWorker} = await import(join(dir, 'devices/aot-assembler-worker.js'));
+  const {assembleRegion} = await import(join(dir, 'devices/aot-region-module.js'));
+  const options = {helpers:{}, pcOffset:0, memoryPages:2, chain:true, fragmentEntries:true};
+  const fragments = [{entry:4, entries:[4], code:[0, 0x41, 0, 0x0b], relocs:[]}];
+  const expected = assembleRegion(fragments, options).bytes;
+  const controller = new AbortController();
+  let sent = 0, stopped = 0;
+  const worker = {
+    postMessage(data) {
+      ++sent;
+      scope.onmessage({data:structuredClone(data)});
+    },
+    terminate() { ++stopped; }
+  };
+  const scope = {
+    postMessage(data, transfer) {
+      worker.onmessage({data:structuredClone(data, {transfer})});
+    }
+  };
+  installAotAssemblerWorker(scope);
+  const client = createMountedAssembler(options, controller.signal, () => worker);
+  t.after(() => client.terminate());
+  await assert.rejects(client.assemble([]), /no fragments/);
+  assert.deepEqual(await client.assemble(fragments), expected);
+  assert.equal(client.failed, null);
+  worker.postMessage = () => { ++sent; worker.onmessageerror(); };
+  assert.deepEqual(await client.assemble(fragments), expected);
+  assert.deepEqual(await client.assemble(fragments), expected);
+  assert.ok(client.failed);
+  assert.equal(sent, 3);
+  assert.equal(stopped, 1);
+});
+
+test('retiring the planner drops a pending assembly without synchronous retry', async t => {
+  const dir = await stageRegions(t);
+  const {createMountedAssembler} = await import(join(dir, 'mounted-regions.js'));
+  const controller = new AbortController();
+  let stopped = 0;
+  const worker = {postMessage() {}, terminate() { ++stopped; }};
+  const client = createMountedAssembler({}, controller.signal, () => worker);
+  const pending = client.assemble([]);
+  controller.abort();
+  client.terminate();
+  await assert.rejects(pending, {name:'AbortError'});
+  assert.equal(stopped, 1);
+});

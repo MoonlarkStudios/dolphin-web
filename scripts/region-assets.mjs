@@ -13,7 +13,7 @@ export function regionAssets() {
   assets.set('region-policy.wasm',
     readFileSync('compiler/target/wasm32-unknown-unknown/release/region_policy.wasm'));
   const planner = readFileSync('browser/region-devices.txt', 'utf8').trim().split(/\r?\n/);
-  for (const name of [...planner, 'aot-cache.js', 'aot-compiler-worker.js', 'dol.js', 'incremental-sha256.js',
+  for (const name of [...planner, 'aot-cache.js', 'aot-assembler-worker.js', 'aot-compiler-worker.js', 'dol.js', 'incremental-sha256.js',
     'jit-cache-identity.js', 'prebuilt-jit-cache-format.js', 'remote-disc.js', 'wasm-feature-probe.js']) {
     if (!/^[a-z0-9-]+\.js$/.test(name)) throw Error('Invalid planner dependency');
     assets.set('devices/' + name, read('src/' + name));

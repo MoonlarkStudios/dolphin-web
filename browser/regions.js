@@ -28,7 +28,7 @@ export function beginRegions(core, file, busy) {
 
 // The host owns discovery and disc access. Both hosts share translation,
 // memory limits, compilation identity and the same CPU install queue.
-export function beginRegionPlan(core, busy, prepare) {
+export function beginRegionPlan(core, busy, prepare, createAssembler) {
   return regionSession(busy, async (signal, access, warmup) => {
     if (!probeWasmFeatures().tailCall) return;
     const quote = await policy(signal);
@@ -52,10 +52,12 @@ export function beginRegionPlan(core, busy, prepare) {
       }
     });
     if (!translator) return;
+    const assembleOptions = {...assemble, fragmentEntries:Boolean(keyParts.codegenMask & (1 << 16))};
+    const assembler = createAssembler?.(assembleOptions, signal);
     let stale = 0;
     const optimizer = new AotOptimizer({
       discKey, keyParts, translator, buildPlan:() => plan, maxNotReadyWaits:3,
-      assembleOptions:{...assemble, fragmentEntries:Boolean(keyParts.codegenMask & (1 << 16))},
+      assembleOptions, assemble:assembler?.assemble,
       // The optimizer offers each result to the installer before its optional
       // write. Do not retain another copy of any module or read cached code.
       openCache:() => ({put:() => ({failed:[]})}),
@@ -77,13 +79,18 @@ export function beginRegionPlan(core, busy, prepare) {
     });
     let done;
     optimizer.addEventListener('optimization-done', event => { done = event.detail; });
-    const cancel = () => optimizer.cancel();
+    const cancel = () => {
+      optimizer.cancel();
+      assembler?.terminate();
+    };
     signal.addEventListener('abort', cancel);
     try {
       await optimizer.start({resume:false});
-      return {done, totals:{...queue.snapshot(), warmed:warmup.completed()}, stale};
+      return {done, totals:{...queue.snapshot(), warmed:warmup.completed(),
+        ...(assembler && {assemblyFallback:Boolean(assembler.failed)})}, stale};
     } finally {
       signal.removeEventListener('abort', cancel);
+      assembler?.terminate();
     }
   }, () => core._DolphinWeb_JitSetRegionsEnabled(1));
 }
