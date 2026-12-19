@@ -404,3 +404,12 @@ test('FIFO alerts report an anonymous warning separately from fatal worker signa
   assert.deepEqual(events, [{source:'console', operation:undefined,
     kind:'retained resampler history', frames:[]}]);
 });
+
+test('an early restore requires a fresh launch without a competing startup observer', () => {
+  const env = {GAMECUBE_DISC:'local.iso', GAMECUBE_STATE:'save', ENDURANCE_BUNDLE:'package',
+    ENDURANCE_AUDIO_TRACE:'early'};
+  assert.equal(options(env).audioTrace, 'early');
+  for (const change of [{ENDURANCE_STARTUP_AUDIO:'1'}, {ENDURANCE_SEGMENT_SECONDS:'30'},
+    {ENDURANCE_FUNCTION_BYTES:'0'}, {ENDURANCE_SPLIT_BYTES:'24000'}])
+    assert.throws(() => options({...env, ...change}), /Early restore/);
+});

@@ -103,6 +103,8 @@ export function createReplay(heap, threads, onFailure, {
         case 'restore-applied':
           // The core has already moved on if another load was requested.
           if (stats.active && data.epoch === stats.epoch && data.epoch > stats.appliedEpoch) {
+            // Late subscribers must see the same time as a live observer.
+            stats.firstAppliedAt ??= performance.now();
             stats.appliedEpoch = data.epoch;
             notifyReset();
           }

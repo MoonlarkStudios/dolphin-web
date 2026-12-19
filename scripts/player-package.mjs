@@ -5,13 +5,14 @@ import {createHash} from 'node:crypto';
 import {closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 
-export const version = '4.2.3-12';
+export const version = '4.2.3-14';
 export const core = 'data/cores/dolphin-thread-wasm.data';
 // A pair of equally incomplete builds must not qualify as a release.
 export const requiredRuntime = Object.freeze([
   core, 'disc.js', 'data/loader.js', 'data/src/emulator.js', 'data/src/GameManager.js',
   'data/compression/extract7z.js', 'data/cores/reports/dolphin.json',
-  ...['host.js', 'devices/aot-compiler-worker.js', 'replay.js', 'relaxed-madd-probe.js', 'mounted-regions.js', 'region-volume.js',
+  ...['host.js', 'devices/aot-assembler-worker.js', 'devices/aot-compiler-worker.js',
+    'replay.js', 'relaxed-madd-probe.js', 'mounted-regions.js', 'region-volume.js', 'translation-pacing.js',
     'region-planner.js', 'regions.js', 'region-queue.js', 'region-warmup.js', 'region-compiler.js', 'region-session.js', 'region-policy.wasm']
     .map(file => 'data/cores/dolphin-webgpu/' + file)
 ]);

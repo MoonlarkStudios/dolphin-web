@@ -63,6 +63,22 @@ No compiled code is persisted. A missing planner, unavailable Wasm tail
 calls, an unsupported image or a rejected region leaves ordinary block
 execution available.
 
+The [mounted player](mounted-regions.js) sends translated fragments to
+a separate worker for module assembly so the page can schedule audio
+during preparation. Installation remains ordered and rechecks the live
+heap and layout. If the helper fails or takes over two seconds to reply,
+the session retries inline and reports `assemblyFallback`. An assembly
+error still goes to the optimizer. Retirement discards pending work.
+
+When a restore overlaps preparation, the [translation scheduler](translation-pacing.js)
+checks the contiguous Web Audio queue at existing translation yields. With
+less than 17 ms scheduled it waits in short steps for 30 ms of lead. One
+yield can request up to 96 ms of waiting. The first acknowledged restore opens a
+five-second window with a shared 3.5-second wait budget. Later restores
+cannot extend it. Browser timers can wake late. The player reports wait
+count and elapsed time under `translationPacing`. Paused playback and a missing or suspended
+audio context skip pacing. No native calls or extra audio pulls are needed.
+
 During translation a [temporary worker](../browser/region-warmup.js)
 calls generated functions with scratch imports. On browsers that reuse
 compiled code between workers this reduces lazy compilation during the
@@ -135,7 +151,7 @@ updating glslang.
 ### Stage a versioned local player package
 
 After the normal build, run `npm run bundle:emulatorjs` in the project root.
-This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-12/`.
+This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-14/`.
 Pass `-- /path/to/new-directory` to select another empty destination path.
 The output directory must not exist. The same frontend asset map backs the
 standalone demo server and the package. The embedding player owns the HTML,

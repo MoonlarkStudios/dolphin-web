@@ -74,6 +74,8 @@ test('resolve ownership before expanding and keep a trimmed logical body intact'
   const adjacent = {entries:[16]};
   const stats = {logical:0, physical:0, expanded:0, trimmed:0, largestModule:0};
   assert.deepEqual(physicalBodies([full, adjacent], stats), [...pieces, adjacent]);
-  assert.deepEqual(physicalBodies([trimmed], stats), [trimmed]);
+  assert.deepEqual(physicalBodies([trimmed], stats), [{entries:[4,8]}]);
+  assert.deepEqual(physicalBodies([full], undefined, () => false), [{entries:[4,8,12]}]);
+  assert.equal(full.pieces, pieces);
   assert.deepEqual(stats, {logical:3, physical:4, expanded:1, trimmed:1, largestModule:3});
 });

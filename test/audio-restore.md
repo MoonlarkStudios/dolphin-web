@@ -393,3 +393,47 @@ eligible and sampled counts and `splits.expanded` for actual substitutions.
 Reject missing windows and check transfer rates alongside audio coverage
 and guest speed. These policies are private tests of the same scene. They
 do not learn or store a profile in the shipped browser player.
+
+## Check for hidden startup delays
+
+In passive and field observations, `audio.restore.passive.loadReturnMs` and
+`loadAckMs` use wall time from entry to the save-load callback. The
+presentation reset acknowledgement can occur before the callback returns.
+The existing `ackMs` uses the audio clock and starts at the driver reset.
+
+`passive.firstSignalMs` measures time from acknowledgement to a scheduled
+signal-bearing buffer. It is zero if a buffer straddles acknowledgement,
+can extend into the gameplay interval, and is null if no such buffer was
+observed before the first window ended. Compare `leadP05Ms`, `leadP50Ms`
+and `leadP95Ms` within the passive interval alongside uncovered time.
+A larger queue can cover stalls while increasing latency. These values
+exclude hardware latency and cannot establish speaker output.
+
+## Restore during compilation
+
+Use one fresh session with the regular player and no startup or function
+trial. Keep the save, CPU affinity, package and browser version in your
+local comparison record.
+
+```sh
+ENDURANCE_AUDIO_TRACE=early ENDURANCE_SECONDS=30 node test/endurance.mjs > /private/early.jsonl
+```
+
+This stages the checkpoint as soon as the player starts and requires
+preparation to still be in progress immediately before loading. The first
+15 seconds after reset acknowledgement are passive. The runner checks
+the load generation and waits for the compiler before measuring normal
+playback. Compare `audio.restore.passive.early.firstFive`, `nextTen` and
+`full` separately. The fixed windows exclude timer overshoot. Check the
+later interval for displaced gaps and compare the time to readiness.
+A silent scheduled buffer still provides coverage.
+
+Use `early.baselineMs` and `early.untilPlayback` to check the entire
+interval from acknowledgement until the input test begins. The portion
+between 15 seconds and that baseline is `early.after15`, or null for an
+exact boundary. Compare `early.first45` across arms to catch a stall moved
+into gameplay. Exclude a null result from equal-duration comparisons.
+Check `restored.regionCounts` for equivalent work and
+`restored.translationPacing` for actual exposure. These counters record
+timer waits and elapsed time. They cannot establish audible output or
+time to first input in an embedding application.

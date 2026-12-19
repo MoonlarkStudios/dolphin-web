@@ -45,20 +45,22 @@ export function readSplit(heap, ptr, read) {
 export function physicalBodies(claimed, stats, allow) {
   const bodies = [];
   for (const [index, fragment] of claimed.entries()) {
-    const {pieces, entries} = fragment;
-    if (!pieces) {
+    if (!fragment.pieces) {
       bodies.push(fragment);
       continue;
     }
+    // Don't clone unused alternatives into the assembly worker.
+    const {pieces, ...body} = fragment;
+    const {entries} = body;
     let next = 0;
     const intact = pieces.every(piece => piece.entries.every(entry => entry === entries[next++]));
     if (!intact || next !== entries.length) {
       if (stats) ++stats.trimmed;
-      bodies.push(fragment);
+      bodies.push(body);
       continue;
     }
     if (allow && !allow(index)) {
-      bodies.push(fragment);
+      bodies.push(body);
       continue;
     }
     if (stats) ++stats.expanded;
