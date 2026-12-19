@@ -30,17 +30,21 @@ export const browserVariants = new Map([
   ['region-unmatched', {mode:29, linked:true, build:'direct-regions', transitions:true, boundaries:true, rfi:true, unmatched:true}]
 ]);
 
+// A compiler oracle has no timed guest mode. Keep it out of the gameplay
+// registry while retaining the same build receipts and export checks.
+const probeTypes = new Map([...browserVariants, ['region-split', {boundaries:true, rfi:true}]]);
+
 // The builder and differential oracle always include the direct baseline.
 // Keep the original dispatch comparison small as more probes are added.
 export function browserProbeNames(names) {
   if (!names.length) return ['block', 'exit', 'both'];
-  if (new Set(names).size !== names.length || names.some(name => !browserVariants.has(name)))
-    throw Error('Expected distinct direct variants from ' + [...browserVariants.keys()].join(', '));
+  if (new Set(names).size !== names.length || names.some(name => !probeTypes.has(name)))
+    throw Error('Expected distinct direct variants from ' + [...probeTypes.keys()].join(', '));
   return names;
 }
 
 export function browserDirectory(probe, name) {
-  if (name !== undefined && (!probe || !browserVariants.has(name)))
+  if (name !== undefined && (!probe || !probeTypes.has(name)))
     throw Error('Unknown browser probe variant');
   return 'libretro-build/browser' + (probe ? '-probe' : '') + (name ? '-' + name : '') + '/';
 }
@@ -93,11 +97,12 @@ function linkedEngine(probe, name) {
   const js = read('js'), wasm = read('wasm');
   const names = WebAssembly.Module.exports(new WebAssembly.Module(wasm)).map(e => e.name);
   if (['browser_audio_counter','browser_audio_depth'].some(key => names.includes(key) !== (name === 'region-audio')) ||
-      names.includes('DolphinGuestPageTablePending') !== Boolean(browserVariants.get(name)?.boundaries) ||
+      names.includes('DolphinGuestPageTablePending') !== Boolean(probeTypes.get(name)?.boundaries) ||
       ['DolphinGuestRfiState','DolphinGuestRfiMemory','DolphinGuestRfiSnapshot']
-        .some(key => names.includes(key) !== Boolean(browserVariants.get(name)?.rfi)) ||
+        .some(key => names.includes(key) !== Boolean(probeTypes.get(name)?.rfi)) ||
       ['DolphinGuestChainForTest','DolphinGuestGatherReset','DolphinGuestGatherCount','DolphinGuestGatherPointer']
-        .some(key => names.includes(key) !== (name === 'region-continue')) ||
+        .some(key => names.includes(key) !== (name === 'region-continue' || name === 'region-split')) ||
+      names.includes('DolphinWeb_AotTranslateSplitForTest') !== (name === 'region-split') ||
       names.includes('DolphinGuestUnmatchedSnapshot') !== (name === 'region-unmatched') ||
       names.includes('DolphinGuestReturnSnapshot') !== (name === 'region-returns') ||
       names.some(name => name.startsWith('retro_')) ||
