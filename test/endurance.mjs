@@ -8,6 +8,8 @@ import {observeAudioSchedule, audioCoverage} from './audio-schedule.mjs';
 import {restoreGame, startGameplay} from './endurance-session.mjs';
 import {audioRestoreReport, observeAudioRestore, usesAudioPrefix} from './audio-restore.mjs';
 import {checkWorkerBoot, requestWorkerBoot, workerBootOptions} from './worker-boot.mjs';
+import {beginRestoreIo, endRestoreIo} from './restore-io.mjs';
+import {restoreMarks, traceRestoreCompiler} from './restore-compiler.mjs';
 import {observeDisplay} from './endurance-display.mjs';
 
 function toggle(name, value = '0') {
@@ -17,7 +19,7 @@ function toggle(name, value = '0') {
 
 export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUNDLE:bundle,
   ENDURANCE_CPU_THREAD:thread, ENDURANCE_GPU_IDLE:gpuIdle, ENDURANCE_SYNC_ON_IDLE:sync,
-  ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace,
+  ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace, ENDURANCE_RESTORE_PROFILE:profile,
   ENDURANCE_SECONDS:duration = '1800', ENDURANCE_SEGMENT_SECONDS:segment = duration}) {
   if (!bundle || !save || !/\.(iso|gcm|rvz)$/i.test(disc ?? ''))
     throw Error('Set ENDURANCE_BUNDLE, GAMECUBE_DISC (ISO/GCM/RVZ) and GAMECUBE_STATE (raw save)');
@@ -29,7 +31,10 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
     throw Error('ENDURANCE_SEGMENT_SECONDS must divide ENDURANCE_SECONDS in multiples of 30');
   if (audioTrace !== undefined && !usesAudioPrefix(audioTrace) && !['0','1'].includes(audioTrace))
     throw Error('ENDURANCE_AUDIO_TRACE must be 0, 1, passive, producer or fields');
-  return {disc, save, bundle, seconds, segmentSeconds,
+  const restoreProfile = toggle('ENDURANCE_RESTORE_PROFILE', profile);
+  if (restoreProfile && audioTrace !== 'fields')
+    throw Error('ENDURANCE_RESTORE_PROFILE requires ENDURANCE_AUDIO_TRACE=fields');
+  return {disc, save, bundle, seconds, segmentSeconds, restoreProfile,
     ...workerBootOptions({gpuIdle,
       cpuThread:thread === undefined ? undefined : toggle('ENDURANCE_CPU_THREAD', thread),
       syncOnIdle:sync === undefined ? undefined : toggle('ENDURANCE_SYNC_ON_IDLE', sync)}),
@@ -224,8 +229,17 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
     return {prepareMs:regions.ms, warmed:regions.warmed};
   });
   await page.locator('#save').setInputFiles(config.save);
-  if (config.audioTrace) await observeAudioRestore(page, config.audioTrace);
-  await page.evaluate(restoreGame, config.display);
+  const restore = async () => {
+    if (config.restoreProfile) await page.evaluate(beginRestoreIo);
+    if (config.audioTrace)
+      await observeAudioRestore(page, config.audioTrace, config.restoreProfile ? restoreMarks : undefined);
+    await page.evaluate(restoreGame, config.display);
+    // On a failed restore the runner discards the entire browser.
+    if (config.restoreProfile) preparation.io = await page.evaluate(endRestoreIo);
+  };
+  if (config.restoreProfile)
+    preparation.compiler = await traceRestoreCompiler(page.context().browser(), restore);
+  else await restore();
   verify();
   diagnostic.stage = 'baseline';
   const initial = await page.evaluate(startGameplay, seconds / 30);
@@ -266,6 +280,7 @@ async function main() {
       ...(config.gpuSpinUs !== undefined && {gpuSpinUsRequested:config.gpuSpinUs}),
       ...(config.syncOnIdle !== undefined && {syncOnIdleRequested:config.syncOnIdle}),
       ...(config.display && {display:true}),
+      ...(config.restoreProfile && {restoreProfile:true}),
       ...(config.audioTrace && {audioTrace:config.audioTrace})});
     const prefixSeconds = usesAudioPrefix(config.audioTrace) ? 5 * (config.seconds / config.segmentSeconds) : 0;
     // Page timers cannot interrupt a stuck synchronous Wasm call.

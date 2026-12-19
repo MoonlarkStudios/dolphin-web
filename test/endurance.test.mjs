@@ -23,6 +23,12 @@ test('one 30-minute session by default and explicit shorter smoke durations', ()
   assert.equal(options({...env, ENDURANCE_DISPLAY:'1'}).display, true);
   assert.throws(() => options({...env, ENDURANCE_DISPLAY:'yes'}), /ENDURANCE_DISPLAY/);
   assert.equal(options(env).audioTrace, false);
+  assert.equal(options(env).restoreProfile, false);
+  const profile = {...env, ENDURANCE_RESTORE_PROFILE:'1'};
+  assert.equal(options({...profile, ENDURANCE_AUDIO_TRACE:'fields'}).restoreProfile, true);
+  for (const mode of [undefined, 'passive', 'producer', '1'])
+    assert.throws(() => options({...profile, ENDURANCE_AUDIO_TRACE:mode}), /requires/);
+  assert.throws(() => options({...env, ENDURANCE_RESTORE_PROFILE:'yes'}), /RESTORE_PROFILE/);
   assert.equal(options({...env, ENDURANCE_AUDIO_TRACE:'0'}).audioTrace, false);
   assert.equal(options({...env, ENDURANCE_AUDIO_TRACE:'passive'}).audioTrace, 'passive');
   assert.equal(options({...env, ENDURANCE_AUDIO_TRACE:'producer'}).audioTrace, 'producer');

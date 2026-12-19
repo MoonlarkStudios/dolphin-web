@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import {getEventListeners} from 'node:events';
 import {runInNewContext} from 'node:vm';
 import {audioRestoreReport, observeAudioRestore} from './audio-restore.mjs';
+import {restoreMarks} from './restore-compiler.mjs';
 import {audioCoverage} from './audio-schedule.mjs';
 
 const origin = 1700000000000;
@@ -19,13 +20,15 @@ function player() {
   const core = {AL, presentation, _DolphinWeb_Loop(command, wait) { wait(); },
     _DolphinWeb_Profile() { throw Error('Unexpected profiling'); },
     _GetLastLoadedCheckpointGeneration(wait) { core._DolphinWeb_Loop(0, wait); }};
+  const marks = [];
   const schedule = [];
   const window = {EJS_emulator:{Module:core}, scheduledAudio:() => schedule};
   let frame;
   const page = {
     async evaluate(fn, arg) {
       runInNewContext('(' + fn + ')(arg)', {window, arg, document, SharedArrayBuffer,
-        performance:{timeOrigin:origin, now:() => clock.currentTime * 1000},
+        performance:{timeOrigin:origin, now:() => clock.currentTime * 1000,
+          mark(name) { marks.push([name, clock.currentTime]); }},
         setTimeout(cb, ms) { clock.currentTime += ms / 1000; cb(); },
         requestAnimationFrame(cb) { frame = cb; return 7; },
         cancelAnimationFrame(id) { assert.equal(id, 7); frame = undefined; }});
@@ -72,7 +75,7 @@ function player() {
     assert.deepEqual(AL, originalDriver);
     return {raw:structuredClone(raw), audio:audioCoverage({from, to, intervals:schedule})};
   };
-  return {page, window, clock, stats, presentation, packet, run, timer, schedule, document, core};
+  return {page, window, marks, clock, stats, presentation, packet, run, timer, schedule, document, core};
 }
 
 test('release traces isolate each restore, split crossing gaps and leave the normal coverage unchanged', async () => {
@@ -339,6 +342,15 @@ function fieldPlayer() {
   }
   return {...p, restore, viCalls};
 }
+
+test('only a profiled restore marks acknowledgement and the end of passive playback', async () => {
+  for (const profile of [false, true]) {
+    const {page, window, marks, restore} = fieldPlayer();
+    await observeAudioRestore(page, 'fields', profile ? restoreMarks : undefined);
+    await window.restoreWithAudioPrefix(restore);
+    assert.deepEqual(marks, profile ? [[restoreMarks.start, .125], [restoreMarks.end, 5.125]] : []);
+  }
+});
 
 async function fieldCapture() {
   const {page, window, core, clock, calls, viCalls, restore, schedule, timer, packet} = fieldPlayer();

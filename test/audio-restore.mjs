@@ -16,18 +16,18 @@ export const usesAudioPrefix = mode => mode === 'passive' || usesCounters(mode);
 // Installed only on an explicit endurance diagnostic. Leave the release
 // refill policy unchanged. The player already fences on generation and
 // field reads, and reports a presentation reset after Browser_ClearAudio.
-export async function observeAudioRestore(page, mode) {
+export async function observeAudioRestore(page, mode, marks) {
   await page.evaluate(armRestore, mode === 'fields');
   if (mode === 'fields') await page.evaluate(armRestoreFields);
   await page.evaluate(observeRefillTrace, mode === 'fields' ? 'fields' : 'release');
   if (usesAudioPrefix(mode)) await page.evaluate(armPassivePrefix,
-    {count:usesCounters(mode) ? producerKeys.length : 0, fields:mode === 'fields'});
+    {count:usesCounters(mode) ? producerKeys.length : 0, fields:mode === 'fields', marks});
 }
 
 // Capture the same acknowledgement that releases ROMD's listener gain.
 // The browser records the audio clock in the event handler, even if a
 // timer wakes late. Keep native reads out of the entire prefix.
-function armPassivePrefix({count, fields}) {
+function armPassivePrefix({count, fields, marks}) {
   const trace = fields ? window.restoreFields : undefined;
   const core = window.EJS_emulator.Module;
   const {AL, presentation} = core;
@@ -39,6 +39,7 @@ function armPassivePrefix({count, fields}) {
   function changed() {
     if (ack !== undefined || stats.epoch !== epoch || stats.appliedEpoch !== epoch) return;
     ack = clock.currentTime;
+    if (marks) performance.mark(marks.start);
     if (counters) before = trace?.ack(ack) ?? snapshot();
   }
   const interrupt = () => interrupted = true;
@@ -68,6 +69,7 @@ function armPassivePrefix({count, fields}) {
           throw Error('Passive audio observation interrupted');
         const end = clock.currentTime;
         if (ack !== undefined && end >= ack + 5) {
+          if (marks) performance.mark(marks.end);
           const prefix = {ack, end};
           if (counters) prefix.producer = snapshot().map((word, i) => (word - before[i]) >>> 0);
           if (fields) prefix.fields = trace.finish(end);

@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Chromium's top-tier events run on multiple threads. ExecuteCompilationUnits
+// encloses them, so it must never be added to these CPU totals.
+const kinds = new Map([
+  ['wasm.TopTierCompilation', 'topTier'],
+  ['wasm.CompileLazy', 'lazy'],
+  ['wasm.SyncCompile', 'sync']
+]);
+
+const startMark = 'dolphin.restore.ack';
+const endMark = 'dolphin.restore.end';
+export const restoreMarks = Object.freeze({start:startMark, end:endMark});
+const maxRecords = 100000;
+const ms = us => Math.round(us / 10) / 100;
+
+// Retain no trace arguments, module URLs, function names or guest data.
+export function compilerWindow() {
+  const records = [];
+  let start, end, invalid = false;
+
+  function collect({value}) {
+    for (const {cat, ph, name, pid, ts, dur, tdur} of value) {
+      if (cat === 'blink.user_timing' && ph === 'I') {
+        if (name === startMark) {
+          if (start) invalid = true;
+          start = {pid, ts};
+        } else if (name === endMark) {
+          if (end) invalid = true;
+          end = {pid, ts};
+        }
+      }
+      if (cat !== 'v8.wasm' || ph !== 'X' || !kinds.has(name)) continue;
+      if (records.length === maxRecords) {
+        invalid = true;
+        return;
+      }
+      records.push({kind:kinds.get(name), pid, ts, dur, tdur});
+    }
+  }
+
+  function finish() {
+    if (invalid || !start || !end || start.pid !== end.pid ||
+        ![start.pid, start.ts, end.ts].every(Number.isSafeInteger) || start.ts >= end.ts)
+      throw Error('Missing or invalid restore trace bounds');
+    const totals = Object.fromEntries(Array.from(kinds.values(), key =>
+      [key, {completed:0, crossing:0, cpuUs:0, missingClock:0}]));
+    for (const {kind, pid, ts, dur, tdur} of records) {
+      if (pid !== start.pid) continue;
+      if (!Number.isSafeInteger(ts) || !Number.isSafeInteger(dur) || dur < 0)
+        throw Error('Invalid restore compiler event');
+      if (ts >= end.ts || ts + dur <= start.ts) continue;
+      const total = totals[kind];
+      // Do not prorate CPU time by a fraction of wall time.
+      if (ts < start.ts || ts + dur > end.ts) {
+        ++total.crossing;
+        continue;
+      }
+      ++total.completed;
+      if (Number.isSafeInteger(tdur) && tdur >= 0) total.cpuUs += tdur;
+      else ++total.missingClock;
+    }
+    const result = {elapsedMs:ms(end.ts - start.ts)};
+    for (const [kind, {cpuUs, ...counts}] of Object.entries(totals))
+      result[kind] = {...counts, cpuMs:counts.missingClock ? null : ms(cpuUs)};
+    return result;
+  }
+
+  return {collect, finish};
+}
+
+// Use a fresh session per restore. Flush and reduce the trace after the
+// audio prefix and before gameplay sampling. Never poll a guest worker.
+export async function traceRestoreCompiler(browser, restore) {
+  const session = await browser.newBrowserCDPSession();
+  const trace = compilerWindow();
+  session.on('Tracing.dataCollected', trace.collect);
+  try {
+    const {categories} = await session.send('Tracing.getCategories');
+    if (!categories.includes('v8.wasm')) throw Error('Missing Chromium Wasm trace category');
+    await session.send('Tracing.start',
+      {categories:'-*,v8.wasm,blink.user_timing', transferMode:'ReportEvents'});
+    const complete = new Promise(resolve => session.once('Tracing.tracingComplete', resolve));
+    try {
+      await restore();
+    } finally {
+      await session.send('Tracing.end');
+    }
+    if ((await complete).dataLossOccurred) throw Error('Lost restore compiler trace events');
+    return trace.finish();
+  } finally {
+    await session.detach();
+  }
+}

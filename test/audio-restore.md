@@ -141,3 +141,45 @@ bounds in `longest`. It is already included in the totals. Missing bounds
 are `null`. Without any complete pair, `viStalls` itself is `null`.
 These intervals can overlap audio gaps and can also occur during
 continuous scheduled audio.
+
+## Profile a cold restore against a repeat
+
+Use the same checkpoint and regular package in a fresh Chromium session.
+This example adds one repeat after 30 seconds of measured play.
+
+```sh
+ENDURANCE_SECONDS=60 ENDURANCE_SEGMENT_SECONDS=30 \
+  ENDURANCE_AUDIO_TRACE=fields ENDURANCE_RESTORE_PROFILE=1 \
+  node test/endurance.mjs > /private/restore-profile.jsonl
+```
+
+Compare the first and second `restored` records and their matching
+`window.audio.restore.passive` reports. A repeat reuses the browser,
+worker and graphics device. It can benefit from multiple caches at once.
+Run a separate control without `ENDURANCE_RESTORE_PROFILE` to measure
+observer overhead. The compiler trace flush and the final worker reads may delay first
+input. Compare the passive intervals for attribution. Use an unprofiled
+run for startup and gameplay decisions. A replay series cannot qualify
+as sustained play.
+
+- `compiler` counts Chromium Wasm tasks in the player renderer. Two page
+  marks bracket the passive interval on the host clock. `elapsedMs` may
+  differ from the Web Audio duration. `topTier`, `lazy` and `sync` report
+  observed complete events and their thread CPU time. Parallel tasks
+  can total more CPU time than elapsed time. Events crossing a mark are
+  counted separately and excluded from CPU totals. Missing thread clocks
+  yield `cpuMs: null`. A task still in flight when tracing ends might never
+  produce a complete event. Keep categories separate because they can nest.
+- `io.dvd.cpuWaitUs` measures guest CPU waits for disc results.
+  `readUs` covers DVD thread work that can overlap those waits.
+  `io.elapsedMs` spans instrumentation setup, state load, passive audio
+  observation and generation acknowledgement.
+- `io.efb` measures immediate and deferred EFB copy waits on the video
+  thread during the fields observation. `behindUs` includes waits that
+  ended with a FIFO backlog. These totals can overlap CPU and compiler
+  work. They cannot establish which operations caused an individual gap.
+
+The profile retains aggregate timings and counts. It discards trace
+arguments and identifiers. Missing trace categories, dropped trace data
+and invalid counter snapshots invalidate the observation. A zero count
+only rules out recorded completions within the observed interval.
