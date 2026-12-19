@@ -73,11 +73,11 @@ error still goes to the optimizer. Retirement discards pending work.
 When a restore overlaps preparation, the [translation scheduler](translation-pacing.js)
 checks the contiguous Web Audio queue at existing translation yields. With
 less than 17 ms scheduled it waits in short steps for 30 ms of lead. One
-yield can request up to 96 ms of waiting. The first restore opens a
+yield can request up to 96 ms of waiting. The first acknowledged restore opens a
 five-second window with a shared 3.5-second wait budget. Later restores
 cannot extend it. Browser timers can wake late. The player reports wait
-count and elapsed time under `translationPacing`. A missing or suspended
-audio context skips pacing. No native calls or extra audio pulls are needed.
+count and elapsed time under `translationPacing`. Paused playback and a missing or suspended
+audio context skip pacing. No native calls or extra audio pulls are needed.
 
 During translation a [temporary worker](../browser/region-warmup.js)
 calls generated functions with scratch imports. On browsers that reuse

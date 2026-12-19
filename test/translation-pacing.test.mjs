@@ -43,16 +43,15 @@ function fixture(leadMs, overshoot = 0) {
     async wait(ms) { delays.push(ms); clock += ms + overshoot; }
   });
   const controller = new AbortController();
-  return {pacer, delays, advance:ms => { clock += ms; }, controller,
-    run:() => pacer.beforeTranslate(controller.signal)};
+  return {pacer, delays, advance:ms => { clock += ms; },
+    run:(at = 0) => pacer.beforeTranslate(controller.signal, at)};
 }
 
 test('the first low reading starts a wait and recovery needs more than one field', async () => {
   const lead = [17, 16, 17, 29, 30, 19, null, NaN];
   const {pacer, run, delays} = fixture(() => lead.shift());
-  await run();
+  await run(null);
   assert.equal(lead.length, 8);
-  pacer.arm();
   await run();
   assert.deepEqual(delays, []);
   await run();
@@ -66,12 +65,10 @@ test('the first low reading starts a wait and recovery needs more than one field
 
 test('an empty queue cannot indefinitely block a slice or renew the session budget', async () => {
   const {pacer, run, delays} = fixture(() => 0);
-  pacer.arm();
   await run();
   assert.equal(pacer.metrics().waitedMs, 96);
   for (let i = 0; i < 45; ++i) {
-    pacer.arm();
-    await run();
+    await run(i * 96);
   }
   assert.equal(pacer.metrics().waitedMs, 3500);
   assert.equal(delays.at(-1), 8);
@@ -79,13 +76,11 @@ test('an empty queue cannot indefinitely block a slice or renew the session budg
 
 test('use elapsed time for late wakes and stop waiting at the original deadline', async () => {
   const {pacer, run, advance, delays} = fixture(() => 0, 150);
-  pacer.arm();
   await run();
   assert.deepEqual(delays, [12]);
   assert.equal(pacer.metrics().waitedMs, 162);
   advance(4833);
-  pacer.arm();
-  await run();
+  await run(4995);
   await run();
   assert.deepEqual(delays, [12, 5]);
 });
@@ -95,12 +90,28 @@ test('retirement interrupts a real timer and cannot read the queue again', async
   const {signal} = controller;
   let reads = 0;
   const pacer = createTranslationPacer(() => { ++reads; return 0; });
-  pacer.arm();
-  const pending = pacer.beforeTranslate(signal);
+  const pending = pacer.beforeTranslate(signal, performance.now());
   assert.equal(getEventListeners(signal, 'abort').length, 1);
   controller.abort();
   await pending;
-  await pacer.beforeTranslate(signal);
+  await pacer.beforeTranslate(signal, performance.now());
   assert.equal(getEventListeners(signal, 'abort').length, 0);
   assert.equal(reads, 1);
+});
+
+test('a late planner import cannot restart an expired restore window', async () => {
+  const {pacer, run, advance} = fixture(() => assert.fail('read after the deadline'));
+  advance(6000);
+  await run(1000);
+  assert.equal(pacer.metrics().pauses, 0);
+});
+
+test('pausing during recovery immediately releases the next translation slice', async () => {
+  let playing = true;
+  const pacer = createTranslationPacer(() => playing ? 0 : null, {
+    now:() => 10,
+    async wait() { playing = false; }
+  });
+  await pacer.beforeTranslate(new AbortController().signal, 10);
+  assert.equal(pacer.metrics().pauses, 1);
 });

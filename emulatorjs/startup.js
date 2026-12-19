@@ -9,6 +9,9 @@ if (typeof document !== 'undefined') {
     const { callMain, resumeMainLoop, pauseMainLoop } = runtime;
     let ready = false;
     let play = false;
+    // GameManager can pause RetroArch without calling runtime.pauseMainLoop.
+    // A stopped OpenAL source alone can also mean an ordinary underrun.
+    let menuPaused = false;
     let retired = false;
     let cancelBoot;
     if (!runtime._DolphinWeb_BindFrontend()) throw Error('Could not attach the browser frontend');
@@ -33,7 +36,7 @@ if (typeof document !== 'undefined') {
         const data = new URL(globalThis.EJS_pathtodata, document.baseURI);
         const path = new URL('cores/dolphin-webgpu/mounted-regions.js', data);
         const {beginMountedRegions} = await import(path.href);
-        if (!retired) regions = beginMountedRegions(runtime);
+        if (!retired) regions = beginMountedRegions(runtime, () => play && !menuPaused);
       } catch {
         // Local policy or planner unavailable. Keep playing cached blocks.
         if (!retired) regions = {metrics:() => ({state:'fallback'})};
@@ -90,7 +93,9 @@ if (typeof document !== 'undefined') {
         if (retired) return;
         if (playing) fence();
         else drain();
-        return fn(playing);
+        const result = fn(playing);
+        menuPaused = !playing;
+        return result;
       };
       // A held stick can generate several atomic updates per tick.
       if (!worker || name === 'simulate_input') return (...args) => retired ? undefined : fn(...args);

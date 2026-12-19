@@ -44,11 +44,9 @@ function sleep(ms, signal) {
 // a frozen audio clock and continuous starvation cannot renew the budget.
 export function createTranslationPacer(leadMs, {now = () => performance.now(), wait = sleep} = {}) {
   let until, waited = 0, pauses = 0;
-  function arm() {
-    until ??= now() + recoveryMs;
-  }
-  async function beforeTranslate(signal) {
-    if (until === undefined || waited >= maxWaitMs) return;
+  async function beforeTranslate(signal, firstAppliedAt) {
+    if (!Number.isFinite(firstAppliedAt) || waited >= maxWaitMs) return;
+    until ??= firstAppliedAt + recoveryMs;
     const deadline = Math.min(until, now() + maxSliceWaitMs);
     let threshold = lowMs;
     while (!signal.aborted) {
@@ -63,5 +61,5 @@ export function createTranslationPacer(leadMs, {now = () => performance.now(), w
       threshold = recoveredMs;
     }
   }
-  return {arm, beforeTranslate, metrics:() => ({pauses, waitedMs:Math.round(waited)})};
+  return {beforeTranslate, metrics:() => ({pauses, waitedMs:Math.round(waited)})};
 }

@@ -222,7 +222,8 @@ test('the mounted planner observes a restore before or after its dynamic import'
     const resetEvents = new EventTarget();
     const stats = {epoch, appliedEpoch:0, active:true};
     const core = {stops:0, closed:0, presentation:{stats, resetEvents}};
-    const session = beginMountedRegions(core);
+    let playing = true;
+    const session = beginMountedRegions(core, () => playing);
     assert.equal(core.stops, epoch);
     ++core.presentation.stats.epoch;
     resetEvents.dispatchEvent(new Event('change'));
@@ -232,7 +233,12 @@ test('the mounted planner observes a restore before or after its dynamic import'
     await core.beforeTranslate(controller.signal);
     assert.equal(session.metrics().translationPacing.pauses, 0);
     stats.appliedEpoch = stats.epoch;
+    stats.firstAppliedAt = performance.now();
     core.AL = {currentCtx:{audioCtx:{state:'running', currentTime:1}, sources:{1:{audioQueue:[]}}}};
+    playing = false;
+    await core.beforeTranslate(controller.signal);
+    assert.equal(session.metrics().translationPacing.pauses, 0);
+    playing = true;
     const pending = core.beforeTranslate(controller.signal);
     assert.equal(session.metrics().translationPacing.pauses, 1);
     controller.abort();
@@ -242,7 +248,7 @@ test('the mounted planner observes a restore before or after its dynamic import'
   }
   const resetEvents = new EventTarget();
   const core = {stops:0, closed:0, presentation:{stats:{epoch:0}, resetEvents}};
-  beginMountedRegions(core).close();
+  beginMountedRegions(core, () => true).close();
   resetEvents.dispatchEvent(new Event('change'));
   assert.equal(core.stops, 0);
 });

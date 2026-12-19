@@ -69,7 +69,9 @@ test('direct playback can run and restore without a timing probe', async () => {
   presentation.reset();
   for (const epoch of [1, 3, '2']) f.send({type:'restore-applied', epoch});
   assert.equal(presentation.stats.appliedEpoch, 0);
+  assert.equal(presentation.stats.firstAppliedAt, undefined);
   f.send({type:'restore-applied', epoch:2});
+  assert.ok(Number.isFinite(presentation.stats.firstAppliedAt));
   assert.equal(presentation.stats.appliedEpoch, 2);
   assert.equal(presentation.stats.frames, 0);
   assert.equal(presentation.stats.active, true);
@@ -268,4 +270,21 @@ test('a lost device or malformed frame shuts down replay exactly once', async ()
     assert.equal(f.errors.length, 1);
     assert.equal(f.runtime.presentation.stats.active, false);
   }
+});
+
+test('a second acknowledged reset keeps the first restore time for late subscribers', async () => {
+  const f = fixture(() => 16, {transferControlToOffscreen:() => new ArrayBuffer(8)}, false);
+  f.send({type:'ready', features:1});
+  await f.ready;
+  const {presentation} = f.runtime;
+  const {stats} = presentation;
+  presentation.reset();
+  f.send({type:'restore-applied', epoch:1});
+  const {firstAppliedAt} = stats;
+  assert.ok(Number.isFinite(firstAppliedAt));
+  presentation.reset();
+  f.send({type:'restore-applied', epoch:2});
+  assert.equal(stats.appliedEpoch, 2);
+  assert.equal(stats.firstAppliedAt, firstAppliedAt);
+  presentation.stop();
 });
