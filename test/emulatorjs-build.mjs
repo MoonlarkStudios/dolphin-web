@@ -221,7 +221,7 @@ test('the mounted planner observes a restore before or after its dynamic import'
   for (const epoch of [0, 1]) {
     const resetEvents = new EventTarget();
     const stats = {epoch, appliedEpoch:0, active:true};
-    const core = {stops:0, closed:0, presentation:{stats, resetEvents}};
+    const core = {stops:0, closed:0, presentation:{stats, resetEvents}, dolphinPaceTranslation:true};
     let playing = true;
     const session = beginMountedRegions(core, () => playing);
     assert.equal(core.stops, epoch);
@@ -248,7 +248,10 @@ test('the mounted planner observes a restore before or after its dynamic import'
   }
   const resetEvents = new EventTarget();
   const core = {stops:0, closed:0, presentation:{stats:{epoch:0}, resetEvents}};
-  beginMountedRegions(core, () => true).close();
+  const regular = beginMountedRegions(core, () => true);
+  assert.equal(core.beforeTranslate, undefined);
+  assert.equal(regular.metrics().translationPacing, undefined);
+  regular.close();
   resetEvents.dispatchEvent(new Event('change'));
   assert.equal(core.stops, 0);
 });

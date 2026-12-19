@@ -70,8 +70,10 @@ heap and layout. If the helper fails or takes over two seconds to reply,
 the session retries inline and reports `assemblyFallback`. An assembly
 error still goes to the optimizer. Retirement discards pending work.
 
-When a restore overlaps preparation, the [translation scheduler](translation-pacing.js)
-checks the contiguous Web Audio queue at existing translation yields. With
+The regular player keeps translating during restore. In an
+[opt-in endurance experiment](../test/audio-restore.md#translation-pacing),
+the [scheduler](translation-pacing.js) checks the contiguous Web Audio
+queue at existing translation yields during preparation. With
 less than 17 ms scheduled it waits in short steps for 30 ms of lead. One
 yield can request up to 96 ms of waiting. The first acknowledged restore opens a
 five-second window with a shared 3.5-second wait budget. Later restores

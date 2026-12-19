@@ -24,6 +24,7 @@ function toggle(name, value = '0') {
 
 export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUNDLE:bundle,
   ENDURANCE_CPU_THREAD:thread, ENDURANCE_GPU_IDLE:gpuIdle, ENDURANCE_SYNC_ON_IDLE:sync,
+  ENDURANCE_TRANSLATION_PACING:pacing,
   ENDURANCE_STARTUP_AUDIO:startup, ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace, ENDURANCE_RESTORE_PROFILE:profile,
   ENDURANCE_RESTORE_REGIONS:regions, ENDURANCE_FUNCTION_BYTES:target, ENDURANCE_SPLIT_BYTES:split,
   ENDURANCE_DISPATCH_PROFILE:dispatch, ENDURANCE_SPLIT_RECORD:record,
@@ -62,7 +63,7 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
       cpuThread:thread === undefined ? undefined : toggle('ENDURANCE_CPU_THREAD', thread),
       syncOnIdle:sync === undefined ? undefined : toggle('ENDURANCE_SYNC_ON_IDLE', sync)}),
     display:toggle('ENDURANCE_DISPLAY', display),
-    startupAudio,
+    startupAudio, paceTranslation:toggle('ENDURANCE_TRANSLATION_PACING', pacing),
     audioTrace:prefixSeconds(audioTrace) ? audioTrace : audioTrace === '1'};
 }
 
@@ -218,9 +219,9 @@ async function run(browser, url, config, emit, diagnostic) {
   });
   await page.goto(url);
   await page.selectOption('#renderer', 'webgpu-worker');
-  const {cpuThread, gpuSpinUs, syncOnIdle} = config;
-  const trial = cpuThread !== undefined || gpuSpinUs !== undefined || syncOnIdle !== undefined;
-  if (trial) await page.evaluate(requestWorkerBoot, {cpuThread, gpuSpinUs, syncOnIdle});
+  const {cpuThread, gpuSpinUs, syncOnIdle, paceTranslation} = config;
+  const trial = cpuThread !== undefined || gpuSpinUs !== undefined || syncOnIdle !== undefined || paceTranslation;
+  if (trial) await page.evaluate(requestWorkerBoot, {cpuThread, gpuSpinUs, syncOnIdle, paceTranslation});
   if (config.startupAudio) await page.evaluate(`(${armStartup})(${observeStartup})`);
   launch = performance.now();
   await page.locator('footer input[type=file]').setInputFiles(config.disc);
@@ -307,6 +308,8 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
     await waitForCompiler(page, diagnostic);
     Object.assign(preparation, await preparationMetrics(page, config));
   }
+  if (Boolean(preparation.translationPacing) !== config.paceTranslation)
+    throw Error('Unexpected translation pacing mode');
   if (config.restoreRegions !== undefined) await page.evaluate(() => window.confirmRegionTrial());
   verify();
   diagnostic.stage = 'baseline';
@@ -359,6 +362,7 @@ async function main() {
       ...(config.cpuThread !== undefined && {cpuThreadRequested:config.cpuThread}),
       ...(config.gpuSpinUs !== undefined && {gpuSpinUsRequested:config.gpuSpinUs}),
       ...(config.syncOnIdle !== undefined && {syncOnIdleRequested:config.syncOnIdle}),
+      ...(config.paceTranslation && {translationPacingRequested:true}),
       ...(config.startupAudio && {startupAudio:true}),
       ...(config.display && {display:true}),
       ...(config.restoreProfile && {restoreProfile:true}),

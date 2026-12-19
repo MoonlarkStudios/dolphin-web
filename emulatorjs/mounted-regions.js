@@ -23,21 +23,23 @@ export function createMountedAssembler(options, signal, createWorker) {
 // Dolphin owns CPU-side installation and re-verification after a restore.
 export function beginMountedRegions(core, playing) {
   const replay = core.presentation;
-  const pacing = createTranslationPacer(() => {
+  // The regular worker must not defer compilation when the guest itself
+  // is starving. The endurance runner can opt in before boot.
+  const pacing = core.dolphinPaceTranslation === true ? createTranslationPacer(() => {
     const stats = replay?.stats;
     if (!stats?.active || stats.appliedEpoch !== stats.epoch ||
         !playing() || globalThis.document?.hidden) return null;
     return scheduledLeadMs(core.AL?.currentCtx);
-  });
+  }) : undefined;
   const session = beginRegionPlan(core, () => false, signal => planMountedDisc(core, signal), {
     createAssembler:createMountedAssembler,
-    beforeTranslate:signal => pacing.beforeTranslate(signal, replay?.stats.firstAppliedAt)
+    beforeTranslate:pacing && (signal => pacing.beforeTranslate(signal, replay?.stats.firstAppliedAt))
   });
   // The first successful restore may predate the asynchronous planner import.
   if (replay?.stats.epoch) session.stopWarmup();
   else replay?.resetEvents.addEventListener('change', session.stopWarmup, {once:true});
   return {
-    metrics:() => ({...session.metrics(), translationPacing:pacing.metrics()}),
+    metrics:() => ({...session.metrics(), translationPacing:pacing?.metrics()}),
     close() {
       replay?.resetEvents.removeEventListener('change', session.stopWarmup);
       session.close();

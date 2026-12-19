@@ -17,7 +17,7 @@ export function workerBootOptions({cpuThread, gpuIdle, syncOnIdle}) {
 
 // Playwright serializes this function into a fresh demo page before disc
 // selection. Apply settings before callMain, once per player instance.
-export function requestWorkerBoot({cpuThread, gpuSpinUs, syncOnIdle}) {
+export function requestWorkerBoot({cpuThread, gpuSpinUs, syncOnIdle, paceTranslation}) {
   if ('EJS_dolphinWebGPU' in window) throw Error('Expected a fresh worker trial');
   async function setCpuThread(FS) {
     const {identifyDisc} = await import('/disc.js');
@@ -40,6 +40,7 @@ export function requestWorkerBoot({cpuThread, gpuSpinUs, syncOnIdle}) {
         if (cpuThread !== undefined) await setCpuThread(Module.FS);
         if (gpuSpinUs !== undefined) Module._DolphinWeb_SetGpuSpinBudget(gpuSpinUs);
         if (syncOnIdle !== undefined) Module.dolphinSyncOnSkipIdle = syncOnIdle;
+        if (paceTranslation) Module.dolphinPaceTranslation = true;
         window.workerBootApplied = true;
         return options.start(args);
       };

@@ -437,3 +437,17 @@ Check `restored.regionCounts` for equivalent work and
 `restored.translationPacing` for actual exposure. These counters record
 timer waits and elapsed time. They cannot establish audible output or
 time to first input in an embedding application.
+
+### Translation pacing
+
+Run the early restore above as the control. Repeat it with
+`ENDURANCE_TRANSLATION_PACING=1` on the same package and save, reversing
+the order on the next pass. The request appears in
+`start.translationPacingRequested`. The runner checks that the worker
+created a pacer exactly when requested. Zero waits mean that the trial
+did not delay translation, as expected after preparation has finished.
+
+Keep this experiment out of normal playback. Delaying translation can
+reduce gaps during the first five seconds yet leave too little guest
+CPU time later. Compare the full 45 seconds, preparation time and
+gameplay speed before considering a change to the default.
