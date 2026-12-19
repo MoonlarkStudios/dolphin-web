@@ -16,7 +16,7 @@ export function parseGuestSymbols(text) {
   return symbols;
 }
 
-function symbol(node, symbols) {
+export function symbol(node, symbols) {
   const index = /^wasm-function\[(\d+)\]$/.exec(node.callFrame.functionName)?.[1];
   return index !== undefined ? symbols.get(Number(index)) : undefined;
 }
@@ -127,7 +127,7 @@ function callTree(list) {
   return ordered;
 }
 
-export function guestCpuSampler(profile, symbols, first, last, expectedScript) {
+export function sampleWindow(profile, symbols, first, last, expectedScript) {
   const {startTime, endTime, timeDeltas, samples:ids} = profile;
   if (!Number.isSafeInteger(startTime) || !Number.isSafeInteger(endTime) ||
       startTime > first.ts || endTime < last.ts || !ids?.length || ids.length !== timeDeltas?.length)
@@ -149,6 +149,11 @@ export function guestCpuSampler(profile, symbols, first, last, expectedScript) {
   if (!samples.some(sample => paths.get(sample.id).loop))
     throw Error('No guest loop samples inside the measured window');
   samples.sort((a,b) => a.time - b.time);
+  return {nodes, paths, samples};
+}
+
+export function guestCpuSampler(profile, symbols, first, last, expectedScript) {
+  const {paths, samples} = sampleWindow(profile, symbols, first, last, expectedScript);
   let cursor = 0;
   return (boundary, start, end) => {
     // Exclude wall samples while stopped. The two guest thread timestamps

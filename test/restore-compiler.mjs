@@ -38,7 +38,7 @@ export function compilerWindow() {
     }
   }
 
-  function finish() {
+  function finish(onWindow) {
     if (invalid || !start || !end || start.pid !== end.pid ||
         ![start.pid, start.ts, end.ts].every(Number.isSafeInteger) || start.ts >= end.ts)
       throw Error('Missing or invalid restore trace bounds');
@@ -62,6 +62,7 @@ export function compilerWindow() {
     const result = {elapsedMs:ms(end.ts - start.ts)};
     for (const [kind, {cpuUs, ...counts}] of Object.entries(totals))
       result[kind] = {...counts, cpuMs:counts.missingClock ? null : ms(cpuUs)};
+    onWindow?.({start, end});
     return result;
   }
 
@@ -70,7 +71,7 @@ export function compilerWindow() {
 
 // Use a fresh session per restore. Flush and reduce the trace after the
 // audio prefix and before gameplay sampling. Never poll a guest worker.
-export async function traceRestoreCompiler(browser, restore) {
+export async function traceRestoreCompiler(browser, restore, onWindow) {
   const session = await browser.newBrowserCDPSession();
   const trace = compilerWindow();
   session.on('Tracing.dataCollected', trace.collect);
@@ -86,7 +87,7 @@ export async function traceRestoreCompiler(browser, restore) {
       await session.send('Tracing.end');
     }
     if ((await complete).dataLossOccurred) throw Error('Lost restore compiler trace events');
-    return trace.finish();
+    return trace.finish(onWindow);
   } finally {
     await session.detach();
   }

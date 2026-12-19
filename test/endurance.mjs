@@ -11,6 +11,7 @@ import {checkWorkerBoot, requestWorkerBoot, workerBootOptions} from './worker-bo
 import {beginRestoreIo, endRestoreIo} from './restore-io.mjs';
 import {restoreMarks, traceRestoreCompiler} from './restore-compiler.mjs';
 import {functionTarget, functionTrial} from './region-function-trial.mjs';
+import {profileDispatch} from './region-split/dispatch.mjs';
 import {armRegionTrial} from './restore-region-trial.mjs';
 import {observeDisplay} from './endurance-display.mjs';
 
@@ -23,6 +24,7 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   ENDURANCE_CPU_THREAD:thread, ENDURANCE_GPU_IDLE:gpuIdle, ENDURANCE_SYNC_ON_IDLE:sync,
   ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace, ENDURANCE_RESTORE_PROFILE:profile,
   ENDURANCE_RESTORE_REGIONS:regions, ENDURANCE_FUNCTION_BYTES:target, ENDURANCE_SPLIT_BYTES:split,
+  ENDURANCE_DISPATCH_PROFILE:dispatch,
   ENDURANCE_SECONDS:duration = '1800', ENDURANCE_SEGMENT_SECONDS:segment = duration}) {
   if (!bundle || !save || !/\.(iso|gcm|rvz)$/i.test(disc ?? ''))
     throw Error('Set ENDURANCE_BUNDLE, GAMECUBE_DISC (ISO/GCM/RVZ) and GAMECUBE_STATE (raw save)');
@@ -43,7 +45,10 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   const functionBytes = split === undefined ? functionTarget(target) : functionTarget(split, 'ENDURANCE_SPLIT_BYTES');
   if (functionBytes !== undefined && regions !== undefined)
     throw Error('Function trials require normal region dispatch');
-  return {disc, save, bundle, seconds, segmentSeconds, restoreProfile, functionBytes, split:split !== undefined,
+  const dispatchProfile = toggle('ENDURANCE_DISPATCH_PROFILE', dispatch);
+  if (dispatchProfile && (!restoreProfile || split === undefined))
+    throw Error('ENDURANCE_DISPATCH_PROFILE requires restore profiling and the split worker');
+  return {disc, save, bundle, seconds, segmentSeconds, restoreProfile, dispatchProfile, functionBytes, split:split !== undefined,
     ...(regions !== undefined && {restoreRegions:toggle('ENDURANCE_RESTORE_REGIONS', regions)}),
     ...workerBootOptions({gpuIdle,
       cpuThread:thread === undefined ? undefined : toggle('ENDURANCE_CPU_THREAD', thread),
@@ -260,7 +265,11 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
     // On a failed restore the runner discards the entire browser.
     if (config.restoreProfile) preparation.io = await page.evaluate(endRestoreIo);
   };
-  if (config.restoreProfile)
+  if (config.dispatchProfile) {
+    const result = await profileDispatch(page, config.archive, restore);
+    preparation.compiler = result.compiler;
+    preparation.dispatch = result.summary;
+  } else if (config.restoreProfile)
     preparation.compiler = await traceRestoreCompiler(page.context().browser(), restore);
   else await restore();
   if (config.restoreRegions !== undefined) await page.evaluate(() => window.confirmRegionTrial());
@@ -297,6 +306,7 @@ async function main() {
   const {chromium} = await import('playwright');
   const {routes, version, manifestSha256} = release(config.bundle);
   const trial = functionTrial(routes, config.functionBytes, config.split);
+  if (config.dispatchProfile) config.archive = trial.digests.probeArchiveSha256;
   const server = await serveFiles(routes, 0, {blobScripts:true, transform:trial?.transform});
   const emit = event => console.log(JSON.stringify(event));
   const diagnostic = {stage:'launch', events:[]};
@@ -307,6 +317,7 @@ async function main() {
       segmentSeconds:config.segmentSeconds,
       ...(trial && {functionBytes:config.functionBytes, regionAdapterSha256:trial.sha256, ...trial.digests}),
       ...(config.split && {split:true}),
+      ...(config.dispatchProfile && {dispatchProfile:true}),
       ...(config.cpuThread !== undefined && {cpuThreadRequested:config.cpuThread}),
       ...(config.gpuSpinUs !== undefined && {gpuSpinUsRequested:config.gpuSpinUs}),
       ...(config.syncOnIdle !== undefined && {syncOnIdleRequested:config.syncOnIdle}),

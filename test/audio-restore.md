@@ -318,3 +318,28 @@ count. Compare these with queued entries, continuation refusals and
 successful transfers per guest second. Check preparation time and both
 audio intervals. For a separate Chromium compiler trace use
 `ENDURANCE_AUDIO_TRACE=fields ENDURANCE_RESTORE_PROFILE=1`.
+
+## Sample the guest worker during restore
+
+After packaging the split worker, add these variables to a split trial.
+
+```sh
+ENDURANCE_DISPATCH_PROFILE=1 ENDURANCE_RESTORE_PROFILE=1 ENDURANCE_AUDIO_TRACE=fields \
+  ENDURANCE_SPLIT_BYTES=0 ENDURANCE_SECONDS=30 node test/endurance.mjs
+```
+
+Use a fresh browser per arm. The profiler checks the probe archive and
+symbol map against the same package receipt. A short sample identifies
+one local CPU worker by its Dolphin execution loop. A second sample runs
+across restore. Only samples inside the compiler trace's five-second
+window, starting at the presentation reset acknowledgement, count.
+
+`restored.dispatch.counts` partitions wall-clock samples by leaf. Divide
+by `samples - counts.outside` for shares inside the guest loop. The
+generated code buckets distinguish the external dispatcher, internal
+dispatcher, exit stub and fragment bodies. Core leaves distinguish block
+execution, cache lookup, region chaining and slow lookup. Inlining can
+fold several operations into one leaf. Anonymous Wasm functions have
+their own bucket because module-local indices can overlap. The page's
+markers supply no CPU clock for this worker. Do not convert sample shares
+to CPU milliseconds or treat the profiled launch as ordinary gameplay.
