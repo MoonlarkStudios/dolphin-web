@@ -18,9 +18,10 @@ node test/endurance.mjs > /private/endurance.jsonl
 The default measures 1,800 wall seconds after a single restore. Use a
 multiple of 30 seconds for other durations. Hardware WebGPU is required.
 The runner verifies the bundle manifest and hashes before serving the
-package on loopback through the local `webgpu-worker` demo. Only the explicit
-[function size experiment](audio-restore.md#compare-generated-wasm-function-sizes)
-substitutes a diagnostic adapter in the response.
+package on loopback through the local `webgpu-worker` demo.
+The explicit [function size](audio-restore.md#compare-generated-wasm-function-sizes)
+and [split worker](audio-restore.md#split-previously-discovered-blocks)
+experiments substitute diagnostic responses on loopback.
 The demo exercises the player package independently of ROMD. Verify the
 package version and digest that ROMD loads before comparing results.
 Authorization, profiles and the library UI need separate integration checks.

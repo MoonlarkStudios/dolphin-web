@@ -22,7 +22,7 @@ function toggle(name, value = '0') {
 export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUNDLE:bundle,
   ENDURANCE_CPU_THREAD:thread, ENDURANCE_GPU_IDLE:gpuIdle, ENDURANCE_SYNC_ON_IDLE:sync,
   ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace, ENDURANCE_RESTORE_PROFILE:profile,
-  ENDURANCE_RESTORE_REGIONS:regions, ENDURANCE_FUNCTION_BYTES:target,
+  ENDURANCE_RESTORE_REGIONS:regions, ENDURANCE_FUNCTION_BYTES:target, ENDURANCE_SPLIT_BYTES:split,
   ENDURANCE_SECONDS:duration = '1800', ENDURANCE_SEGMENT_SECONDS:segment = duration}) {
   if (!bundle || !save || !/\.(iso|gcm|rvz)$/i.test(disc ?? ''))
     throw Error('Set ENDURANCE_BUNDLE, GAMECUBE_DISC (ISO/GCM/RVZ) and GAMECUBE_STATE (raw save)');
@@ -39,10 +39,11 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
     throw Error('ENDURANCE_RESTORE_PROFILE requires ENDURANCE_AUDIO_TRACE=fields');
   if (regions !== undefined && !restoreProfile)
     throw Error('ENDURANCE_RESTORE_REGIONS requires ENDURANCE_RESTORE_PROFILE=1');
-  const functionBytes = functionTarget(target);
+  if (split !== undefined && target !== undefined) throw Error('Select one function size experiment');
+  const functionBytes = split === undefined ? functionTarget(target) : functionTarget(split, 'ENDURANCE_SPLIT_BYTES');
   if (functionBytes !== undefined && regions !== undefined)
     throw Error('Function trials require normal region dispatch');
-  return {disc, save, bundle, seconds, segmentSeconds, restoreProfile, functionBytes,
+  return {disc, save, bundle, seconds, segmentSeconds, restoreProfile, functionBytes, split:split !== undefined,
     ...(regions !== undefined && {restoreRegions:toggle('ENDURANCE_RESTORE_REGIONS', regions)}),
     ...workerBootOptions({gpuIdle,
       cpuThread:thread === undefined ? undefined : toggle('ENDURANCE_CPU_THREAD', thread),
@@ -243,6 +244,12 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
     }
     return result;
   }, config.functionBytes);
+  if (config.split) {
+    const {splits, fragments} = preparation.regionFunctions;
+    if (!splits?.logical || splits.physical !== fragments ||
+        (config.functionBytes ? !splits.expanded : splits.expanded !== 0))
+      throw Error('Unconfirmed split function setting or incomplete queue');
+  }
   await page.locator('#save').setInputFiles(config.save);
   const restore = async () => {
     if (config.restoreProfile) await page.evaluate(beginRestoreIo);
@@ -289,7 +296,7 @@ async function main() {
     throw Error('Invalid disc or checkpoint');
   const {chromium} = await import('playwright');
   const {routes, version, manifestSha256} = release(config.bundle);
-  const trial = functionTrial(routes, config.functionBytes);
+  const trial = functionTrial(routes, config.functionBytes, config.split);
   const server = await serveFiles(routes, 0, {blobScripts:true, transform:trial?.transform});
   const emit = event => console.log(JSON.stringify(event));
   const diagnostic = {stage:'launch', events:[]};
@@ -298,7 +305,8 @@ async function main() {
     browser = await chromium.launch(chromiumOptions());
     emit({event:'start', version, manifestSha256, browser:browser.version(), seconds:config.seconds,
       segmentSeconds:config.segmentSeconds,
-      ...(trial && {functionBytes:config.functionBytes, regionAdapterSha256:trial.sha256}),
+      ...(trial && {functionBytes:config.functionBytes, regionAdapterSha256:trial.sha256, ...trial.digests}),
+      ...(config.split && {split:true}),
       ...(config.cpuThread !== undefined && {cpuThreadRequested:config.cpuThread}),
       ...(config.gpuSpinUs !== undefined && {gpuSpinUsRequested:config.gpuSpinUs}),
       ...(config.syncOnIdle !== undefined && {syncOnIdleRequested:config.syncOnIdle}),

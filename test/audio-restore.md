@@ -262,3 +262,59 @@ per emulated second, speed, motion and both audio intervals. A positive
 transfer count proves some handoffs succeeded. The separate
 `npm run test:region-continue` CPU differential checks specific entry sets,
 taken branches, return state and invalidation against the interpreter.
+
+## Split previously discovered blocks
+
+Build the [regular worker](../emulatorjs/README.md) first. Keep its
+frontend response file and objects in place. With the same toolchain
+and source pins, run the following from the repository root.
+
+```sh
+npm run build:browser-dispatch -- region-xer region-rfi region-continue region-split
+npm run test:region-rfi
+npm run test:region-continue
+node test/region-fe-oracle.mjs --split
+node test/region-fe-oracle.mjs --split --no-fprf
+export PATH="$DOLPHIN_SOURCE/.tools/python/bin:$DOLPHIN_SOURCE/.tools/emsdk/upstream/emscripten:$PATH"
+cmake --build libretro-build/cmake --target dolphin_split_worker
+node test/region-split/package.mjs
+```
+
+Set the [endurance inputs](endurance.md) and choose the same CPU affinity
+for each launch. Leave `ENDURANCE_FUNCTION_BYTES` and
+`ENDURANCE_RESTORE_REGIONS` unset. Reverse the order on a repeat.
+
+```sh
+for bytes in 0 24000; do
+  ENDURANCE_SECONDS=30 ENDURANCE_AUDIO_TRACE=passive ENDURANCE_SPLIT_BYTES="$bytes" \
+    node test/endurance.mjs > "/private/split-$bytes.jsonl"
+done
+```
+
+Both arms load the same test-only RetroArch archive in place of the
+bundle archive. `start.split` identifies the trial. Check
+`probeArchiveSha256` for the paired worker, `manifestSha256` for the
+input package, and `probeTranslatorSha256` and `regionAdapterSha256` for
+the loopback modules. These runs do not qualify a player build.
+
+Zero runs ordinary translation on the probe. A target from 1 to 96000
+bytes asks the native emitter to group adjacent blocks in discovery
+order. The original logical body still determines continuation budgets
+and entry claims. Only then does the assembler substitute smaller Wasm
+functions. If another member claimed any entries, the original body
+remains in place. The target is an estimate. The exit code and dispatch
+table change with each grouping, and individual blocks remain intact.
+
+Each split reuses the block expressions from one discovery and lowering
+pass. The probe pays for both the logical body and the extra function
+wrappers. The ordinary translator can still retry oversized continuations.
+The CPU checks compare the unsplit translation byte for byte and test
+fragment ownership, nested calls, both branch outcomes, budget exits,
+FPU refusal and invalidation against the interpreter.
+
+`restored.regionFunctions.splits` records logical and physical body counts,
+expanded fragments, trimmed fallbacks and the largest module by body
+count. Compare these with queued entries, continuation refusals and
+successful transfers per guest second. Check preparation time and both
+audio intervals. For a separate Chromium compiler trace use
+`ENDURANCE_AUDIO_TRACE=fields ENDURANCE_RESTORE_PROFILE=1`.

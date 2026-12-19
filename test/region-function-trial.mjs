@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {readFileSync} from 'node:fs';
-import {digest} from '../scripts/player-package.mjs';
+import {splitWorker} from './region-split/worker.mjs';
+import {core, digest} from '../scripts/player-package.mjs';
 
 // Zero is the instrumented control. Larger values would be silently
 // clamped by the pinned translator's 96,000-byte continuation budget.
-export function functionTarget(value) {
+export function functionTarget(value, name = 'ENDURANCE_FUNCTION_BYTES') {
   if (value === undefined) return;
   if (typeof value !== 'string' || !/^(0|[1-9]\d{0,4})$/.test(value) || Number(value) > 96000)
-    throw Error('ENDURANCE_FUNCTION_BYTES must be an integer from 0 to 96000');
+    throw Error(name + ' must be an integer from 0 to 96000');
   return Number(value);
 }
 
@@ -71,7 +72,7 @@ export function bodySurvey(target) {
 // Prepare the diagnostic before starting the server. Keep the package on
 // disk intact. A trial identifies both the input manifest and the one
 // changed response. Refuse a different adapter instead of guessing hooks.
-export function functionTrial(routes, target) {
+export function functionTrial(routes, target, split = false) {
   if (target === undefined) return;
   if (functionTarget(String(target)) !== target) throw Error('Invalid function target');
   const path = '/data/cores/dolphin-webgpu/regions.js';
@@ -83,16 +84,26 @@ export function functionTrial(routes, target) {
     if (source.split(anchor).length !== 2) throw Error('Unexpected region adapter');
     source = source.replace(anchor, () => change);
   }
+  // Splitting during native emission must keep upstream JS retry policy
+  // unchanged. Separate its code identity from the capped retry experiment.
+  const identity = split && target ? 'formation:' + (0x62000000 + target) : 'functionCap:' + target;
   replace('const translator = coreRegionTranslator(core, {',
     `const survey = (${bodySurvey})(${target});
     const translator = coreRegionTranslator(core, {
-      functionCap:${target},`);
+      functionCap:${split ? 0 : target},`);
   replace('discKey, keyParts, translator,',
-    `discKey, keyParts:{...keyParts, functionCap:${target}}, translator,`);
+    `discKey, keyParts:{...keyParts, ${identity}}, translator,`);
   replace('if (queue.push(region, bases)) warmup.offer(region.bytes);',
     'if (queue.push(region, bases)) { warmup.offer(region.bytes); survey.observe(region.bytes); }');
   replace('totals:{...queue.snapshot(),',
     'totals:{...queue.snapshot(), functions:survey.finish(queue.snapshot(), done?.budgetRefused),');
-  const body = Buffer.from(source);
-  return {sha256:digest(body), transform:(route, bytes) => route === path ? body : bytes};
+  const worker = split && splitWorker(routes, source, target);
+  const body = Buffer.from(worker ? worker.source : source);
+  const replacements = new Map([[path, body]]);
+  if (worker) {
+    replacements.set('/' + core, worker.archive);
+    replacements.set(worker.path, worker.translator);
+  }
+  return {sha256:digest(body), digests:worker?.digests,
+    transform:(route, bytes) => replacements.get(route) ?? bytes};
 }
