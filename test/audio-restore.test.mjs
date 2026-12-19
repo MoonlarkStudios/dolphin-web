@@ -419,7 +419,59 @@ test('fields preserve edge uncertainty, clip to the prefix and omit a gap on ful
   assert.equal(all.viInside + all.viAmbiguous, 9); // excludes the VI before acknowledgement
   raw.prefix.fields.scanouts = [110, 115, 120, 125, 140].map(ms => origin + ms);
   assert.equal(report().longestVi, null); // no complete pair strictly after acknowledgement
+  assert.equal(report().viStalls, null);
   assert.equal(report().largestGap.viAmbiguous, 2);
+});
+
+test('VI stalls merge shared outer observations and keep disjoint work separate', async () => {
+  const {raw, audio} = await fieldCapture();
+  const trace = raw.prefix.fields;
+  // Three equal stalls. The intervening exact 50 ms pairs, a pair starting
+  // at acknowledgement and a pair ending on the final sample are excluded.
+  trace.scanouts = [110, 125, 200, 300, 400, 450, 500, 600, 5125].map(ms => origin + ms);
+  trace.samples = [100, 125, 180, 200, 210, 290, 299, 310, 390, 400, 420, 480, 500, 510, 590, 600, 620, 5125]
+    .map(ms => {
+      const values = Array(15).fill(0);
+      values[2] = 2 * ms; // texture decode
+      values[8] = (0xffffff00 + ms) >>> 0; // pipeline clock wraps in the first stall
+      return {audio:ms / 1000, from:origin + ms, to:origin + (ms === 299 ? 301 : ms), values};
+    });
+  const {viStalls:s, longestVi} = audioRestoreReport(raw, audio, 'fields').passive;
+  assert.deepEqual([s.count, s.durationMs, s.withInner], [3, 300, 3]);
+  // Interior samples exclude ties and the read straddling VI 4.
+  assert.deepEqual([s.inner.spanMs, s.inner.pipelineUs, s.inner.texDecodeUs], [240, 240, 480]);
+  // Union [180,310] and [290,420], then add [480,620] once.
+  assert.deepEqual([s.outer.spanMs, s.outer.pipelineUs, s.outer.texDecodeUs], [380, 380, 760]);
+  const {inner, outer, ...timing} = s.longest;
+  assert.deepEqual(timing, longestVi);
+  assert.deepEqual(timing, {fromVi:3, offsetMs:75, durationMs:100});
+  assert.deepEqual([inner.pipelineUs, outer.pipelineUs], [80, 130]);
+  trace.samples[5].values[8] += 100;
+  assert.throws(() => audioRestoreReport(raw, audio, 'fields'), /work bounds/);
+});
+
+test('a single observation spanning several VI stalls only bounds their combined work', async () => {
+  const {raw, audio} = await fieldCapture();
+  const trace = raw.prefix.fields;
+  trace.scanouts = [110, 115, 125, 980, 1180, 1380].map(ms => origin + ms);
+  trace.samples.at(-1).values[8] += 40;
+  const {viStalls:s} = audioRestoreReport(raw, audio, 'fields').passive;
+  assert.deepEqual([s.count, s.withInner, s.durationMs], [2, 0, 400]);
+  assert.equal(s.inner, null);
+  assert.equal(s.longest.inner, null);
+  assert.equal(s.outer.pipelineUs, 40);
+  assert.deepEqual(s.outer, s.longest.outer);
+});
+
+test('measured VI pairs without stalls differ from unknown or partially bounded progress', async () => {
+  const {raw, audio} = await fieldCapture();
+  const report = () => audioRestoreReport(raw, audio, 'fields').passive.viStalls;
+  const {count, withInner, durationMs, inner, outer, longest} = report();
+  assert.deepEqual([count, withInner, durationMs], [6, 3, 1138]);
+  assert.deepEqual([inner.pipelineMisses, outer.pipelineMisses], [4, 30]);
+  assert.equal(longest.inner, null);
+  raw.prefix.fields.scanouts = [110, 140, 190, 240, 290].map(ms => origin + ms);
+  assert.deepEqual(report(), {count:0, withInner:0, durationMs:0, inner:null, outer:null, longest:null});
 });
 
 test('tied gaps use the earliest hole and leave equal audio clock readings ambiguous', async () => {

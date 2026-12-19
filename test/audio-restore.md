@@ -117,7 +117,7 @@ only. The run rejects stale, overwritten or incomplete observations.
 This mode also enables the worker's EFB wait counters. Compare with a
 separate `producer` run to check overhead.
 
-Two additional summaries cover the full passive interval. `longestVi`
+Additional summaries cover the full passive interval. `longestVi`
 measures the longest complete pair of consecutive post-acknowledgement
 scanouts on the host clock, starting at `fromVi`. `largestGap` describes
 the longest uncovered interval on the audio clock, taking the first on a
@@ -130,3 +130,14 @@ more could fall on either side of the sampled boundaries. `inner` and
 around the hole. Check their host `spanMs` for timing uncertainty. When
 there is no reliable interior pair, `inner` is `null`. A long operation
 may complete outside the gap. These counters cannot establish its cause.
+
+`viStalls` counts complete post-acknowledgement VI intervals strictly
+longer than 50 ms before rounding. `durationMs` sums those host intervals.
+`withInner` counts intervals with two separated snapshots strictly
+inside. Their combined `inner` deltas give a lower bound on completed work.
+`outer` includes uncertain edges, merging overlapping sample ranges before
+counting increments. The earliest longest stall has its own timing and
+bounds in `longest`. It is already included in the totals. Missing bounds
+are `null`. Without any complete pair, `viStalls` itself is `null`.
+These intervals can overlap audio gaps and can also occur during
+continuous scheduled audio.

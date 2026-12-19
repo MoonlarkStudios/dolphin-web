@@ -99,11 +99,14 @@ export function fieldReport({samples, ack, scanouts}, keys, {start, ack:audioAck
   function work(sample, wall) {
     return {atMs:round(wall - ack), audioMs:round((sample.audio - audioAck) * 1000), ...delta(reset, sample)};
   }
+  const stalls = [];
   let longestVi = null, longest = -1;
   for (const [i, at] of scanouts.entries()) {
     const previous = i ? scanouts[i-1] : reset.from;
     if (!Number.isFinite(at) || at < previous || at > samples.at(-1).to) throw Error('Invalid VI timing');
-    if (i && previous > ack && at < samples.at(-1).from && at - previous > longest) {
+    if (!i || previous <= ack || at >= samples.at(-1).from) continue;
+    if (at - previous > 50) stalls.push(i);
+    if (at - previous > longest) {
       longest = at - previous;
       longestVi = {fromVi:i, offsetMs:round(previous - ack), durationMs:round(longest)};
     }
@@ -116,7 +119,55 @@ export function fieldReport({samples, ack, scanouts}, keys, {start, ack:audioAck
     return {vi:i+1, atMs:round(at - ack), intervalMs:round(at - (i ? scanouts[i-1] : reset.from)),
       before:work(before, before.to), after:work(after, after.from)};
   });
-  return {fields, longestVi, largestGap:gap && gapReport(gap, samples, scanouts, ack, audioAck, delta)};
+  return {fields, longestVi, viStalls:longestVi && stallReport(stalls, scanouts, samples, longestVi, delta),
+    largestGap:gap && gapReport(gap, samples, scanouts, ack, audioAck, delta)};
+}
+
+function bounds(inner, outer) {
+  if (inner && Object.keys(inner).some(k => inner[k] > outer[k])) throw Error('Inconsistent VI work bounds');
+  return {inner, outer};
+}
+
+// Each range is a pair of snapshot indices. Difference the endpoints
+// only after merging overlapping outer ranges, so a counter increment
+// crossing multiple VI boundaries can enter the upper bound just once.
+function stallReport(stalls, scanouts, samples, longestVi, delta) {
+  const inside = [], outside = [];
+  let before = 0, after = 0, duration = 0, longest = null;
+  function bracket(at) {
+    while (before + 1 < samples.length && samples[before + 1].to < at) ++before;
+    while (after < samples.length && samples[after].from <= at) ++after;
+    if (samples[before].to >= at || after === samples.length) throw Error('Unbracketed VI stall');
+    return {before, after};
+  }
+  function sum(ranges, inner) {
+    if (!ranges.length) return null;
+    const total = {};
+    let span = 0;
+    for (const [first, last] of ranges) {
+      const a = samples[first], b = samples[last];
+      span += inner ? b.from - a.to : b.to - a.from;
+      for (const [key, value] of Object.entries(delta(a, b))) total[key] = (total[key] ?? 0) + value;
+    }
+    return {spanMs:round(span), ...total};
+  }
+  for (const i of stalls) {
+    const start = scanouts[i-1], end = scanouts[i];
+    duration += end - start;
+    const a = bracket(start), b = bracket(end);
+    // An observation tied with or straddling either edge cannot prove
+    // that its increments completed strictly inside this one stall.
+    const inner = samples[a.after].to < samples[b.before].from ? [a.after, b.before] : null;
+    const outer = [a.before, b.after];
+    if (inner) inside.push(inner);
+    if (i === longestVi.fromVi) longest = {...longestVi,
+      ...bounds(inner && sum([inner], true), sum([outer], false))};
+    const last = outside.at(-1);
+    if (last && outer[0] <= last[1]) last[1] = outer[1];
+    else outside.push(outer);
+  }
+  return {count:stalls.length, durationMs:round(duration), withInner:inside.length, longest,
+    ...bounds(sum(inside, true), sum(outside, false))};
 }
 
 // Audio is read before the counter snapshot. The next callback is its
@@ -134,12 +185,11 @@ function gapReport({start, end, ...activity}, samples, scanouts, ack, audioAck, 
   const inner = innerA && innerB && innerA.to < innerB.from ?
     {spanMs:round(innerB.from - innerA.to), ...delta(innerA, innerB)} : null;
   const outer = {spanMs:round(outerB.to - outerA.from), ...delta(outerA, outerB)};
-  if (inner && Object.keys(inner).some(k => inner[k] > outer[k])) throw Error('Inconsistent VI work bounds');
   for (const at of scanouts) {
     if (at < ack || at < outerA.from || at > outerB.to) continue;
     ++possible;
     if (inner && innerA.to < at && at < innerB.from) ++viInside;
   }
   return {offsetMs:round((start - audioAck) * 1000), durationMs:round((end - start) * 1000), ...activity,
-    viInside, viAmbiguous:possible - viInside, inner, outer};
+    viInside, viAmbiguous:possible - viInside, ...bounds(inner, outer)};
 }
