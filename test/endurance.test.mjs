@@ -25,7 +25,13 @@ test('one 30-minute session by default and explicit shorter smoke durations', ()
   assert.equal(options(env).audioTrace, false);
   assert.equal(options(env).restoreProfile, false);
   const profile = {...env, ENDURANCE_RESTORE_PROFILE:'1'};
-  assert.equal(options({...profile, ENDURANCE_AUDIO_TRACE:'fields'}).restoreProfile, true);
+  const fields = {...profile, ENDURANCE_AUDIO_TRACE:'fields'};
+  assert.equal(options(fields).restoreProfile, true);
+  assert.equal(options(fields).restoreRegions, undefined);
+  assert.equal(options({...fields, ENDURANCE_RESTORE_REGIONS:'0'}).restoreRegions, false);
+  assert.equal(options({...fields, ENDURANCE_RESTORE_REGIONS:'1'}).restoreRegions, true);
+  assert.throws(() => options({...fields, ENDURANCE_RESTORE_REGIONS:'yes'}), /RESTORE_REGIONS/);
+  assert.throws(() => options({...env, ENDURANCE_RESTORE_REGIONS:'0'}), /requires/);
   for (const mode of [undefined, 'passive', 'producer', '1'])
     assert.throws(() => options({...profile, ENDURANCE_AUDIO_TRACE:mode}), /requires/);
   assert.throws(() => options({...env, ENDURANCE_RESTORE_PROFILE:'yes'}), /RESTORE_PROFILE/);
@@ -196,6 +202,16 @@ function session({display = false, windows = 60, onTick, samplePixels, armAudio}
   const initial = runInNewContext('(' + startGameplay + ')(' + windows + ')', page);
   return {c, win, stats, initial, schedule, heap, page, audio, observing:() => !!observer};
 }
+
+test('the region result shares the first playback fence and never leaks into a later window', async () => {
+  const {c, win} = session({windows:2});
+  let fences = 0;
+  c._DolphinWeb_SyncField = () => ++fences;
+  win.finishRegionTrial = () => ({fences});
+  assert.deepEqual((await win.enduranceWindow(0)).regionTrial, {fences:1});
+  assert.equal((await win.enduranceWindow(1)).regionTrial, undefined);
+  assert.equal(fences, 2);
+});
 
 test('restore trace sees expired buffers before pruning and ends at the first boundary', async () => {
   const calls = [];

@@ -183,3 +183,39 @@ The profile retains aggregate timings and counts. It discards trace
 arguments and identifiers. Missing trace categories, dropped trace data
 and invalid counter snapshots invalidate the observation. A zero count
 only rules out recorded completions within the observed interval.
+
+## Separate region execution from guarded single blocks
+
+Use this paired experiment on a fresh player with the same disc, save,
+host CPU placement and package for both runs. Set the normal endurance
+inputs first. Use a private directory for the results.
+
+```sh
+for regions in 1 0; do
+  ENDURANCE_SECONDS=30 ENDURANCE_AUDIO_TRACE=fields \
+    ENDURANCE_RESTORE_PROFILE=1 ENDURANCE_RESTORE_REGIONS="$regions" \
+    node test/endurance.mjs > "/private/regions-$regions.jsonl"
+done
+```
+
+Both settings keep translation, installation and scratch warmup enabled.
+Immediately before loading, both defer guarded single-block execution to
+600 emulated fields after the checkpoint. Setting `1` permits dispatch
+into generated regions. Setting `0` suspends it through the passive
+interval. Both enable region dispatch afterwards. Omitting the variable
+leaves normal execution and the standard 60-field policy alone.
+
+Compare the first `restored.compiler` totals and `window.audio.restore.passive`
+in each process. The first window's `audio.restore.regions` reports the
+requested setting, verification transfers and observed guarded activation
+offset. After profiling, both arms hold the setting for an additional
+100 ms check before starting gameplay. The guest must advance. Only the
+enabled arm may make transfers and it must make at least one. The check
+avoids counting a prior slice carried through the load. It can delay first
+input and shift work outside the reported intervals. Premature activation
+or a missing activation at the requested offset fails the trial.
+
+Changing execution changes guest progress and the work reached in five
+seconds. The comparison measures sensitivity to region dispatch. It cannot
+assign individual Chromium compiler batches to modules. Check the following
+gameplay window for deferred costs. Use an ordinary run for qualification.
