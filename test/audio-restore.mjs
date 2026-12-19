@@ -11,7 +11,8 @@ const producerKeys = [
 ];
 
 const usesCounters = mode => mode === 'producer' || mode === 'fields';
-export const usesAudioPrefix = mode => mode === 'passive' || usesCounters(mode);
+export const prefixSeconds = mode => mode === 'early' ? 15 :
+  mode === 'passive' || usesCounters(mode) ? 5 : 0;
 
 // Installed only on an explicit endurance diagnostic. Leave the release
 // refill policy unchanged. The player already fences on generation and
@@ -20,14 +21,16 @@ export async function observeAudioRestore(page, mode, marks) {
   await page.evaluate(armRestore, mode === 'fields');
   if (mode === 'fields') await page.evaluate(armRestoreFields);
   await page.evaluate(observeRefillTrace, mode === 'fields' ? 'fields' : 'release');
-  if (usesAudioPrefix(mode)) await page.evaluate(armPassivePrefix,
-    {count:usesCounters(mode) ? producerKeys.length : 0, fields:mode === 'fields', marks});
+  if (prefixSeconds(mode)) await page.evaluate(armPassivePrefix, {
+    count:usesCounters(mode) ? producerKeys.length : 0, fields:mode === 'fields', marks,
+    seconds:prefixSeconds(mode), early:mode === 'early'
+  });
 }
 
 // Capture the same acknowledgement that releases ROMD's listener gain.
 // The browser records the audio clock in the event handler, even if a
 // timer wakes late. Keep native reads out of the entire prefix.
-function armPassivePrefix({count, fields, marks}) {
+function armPassivePrefix({count, fields, marks, seconds, early}) {
   const trace = fields ? window.restoreFields : undefined;
   const core = window.EJS_emulator.Module;
   const {AL, presentation} = core;
@@ -50,6 +53,10 @@ function armPassivePrefix({count, fields, marks}) {
   clock.addEventListener('statechange', interrupt);
   window.restoreWithAudioPrefix = async restore => {
     try {
+      // Test immediately before load, after staging the checkpoint. The
+      // regions snapshot reads native progress, so keep it out of the sample.
+      if (early && core.dolphinRegions?.()?.state !== 'preparing')
+        throw Error('Missed compiler preparation before early restore');
       // Resolve the process-lifetime block before loadState. No native
       // calls or guest polling between acknowledgement and the final sample.
       if (count) {
@@ -73,7 +80,7 @@ function armPassivePrefix({count, fields, marks}) {
             clock.state !== 'running' || AL.currentCtx.audioCtx !== clock || left <= 0)
           throw Error('Passive audio observation interrupted');
         const end = clock.currentTime;
-        if (ack !== undefined && end >= ack + 5) {
+        if (ack !== undefined && end >= ack + seconds) {
           if (marks) performance.mark(marks.end);
           const prefix = {ack, end, loadReturnMs, loadAckMs};
           if (counters) prefix.producer = snapshot().map((word, i) => (word - before[i]) >>> 0);
@@ -82,7 +89,7 @@ function armPassivePrefix({count, fields, marks}) {
           window.finishAudioRestore = to => ({...finishAudioRestore(to), prefix});
           return deadline;
         }
-        const wait = ack === undefined ? 25 : Math.ceil((ack + 5 - end) * 1000);
+        const wait = ack === undefined ? 25 : Math.ceil((ack + seconds - end) * 1000);
         await new Promise(resolve => setTimeout(resolve, Math.min(left, wait)));
       }
     } finally {
@@ -146,7 +153,7 @@ const ms = seconds => Math.round(seconds * 100000) / 100;
 // report. The first 30-second coverage must reproduce the normal window.
 export function audioRestoreReport(sample, audio, mode) {
   const {start, from, to, events, intervals, prefix} = sample ?? {};
-  if (usesAudioPrefix(mode) !== Boolean(prefix)) throw Error('Unexpected passive audio mode');
+  if (Boolean(prefixSeconds(mode)) !== Boolean(prefix)) throw Error('Unexpected passive audio mode');
   if (usesCounters(mode) !== Boolean(prefix?.producer)) throw Error('Unexpected producer mode');
   if ((mode === 'fields') !== Boolean(prefix?.fields)) throw Error('Unexpected field mode');
   if (!(0 <= start && start < from && from + 5 < to) || !events ||
@@ -173,13 +180,13 @@ export function audioRestoreReport(sample, audio, mode) {
     firstSecondGapMs:gap(from, from + 1),
     nextFourSecondsGapMs:gap(from + 1, from + 5),
     remainingGapMs:gap(from + 5, to),
-    ...trace, ...(prefix && {passive:passiveReport(sample, afterAck)})
+    ...trace, ...(prefix && {passive:passiveReport(sample, afterAck, mode)})
   };
 }
 
-function passiveReport({start, from, events, intervals, prefix}, afterAck) {
+function passiveReport({start, from, events, intervals, prefix}, afterAck, mode) {
   const {ack, end, loadReturnMs, loadAckMs, producer, fields} = prefix;
-  if (!(start <= ack && ack + 5 <= end && end <= from) ||
+  if (!(start <= ack && ack + prefixSeconds(mode) <= end && end <= from) ||
       ![loadReturnMs, loadAckMs].every(value => Number.isFinite(value) && value >= 0) ||
       events.fences.some(fence => fence.at < end && fence.end > ack))
     throw Error('Invalid passive audio interval or overlapping worker fence');
@@ -191,12 +198,19 @@ function passiveReport({start, from, events, intervals, prefix}, afterAck) {
     {start, ack, end, gap:largestAudioGap(events, intervals, ack, end)});
   if (detail && (detail.largestGap?.durationMs ?? 0) !== coverage.worstGapMs)
     throw Error('VI gap and audio coverage disagree');
+  // Use exact boundaries even if the timer woke late. A pause can shift
+  // a refill gap out of the first window and into the next one.
+  const early = mode === 'early' && {
+    firstFive:audioCoverage({from:ack, to:ack + 5, intervals}),
+    nextTen:audioCoverage({from:ack + 5, to:ack + 15, intervals}),
+    full:audioCoverage({from:ack, to:ack + 15, intervals})
+  };
   const {leadP05Ms, leadP50Ms, leadP95Ms} = coverage;
   return {ackMs:ms(ack - start), uncoveredMs:coverage.uncoveredMs, worstGapMs:coverage.worstGapMs,
     loadReturnMs:Math.round(loadReturnMs * 100) / 100, loadAckMs:Math.round(loadAckMs * 100) / 100,
     // A signal-bearing buffer may straddle acknowledgement or first appear during gameplay.
     firstSignalMs:Number.isFinite(afterAck) ? ms(afterAck - ack) : null,
-    leadP05Ms, leadP50Ms, leadP95Ms,
+    leadP05Ms, leadP50Ms, leadP95Ms, ...(early && {early}),
     gapsOver1Ms:coverage.gapsOver1Ms, nonSilent:coverage.nonSilent, ...gameplay,
     ...(producer && {producer:Object.fromEntries(producerKeys.map((key, i) => [key, producer[i]]))}),
     ...detail};

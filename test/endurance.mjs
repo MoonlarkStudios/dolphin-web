@@ -6,7 +6,7 @@ import {serveFiles} from '../scripts/serve.mjs';
 import {chromiumOptions, requireHardware} from './chromium.mjs';
 import {observeAudioSchedule, audioCoverage} from './audio-schedule.mjs';
 import {restoreGame, startGameplay} from './endurance-session.mjs';
-import {audioRestoreReport, observeAudioRestore, usesAudioPrefix} from './audio-restore.mjs';
+import {audioRestoreReport, observeAudioRestore, prefixSeconds} from './audio-restore.mjs';
 import {checkWorkerBoot, requestWorkerBoot, workerBootOptions} from './worker-boot.mjs';
 import {beginRestoreIo, endRestoreIo} from './restore-io.mjs';
 import {restoreMarks, traceRestoreCompiler} from './restore-compiler.mjs';
@@ -37,8 +37,8 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   const segmentSeconds = Number(segment);
   if (!Number.isInteger(segmentSeconds) || segmentSeconds < 30 || segmentSeconds % 30 || seconds % segmentSeconds)
     throw Error('ENDURANCE_SEGMENT_SECONDS must divide ENDURANCE_SECONDS in multiples of 30');
-  if (audioTrace !== undefined && !usesAudioPrefix(audioTrace) && !['0','1'].includes(audioTrace))
-    throw Error('ENDURANCE_AUDIO_TRACE must be 0, 1, passive, producer or fields');
+  if (audioTrace !== undefined && !prefixSeconds(audioTrace) && !['0','1'].includes(audioTrace))
+    throw Error('ENDURANCE_AUDIO_TRACE must be 0, 1, early, passive, producer or fields');
   const restoreProfile = toggle('ENDURANCE_RESTORE_PROFILE', profile);
   if (restoreProfile && audioTrace !== 'fields')
     throw Error('ENDURANCE_RESTORE_PROFILE requires ENDURANCE_AUDIO_TRACE=fields');
@@ -48,6 +48,9 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   const functionBytes = split === undefined ? functionTarget(target) : functionTarget(split, 'ENDURANCE_SPLIT_BYTES');
   if (functionBytes !== undefined && regions !== undefined)
     throw Error('Function trials require normal region dispatch');
+  const startupAudio = toggle('ENDURANCE_STARTUP_AUDIO', startup);
+  if (audioTrace === 'early' && (startupAudio || segmentSeconds !== seconds || functionBytes !== undefined))
+    throw Error('Early restore requires one segment without a startup or function trial');
   const dispatchProfile = toggle('ENDURANCE_DISPATCH_PROFILE', dispatch);
   if (dispatchProfile && (!restoreProfile || split === undefined))
     throw Error('ENDURANCE_DISPATCH_PROFILE requires restore profiling and the split worker');
@@ -59,8 +62,8 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
       cpuThread:thread === undefined ? undefined : toggle('ENDURANCE_CPU_THREAD', thread),
       syncOnIdle:sync === undefined ? undefined : toggle('ENDURANCE_SYNC_ON_IDLE', sync)}),
     display:toggle('ENDURANCE_DISPLAY', display),
-    startupAudio:toggle('ENDURANCE_STARTUP_AUDIO', startup),
-    audioTrace:usesAudioPrefix(audioTrace) ? audioTrace : audioTrace === '1'};
+    startupAudio,
+    audioTrace:prefixSeconds(audioTrace) ? audioTrace : audioTrace === '1'};
 }
 
 // Only public bundle files and the normal demo entry point go on loopback.
@@ -228,11 +231,7 @@ async function run(browser, url, config, emit, diagnostic) {
   const activeSync = await page.evaluate(checkWorkerBoot, trial);
   if (syncOnIdle !== undefined && activeSync !== syncOnIdle) throw Error('SyncOnSkipIdle mismatch');
   emit({event:'booted', bootMs, syncOnIdle:activeSync});
-  diagnostic.stage = 'compiler';
-  await page.waitForFunction(() => {
-    const state = window.EJS_emulator?.Module?.dolphinRegions?.()?.state;
-    return (state && state !== 'preparing') || window.EJS_emulator?.failedToStart;
-  }, null, {timeout:180000, polling:500});
+  if (config.audioTrace !== 'early') await waitForCompiler(page, diagnostic);
   if (config.startupAudio)
     emit({event:'startup', ...startupReport(await page.evaluate(() => window.finishStartup()))});
   const playback = (seconds, report, segment) => {
@@ -242,14 +241,18 @@ async function run(browser, url, config, emit, diagnostic) {
   if (!await measurePlayback(config, playback, emit)) process.exitCode = 1;
 }
 
-async function playFromSave({page, config, diagnostic, memory, verify}, seconds, emit) {
-  verify();
-  diagnostic.stage = 'restore';
-  delete diagnostic.index;
-  const preparation = await page.evaluate(target => {
+async function waitForCompiler(page, diagnostic) {
+  diagnostic.stage = 'compiler';
+  await page.waitForFunction(() => {
+    const state = window.EJS_emulator?.Module?.dolphinRegions?.()?.state;
+    return (state && state !== 'preparing') || window.EJS_emulator?.failedToStart;
+  }, null, {timeout:180000, polling:500});
+}
+
+function preparationMetrics(page, config) {
+  return page.evaluate(target => {
     const regions = window.EJS_emulator?.Module?.dolphinRegions?.();
     if (regions?.state !== 'ready') throw Error('Compiler preparation failed');
-    document.body.append(Object.assign(document.createElement('input'), {type:'file', hidden:true, id:'save'}));
     const result = {prepareMs:regions.ms, warmed:regions.warmed,
       assemblyFallback:regions.assemblyFallback};
     if (target !== undefined) {
@@ -259,6 +262,14 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
     }
     return result;
   }, config.functionBytes);
+}
+
+async function playFromSave({page, config, diagnostic, memory, verify}, seconds, emit) {
+  verify();
+  diagnostic.stage = 'restore';
+  delete diagnostic.index;
+  const early = config.audioTrace === 'early';
+  const preparation = early ? {} : await preparationMetrics(page, config);
   if (config.split) {
     const {splits, fragments, selection} = preparation.regionFunctions;
     const expectSplit = config.functionBytes > 0 && config.study?.mode !== 'none';
@@ -266,6 +277,9 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
         selection?.mode !== config.study?.mode || (expectSplit ? !splits.expanded : splits.expanded !== 0))
       throw Error('Unconfirmed split function setting or incomplete queue');
   }
+  await page.evaluate(() => {
+    document.body.append(Object.assign(document.createElement('input'), {type:'file', hidden:true, id:'save'}));
+  });
   await page.locator('#save').setInputFiles(config.save);
   const restore = async () => {
     if (config.restoreProfile) await page.evaluate(beginRestoreIo);
@@ -288,6 +302,10 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
   } else if (config.restoreProfile) {
     preparation.compiler = await traceRestoreCompiler(page.context().browser(), restore);
   } else await restore();
+  if (early) {
+    await waitForCompiler(page, diagnostic);
+    Object.assign(preparation, await preparationMetrics(page, config));
+  }
   if (config.restoreRegions !== undefined) await page.evaluate(() => window.confirmRegionTrial());
   verify();
   diagnostic.stage = 'baseline';
@@ -345,11 +363,11 @@ async function main() {
       ...(config.restoreProfile && {restoreProfile:true}),
       ...(config.restoreRegions !== undefined && {restoreRegions:config.restoreRegions}),
       ...(config.audioTrace && {audioTrace:config.audioTrace})});
-    const prefixSeconds = usesAudioPrefix(config.audioTrace) ? 5 * (config.seconds / config.segmentSeconds) : 0;
+    const extraSeconds = prefixSeconds(config.audioTrace) * (config.seconds / config.segmentSeconds);
     // Page timers cannot interrupt a stuck synchronous Wasm call.
     diagnostic.stage = 'boot';
     await Promise.race([run(browser, server.url, config, emit, diagnostic), new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Error('Endurance deadline exceeded')), (config.seconds + prefixSeconds + 360) * 1000);
+      timer = setTimeout(() => reject(Error('Endurance deadline exceeded')), (config.seconds + extraSeconds + 360) * 1000);
     })]);
     if (config.study?.mode === 'record' && !process.exitCode) savePlan(config.study.record, config.recorded);
   } catch (error) {

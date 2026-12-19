@@ -557,3 +557,47 @@ test('fields reject incomplete evidence and release only owned instrumentation',
     assert.equal(window.restoreFields, undefined);
   }
 });
+
+test('early restore includes both sides of the five-second boundary and excludes timer overshoot', async () => {
+  const {page, core, window, stats, clock, presentation, schedule, packet, timer} = player();
+  core.dolphinRegions = () => ({state:'preparing'});
+  await observeAudioRestore(page, 'early');
+  await window.restoreWithAudioPrefix(() => {
+    presentation.reset();
+    stats.appliedEpoch = stats.epoch;
+    presentation.resetEvents.dispatchEvent(new Event('change'));
+    packet(1, 7);
+    packet(8, 14);
+    return 30000;
+  });
+  assert.equal(clock.currentTime, 15);
+  clock.currentTime = 15.25;
+  window.audioRestoreBaseline(clock.currentTime);
+  schedule.length = 0;
+  timer(15.3);
+  core.AL.getSourceParam('alGetSourcef', 1, 0x1024);
+  core.AL.getSourceParam('alGetSourcei', 1, 0x1010);
+  packet(15.25, 45.25);
+  clock.currentTime = 45.25;
+  const raw = structuredClone(window.finishAudioRestore(45.25));
+  const audio = audioCoverage({from:15.25, to:45.25, intervals:schedule});
+  raw.prefix.end = 15.25;
+  const {passive} = audioRestoreReport(raw, audio, 'early');
+  assert.equal(passive.fences.count, 0);
+  assert.equal(passive.uncoveredMs, 3250);
+  assert.equal(passive.early.firstFive.uncoveredMs, 1000);
+  assert.equal(passive.early.nextTen.uncoveredMs, 2000);
+  assert.equal(passive.early.full.uncoveredMs, 3000);
+  raw.prefix.end = 14.999;
+  assert.throws(() => audioRestoreReport(raw, audio, 'early'), /Invalid passive/);
+});
+
+test('a late checkpoint cannot be reported as a restore during preparation', async () => {
+  const {page, window, core, presentation} = player();
+  core.dolphinRegions = () => ({state:'ready'});
+  await observeAudioRestore(page, 'early');
+  await assert.rejects(window.restoreWithAudioPrefix(() => assert.fail('unexpected restore')),
+    /Missed compiler preparation/);
+  assert.equal(getEventListeners(presentation.resetEvents, 'change').length, 0);
+  assert.equal(window.restoreWithAudioPrefix, undefined);
+});

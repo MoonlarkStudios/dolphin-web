@@ -408,3 +408,22 @@ observed before the first window ended. Compare `leadP05Ms`, `leadP50Ms`
 and `leadP95Ms` within the passive interval alongside uncovered time.
 A larger queue can cover stalls while increasing latency. These values
 exclude hardware latency and cannot establish speaker output.
+
+### Restore during compilation
+
+Use one fresh session with the regular player and no startup or function
+trial. Keep the save, CPU affinity, package and browser version in your
+local comparison record.
+
+```sh
+ENDURANCE_AUDIO_TRACE=early ENDURANCE_SECONDS=30 node test/endurance.mjs > /private/early.jsonl
+```
+
+This stages the checkpoint as soon as the player starts and requires
+preparation to still be in progress immediately before loading. The first
+15 seconds after reset acknowledgement are passive. The runner checks
+the load generation and waits for the compiler before measuring normal
+playback. Compare `audio.restore.passive.early.firstFive`, `nextTen` and
+`full` separately. The fixed windows exclude timer overshoot. Check the
+later interval for displaced gaps and compare the time to readiness.
+A silent scheduled buffer still provides coverage.
