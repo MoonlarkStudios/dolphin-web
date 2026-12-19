@@ -97,7 +97,7 @@ export function failureSignal(value) {
     'bad_alloc', 'memory access out of bounds', 'table index is out of bounds',
     'function signature mismatch', 'unreachable', 'maximum call stack', 'stack overflow',
     'unwind', 'aborted(', 'runtimeerror', 'rangeerror', 'typeerror', 'worker sent an error!',
-    'dolphin libretro:', 'continuity lost', 'timeout'].find(t => lower.includes(t));
+    'dolphin libretro:', 'retained resampler history', 'continuity lost', 'timeout'].find(t => lower.includes(t));
   const frames = [];
   for (const [, module, fn, offset] of text.matchAll(/(?:wasm:\/\/wasm\/([\da-f]+):)?wasm-function\[(\d+)\]:(0x[\da-f]+)/gi)) {
     frames.push({module, fn:Number(fn), offset});
@@ -106,7 +106,7 @@ export function failureSignal(value) {
   return {operation, kind:kind ?? 'other', frames};
 }
 
-export function observeFailures(page, events) {
+export function observeFailures(page, events, onFifoWarning) {
   const record = (source, detail) => {
     if (events.length < 8) events.push({source, ...failureSignal(detail)});
   };
@@ -116,7 +116,8 @@ export function observeFailures(page, events) {
   page.on('crash', () => record('renderer', 'crash'));
   page.on('console', msg => {
     const text = msg.text();
-    if (/worker sent an error!|Dolphin Libretro:|block not installed|Aborted\(|Failed to start game/.test(text))
+    if (text.includes('GFX FIFO: Unknown Opcode')) onFifoWarning?.();
+    if (/worker sent an error!|Dolphin Libretro:|retained resampler history|block not installed|Aborted\(|Failed to start game/.test(text))
       record('console', text);
   });
 }
@@ -149,7 +150,13 @@ async function run(browser, url, config, emit, diagnostic) {
     return route.abort();
   });
   const page = await ctx.newPage();
-  observeFailures(page, diagnostic.events);
+  // Record only the phase of the first warning. Never copy the pointer,
+  // FIFO contents, or any other text from the guest into the report.
+  let warned = false;
+  observeFailures(page, diagnostic.events, () => {
+    if (!warned) emit({event:'fifo-warning', stage:diagnostic.stage, segment:diagnostic.segment});
+    warned = true;
+  });
   const verify = () => {
     if (error || diagnostic.events.length || archives !== 1)
       throw Error(error ?? (diagnostic.events.length ? 'Browser reported a failure' : 'Expected one regular archive'));
@@ -175,11 +182,12 @@ async function run(browser, url, config, emit, diagnostic) {
   });
   await page.goto(url);
   await page.selectOption('#renderer', 'webgpu-worker');
+  const launch = performance.now();
   await page.locator('footer input[type=file]').setInputFiles(config.disc);
   await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
     null, {timeout:90000});
   if (await page.locator('output').textContent() !== 'Running') throw Error('Worker startup failed');
-  emit({event:'booted'});
+  emit({event:'booted', bootMs:Math.round(performance.now() - launch)});
   diagnostic.stage = 'compiler';
   await page.waitForFunction(() => {
     const state = window.EJS_emulator?.Module?.dolphinRegions?.()?.state;
@@ -196,10 +204,11 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
   verify();
   diagnostic.stage = 'restore';
   delete diagnostic.index;
-  await page.evaluate(() => {
-    if (window.EJS_emulator?.Module?.dolphinRegions?.()?.state !== 'ready')
-      throw Error('Compiler preparation failed');
+  const preparation = await page.evaluate(() => {
+    const regions = window.EJS_emulator?.Module?.dolphinRegions?.();
+    if (regions?.state !== 'ready') throw Error('Compiler preparation failed');
     document.body.append(Object.assign(document.createElement('input'), {type:'file', hidden:true, id:'save'}));
+    return {prepareMs:regions.ms, warmed:regions.warmed};
   });
   await page.locator('#save').setInputFiles(config.save);
   if (config.audioTrace) await observeAudioRestore(page, config.audioTrace);
@@ -207,7 +216,7 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
   verify();
   diagnostic.stage = 'baseline';
   const initial = await page.evaluate(startGameplay, seconds / 30);
-  emit({event:'restored', ...initial, memory:{...initial.memory, ...await memory()}});
+  emit({event:'restored', ...preparation, ...initial, memory:{...initial.memory, ...await memory()}});
   const windows = [];
   for (let i = 0; i < seconds / 30; ++i) {
     verify();

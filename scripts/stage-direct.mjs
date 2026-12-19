@@ -25,7 +25,7 @@ for (const name of [...list('devices.txt'), ...(regions ? list('region-devices.t
 }
 stageReplay(devices);
 if (regions) {
-  for (const name of ['regions.js', 'region-session.js', 'region-queue.js']) write(name, readFileSync('browser/' + name));
+  for (const name of ['regions.js', 'region-session.js', 'region-queue.js', 'region-warmup.js', 'region-compiler.js']) write(name, readFileSync('browser/' + name));
   write('region-policy.wasm', readFileSync('compiler/target/wasm32-unknown-unknown/release/region_policy.wasm'));
 }
 write('region-build.js', regions ? "export {beginRegions} from './regions.js';\n" : 'export const beginRegions = null;\n');

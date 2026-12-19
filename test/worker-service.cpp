@@ -15,7 +15,7 @@ void seed(unsigned windows) {
   cursor = 2;
   for (auto& fifo : mp::fifos) {
     fifo.mixing(48000);
-    // First two publications can contain input predating the restore.
+    // The probe conservatively excludes the first two publications.
     for (unsigned i = 0; i < windows + 2; ++i) fifo.publish(i);
     fifo.advance(2);
   }

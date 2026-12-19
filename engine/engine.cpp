@@ -276,5 +276,8 @@ dolphin_status dolphin_engine_load(const uint8_t* bytes, uint32_t length) {
   if (!file) return DOLPHIN_REJECTED;
   const bool wrote = std::fwrite(bytes, 1, length, file) == length;
   if (std::fclose(file) != 0 || !wrote) return DOLPHIN_REJECTED;
-  return control(Operation::load, temp.path);
+  if (auto status = control(Operation::load, temp.path)) return status;
+  // CPU and frontend are quiescent until this command releases the engine.
+  port::discard_queued_audio();
+  return DOLPHIN_OK;
 }

@@ -29,7 +29,7 @@ export function beginRegions(core, file, busy) {
 // The host owns discovery and disc access. Both hosts share translation,
 // memory limits, compilation identity and the same CPU install queue.
 export function beginRegionPlan(core, busy, prepare) {
-  return regionSession(busy, async (signal, access) => {
+  return regionSession(busy, async (signal, access, warmup) => {
     if (!probeWasmFeatures().tailCall) return;
     const quote = await policy(signal);
     signal.throwIfAborted();
@@ -72,7 +72,7 @@ export function beginRegionPlan(core, busy, prepare) {
           ++stale;
           return;
         }
-        queue.push(region, bases);
+        if (queue.push(region, bases)) warmup.offer(region.bytes);
       }
     });
     let done;
@@ -81,7 +81,7 @@ export function beginRegionPlan(core, busy, prepare) {
     signal.addEventListener('abort', cancel);
     try {
       await optimizer.start({resume:false});
-      return {done, totals:queue.snapshot(), stale};
+      return {done, totals:{...queue.snapshot(), warmed:warmup.completed()}, stale};
     } finally {
       signal.removeEventListener('abort', cancel);
     }

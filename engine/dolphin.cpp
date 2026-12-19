@@ -7,6 +7,7 @@
 #include <cstring>
 #include <emscripten/emscripten.h>
 #include <emscripten/threading.h>
+#include "AudioCommon/SoundStream.h"
 #include "Common/Config/Config.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Core.h"
@@ -190,6 +191,11 @@ void frame(dolphin_frame& image) {
   image.width = FrameWidth();
   image.height = FrameHeight();
   image.rgba = FrameBuffer();
+}
+
+void discard_queued_audio() {
+  if (auto* stream = Core::System::GetInstance().GetSoundStream())
+    stream->GetMixer()->DiscardQueuedAudio();
 }
 
 bool mix(int16_t* pcm, uint32_t frames, uint32_t& written) {

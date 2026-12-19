@@ -56,6 +56,8 @@ The experimental build adds `game.metrics().regions`. It starts in
 `preparing`. A `ready` report means preparation finished and submitted
 at least one module. The CPU separately checks which entries can run.
 Inspect `declined`, `invalid` and `stale` for skipped submissions.
+A successful load or import stops the optional [compilation worker](region-warmup.js)
+for the session. Disc translation and CPU validation continue.
 `fallback` and `failed` leave region execution disabled.
 
 Run `npm run test:direct-regions` with `GAMECUBE_DISC` set to a supported

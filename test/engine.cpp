@@ -28,6 +28,7 @@ FieldControl* hook;
 Operation pending;
 bool accepted, alive, frozen, breaking, idle, stuck, abandoned;
 int stops, detached, acknowledgements, pauses, response = 1;
+int audio_discards;
 double elapsed;
 uint32_t pixel = 0x1234;
 constexpr uint8_t state[] = {0x81, 0, 0xfe};
@@ -109,6 +110,11 @@ bool pad(uint32_t index, const dolphin_pad& pad, uint32_t sequence) {
 void frame(dolphin_frame& image) {
   assert(idle);
   image = {20, 1, 1, &pixel};
+}
+void discard_queued_audio() {
+  assert(idle && !breaking && pending == Operation::load && response > 0);
+  reenter();
+  ++audio_discards;
 }
 bool mix(int16_t* pcm, uint32_t frames, uint32_t& written) {
   assert(frames == 2);
@@ -207,9 +213,12 @@ static void queued_execution() {
   assert(!std::memcmp(bytes, state, count) && !std::filesystem::exists(scratch));
   assert(dolphin_engine_save(bytes, 1, &count) == DOLPHIN_REJECTED && !count);
   assert(!std::filesystem::exists(scratch));
+  assert(audio_discards == 0);
   assert(dolphin_engine_load(state, sizeof(state)) == DOLPHIN_OK);
+  assert(audio_discards == 1);
   response = -1;
   assert(dolphin_engine_load(state, sizeof(state)) == DOLPHIN_REJECTED);
+  assert(audio_discards == 1);
   assert(dolphin_engine_ready() && !std::filesystem::exists(scratch));
 
   response = 1;
@@ -310,5 +319,6 @@ int main(int argc, char** argv) {
   assert(dolphin_engine_init(DOLPHIN_ENGINE_ABI) == DOLPHIN_RETIRED);
   assert(dolphin_engine_start() == DOLPHIN_RETIRED);
   assert(dolphin_engine_load(state, sizeof(state)) == DOLPHIN_RETIRED);
+  assert(audio_discards == 2); // one queued and one direct restore
   if (stuck) check_payload();
 }

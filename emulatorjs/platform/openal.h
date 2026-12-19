@@ -39,6 +39,29 @@ void Browser_ClearAudio(void)
    ++audio_stats.resets;
 }
 
+#ifdef EMULATORJS
+// Only the RetroArch driver has this state. The CC filter retains both
+// sample history and fractional phase outside the OpenAL queue.
+bool Browser_ResetResampler(void)
+{
+   audio_driver_state_t *st = audio_state_get_ptr();
+   const retro_resampler_t *next = NULL;
+   void *data = NULL;
+
+   st->data_ptr = 0;
+   if (!st->resampler || !st->resampler_data) return true;
+   // realloc frees an existing handle first. Build a replacement separately
+   // so allocation failure leaves a usable driver for the restored game.
+   if (!retro_resampler_realloc(&data, &next, st->resampler->ident,
+            st->resampler_quality, st->src_ratio_orig))
+      return false;
+   st->resampler->free(st->resampler_data);
+   st->resampler = next;
+   st->resampler_data = data;
+   return true;
+}
+#endif
+
 static bool browser_accept_audio(size_t bytes)
 {
    audio_stats.submitted += bytes / 4;

@@ -9,31 +9,30 @@ export function createRegionQueue(core, quote) {
   let declined = 0, invalid = 0;
   function submit({bytes:code, entries:targets, members, layout}, [ram, l1]) {
     if (!(code instanceof Uint8Array) || !Array.isArray(targets) || !Array.isArray(members) ||
-        !layout || !word(layout) || !ram || !l1 || !word(ram) || !word(l1)) return false;
+        !layout || !word(layout) || !ram || !l1 || !word(ram) || !word(l1)) return 'invalid';
     let ranges = 0;
     for (const member of members) {
       if (!Array.isArray(member.ranges) || !member.ranges.length ||
-          !/^[0-9a-f]{16}$/i.test(member.hash)) return false;
+          !/^[0-9a-f]{16}$/i.test(member.hash)) return 'invalid';
       ranges += member.ranges.length;
     }
-    if (!word(ranges) || !word(code.length)) return false;
+    if (!word(ranges) || !word(code.length)) return 'invalid';
     const size = quote(modules, entries, bytes, code.length, targets.length, ranges, members.length);
     if (!size) {
-      ++declined;
-      return true;
+      return 'declined';
     }
     const words = targets.length + 2 * ranges + 3 * members.length;
-    if (size !== code.length + 4 * words || !targets.every(address)) return false;
+    if (size !== code.length + 4 * words || !targets.every(address)) return 'invalid';
     for (const {ranges} of members) {
       for (const span of ranges) {
         if (!Array.isArray(span) || span.length !== 2 ||
-            !span.every(address) || span[0] >= span[1]) return false;
+            !span.every(address) || span[0] >= span[1]) return 'invalid';
       }
     }
     // One allocation. The word array comes first for alignment. Dolphin
     // copies both arrays before returning and validates code at installation.
     const ptr = core._malloc(size) >>> 0;
-    if (!ptr) return false;
+    if (!ptr) return 'invalid';
     try {
       const u32 = new Uint32Array(core.HEAPU8.buffer, ptr, words);
       u32.set(targets);
@@ -56,14 +55,17 @@ export function createRegionQueue(core, quote) {
       bytes += size;
       codeBytes += code.length;
       entries += targets.length;
-      return true;
+      return 'accepted';
     } finally {
       core._free(ptr);
     }
   }
   return {
     push(region, bases) {
-      if (!submit(region, bases)) ++invalid;
+      const result = submit(region, bases);
+      if (result === 'invalid') ++invalid;
+      if (result === 'declined') ++declined;
+      return result === 'accepted';
     },
     snapshot:() => ({modules, entries, bytes, codeBytes, declined, invalid})
   };

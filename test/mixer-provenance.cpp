@@ -23,7 +23,7 @@ static void epochs() {
   expect(0, 0, 0, 0, 0, 0, 0);
 
   mp::begin_epoch();
-  stream->consume(2); // still seeded in the actual mixer before restore
+  stream->consume(2); // emulate an untagged slot from the previous epoch
   stream->consume(99); // never seeded
   stream->silence(); // mixer zero replacement
   expect(1, 0, 0, 3, 0, 0, 0);

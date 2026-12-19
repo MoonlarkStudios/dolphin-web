@@ -1,13 +1,13 @@
 # Continuous EmulatorJS gameplay
 
 Run from a matching checkout with Playwright Chromium installed and an
-immutable regular 4.2.3-7 bundle from that checkout.
+immutable regular 4.2.3-8 bundle from that checkout.
 Keep media, saves and reports private. Use the raw Dolphin checkpoint from
 the comparison suite. EmulatorJS `.state` exports already contain frontend
 headers and cannot be passed as raw payloads.
 
 ```sh
-export ENDURANCE_BUNDLE=/private/4.2.3-7
+export ENDURANCE_BUNDLE=/private/4.2.3-8
 export GAMECUBE_DISC=/private/disc.iso
 export GAMECUBE_STATE=/private/checkpoint.sav
 export DOLPHIN_LINUX_GPU=1
@@ -31,8 +31,12 @@ window boundary drains in-flight fields for these reads. Neither a new
 save load nor a pause is used to start the next window.
 
 Read the JSON lines in order. `start` identifies the manifest SHA-256 and
-browser, `booted` precedes compiler readiness, and `restored` records the
-initial memory, audio rate and module count. Each `window` contains the
+browser. `booted.bootMs` measures disc selection through the running
+caption. `restored` records memory, audio rate, module count, region
+preparation time and completed scratch passes. Preparation overlaps boot
+and gameplay. Never add it to boot time. A `fifo-warning` records the
+phase when the first unknown graphics opcode alert reached the harness.
+Investigate these warnings separately even if every motion check passed. Each `window` contains the
 measurements below. `summary` lists failed checks by 1-based window index.
 Keep the exit code and the full report. A missing summary means the run
 did not finish.

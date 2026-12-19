@@ -745,13 +745,23 @@ different clocks and start points. None measures speaker latency.
 
 ## Phase 5F mixer and CPU diagnostics
 
-Only the `region-audio` direct probe links the [staged mixer](emulatorjs/patches/Mixer.cpp.patch).
-It uses the same floating-point guards and compiler as `region-fe`. The
-browser checks the two extra exports against the probe name and the
-benchmark checks dispatch mode 24. The normal browser and Libretro builds
-continue to use the pinned mixer.
+Regular builds and diagnostic builds link the same [staged mixer](emulatorjs/patches/Mixer.cpp.patch).
+The `region-audio` direct probe and the `region-service` worker probe
+add counters for their respective tests. The direct probe uses the same
+floating-point guards and compiler as `region-fe`. The browser checks its
+two extra exports against the probe name and the benchmark checks
+dispatch mode 24.
 
 ### Follow the input through the mixer
+
+Dolphin saves each mixer input's divisor and volumes. Its partially filled
+input, resampling windows and rewind history belong to the old timeline.
+After a successful load the [shared engine](engine/engine.cpp) discards
+that history while the guest and output are stopped. Both browser hosts
+use this boundary. Failed loads and saves leave the mixer alone. A pull
+before the first publication emits silence without advancing the read
+cursor. The [native fixture](test/mixer-restore.cpp) checks the staged
+mixer against a fresh one with the same settings, including gap filling.
 
 The [probe](test/mixer-provenance.h) tags each accepted DMA and streaming
 window before the queue head is published. A window contains 256 stereo
@@ -767,7 +777,7 @@ with worklet frames.
 | Dropped | Rejected publications to a full FIFO |
 | Fresh | First read of a fully post-restore window, which may contain silence |
 | Replayed | Another read of the same tagged window |
-| Stale | Explicit zero replacement, empty slot, untagged history or either of the first two windows that could overlap old input |
+| Stale | Explicit zero replacement, empty slot, untagged history or either of the first two windows, conservatively excluded for comparison with older runs |
 | Skipped | Unseen post-restore windows up to the highest observed tag, excluding the first two and pending future input. A rewind can reduce this gauge. |
 
 Both arms service admission waits. For the first five seconds after
@@ -1280,7 +1290,14 @@ even when the interrupt prediction never pairs.
 ### Restores and audio refill
 
 On an accepted restore, the [browser bridge](emulatorjs/dolphin.c)
-clears OpenAL and increments the presentation epoch. The [replay worker](emulatorjs/gpu-worker.js)
+replaces RetroArch’s resampler, clears OpenAL and increments the
+presentation epoch. The [audio driver](emulatorjs/platform/openal.h)
+allocates the replacement before releasing the old filter. If allocation
+or dispatch fails, the live filter stays usable but may retain a short
+audio tail. The bridge reports a warning. Pausing or pressing the reset
+button leaves the filter alone.
+
+The [replay worker](emulatorjs/gpu-worker.js)
 acknowledges after clearing queued pictures and resetting cadence. The
 window accepts only its current epoch. A paused player can use
 `appliedEpoch` without waiting for a swap or enabling frame diagnostics.

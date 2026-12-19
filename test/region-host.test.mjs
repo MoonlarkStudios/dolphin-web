@@ -22,7 +22,7 @@ function engine() {
 test('one aligned transfer owns the input bytes only until the synchronous copy', () => {
   const core = engine(), charges = [];
   const queue = createRegionQueue(core, (...args) => { charges.push(args); return 60; });
-  queue.push(body, bases);
+  assert.equal(queue.push(body, bases), true);
   assert.deepEqual(core.calls, [['malloc', 60], ['submit', 64, 4, 8, 2, 16, 3, 40, 2, 301, ...bases],
     ['free', 8]]);
   assert.deepEqual([...new Uint32Array(core.HEAPU8.buffer, 8, 14)],
@@ -39,10 +39,10 @@ test('invalid metadata, exhausted quota and allocation failure never submit', ()
   for (const change of [{layout:0}, {entries:[1,4]}, {entries:[-4,4]}, {entries:[0x100000000,4]},
     {members:[{ranges:[[4,8]],hash:'broken'}]}, {members:[]}, {bytes:[0,1,2,3]},
     {members:[{...body.members[0],ranges:[[4,8],[32,24]]}, body.members[1]]}])
-    queue.push({...body, ...change}, bases);
+    assert.equal(queue.push({...body, ...change}, bases), false);
   assert.equal(queue.snapshot().invalid, 8);
   const limited = createRegionQueue(core, () => 0);
-  limited.push(body, bases);
+  assert.equal(limited.push(body, bases), false);
   assert.equal(limited.snapshot().declined, 1);
   assert.deepEqual(core.calls, []);
   core._malloc = () => 0;
@@ -97,4 +97,36 @@ test('a JSPI command holds off activation and shutdown wins over late results', 
   pending.resolve(prepared);
   await delay(0);
   assert.equal(calls, 1);
+});
+
+test('an early restore stops only scratch compilation, even before the first offer', async t => {
+  const events = [];
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'Worker', previous);
+    else delete globalThis.Worker;
+  });
+  globalThis.Worker = class {
+    postMessage() { events.push('offer'); }
+    terminate() { events.push('stop'); }
+  };
+  for (const active of [false, true]) {
+    events.length = 0;
+    const disc = Promise.withResolvers();
+    const session = regionSession(() => false, async (signal, access, warmup) => {
+      if (active) warmup.offer(Uint8Array.of(1));
+      await disc.promise;
+      await access();
+      warmup.offer(Uint8Array.of(2));
+      return prepared;
+    }, () => events.push('enable'));
+    session.stopWarmup();
+    session.stopWarmup();
+    assert.deepEqual(events, active ? ['offer', 'stop'] : []);
+    disc.resolve();
+    await delay(0);
+    assert.equal(session.metrics().state, 'ready');
+    session.close();
+    assert.deepEqual(events, active ? ['offer', 'stop', 'enable'] : ['enable']);
+  }
 });

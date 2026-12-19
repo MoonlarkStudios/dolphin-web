@@ -1,0 +1,17 @@
+# wasm-dolphin/vendor/dolphin/Source/Core/AudioCommon/Mixer.h
+# SHA256 5d76af7cc22db63980a89534548865016bd9cdea4c591da2c259666fe5a0bb8d
+# Reset output history only while the browser engine owns both sides of the mixer.
+--- a/Mixer.h
++++ b/Mixer.h
+@@ -23,4 +23,5 @@
+
+   void DoState(PointerWrap& p);
++  void DiscardQueuedAudio();
+
+   // Called from audio threads
+@@ -132,4 +133,5 @@
+     }
+     void DoState(PointerWrap& p);
++    void DiscardQueuedAudio();
+
+     DOLPHIN_FORCE_INLINE void PushSample(s16 left, s16 right)

@@ -12,6 +12,7 @@ bool Browser_Dispatch(void (*callback)(void*), void* context);
 unsigned Browser_AudioFrames(unsigned nominal);
 unsigned Browser_AudioDemand(unsigned nominal, int source_rate);
 void Browser_ClearAudio(void);
+bool Browser_ResetResampler(void);
 const char *Browser_AudioStats(void);
 void Browser_Tick(void);
 bool Browser_DeferExit(void);

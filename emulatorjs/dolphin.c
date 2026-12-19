@@ -8,14 +8,23 @@
 extern int DolphinWeb_AttachFrontend(const core_frontend *host);
 extern int DolphinWeb_CanRunWorker(void);
 
+static void reset_resampler(void *ok)
+{
+   *(bool*)ok = Browser_ResetResampler();
+}
+
 static void changed(enum timeline_event event)
 {
    // Reset is a controller button tap. Only a successful state restore
    // invalidates the presentation epoch. OpenAL is browser-owned in both.
+   bool fresh = true;
+   if (event == CORE_RESTORED && !Browser_Dispatch(reset_resampler, &fresh))
+      fresh = false;
    MAIN_THREAD_EM_ASM({
       Module['_DolphinWeb_ClearAudio']();
+      if (!$1) console.warn('Dolphin retained resampler history after restore');
       if ($0) Module['presentation']?.reset();
-   }, event == CORE_RESTORED);
+   }, event == CORE_RESTORED, fresh);
 }
 
 static void unloaded(bool stopped, bool failed)

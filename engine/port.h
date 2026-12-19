@@ -26,6 +26,7 @@ bool reset();
 bool reset_pressed();
 bool pad(uint32_t index, const dolphin_pad& state, uint32_t sequence);
 void frame(dolphin_frame& image);
+void discard_queued_audio();
 bool mix(int16_t* pcm, uint32_t frames, uint32_t& written);
 
 const char* state_path();

@@ -120,6 +120,7 @@ export async function boot({file, input, storage}, renderer, fatal, busy) {
           case 'load':
           case 'import':
             await files.restore(args);
+            regions?.stopWarmup();
             await requestReplayReset(self);
             break;
           case 'stop':
