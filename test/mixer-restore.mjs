@@ -18,7 +18,7 @@ test('the pinned Dolphin mixer discards old PCM without changing restored parame
   }
   const guest = 'emulatorjs-build/guest';
   execFileSync('c++', ['-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
-    '-I', dir, '-I', 'test', '-I', join(guest, 'include'), '-isystem', join(source, 'Source/Core'),
+    '-I', dir, '-I', 'test', '-I', join(guest, 'headers'), '-isystem', join(source, 'Source/Core'),
     '-isystem', join(source, 'Externals/fmt/fmt/include'),
     'test/mixer-restore.cpp', join(guest, 'Mixer.cpp'), '-o', exe], {stdio:'inherit'});
   execFileSync(exe, [], {stdio:'inherit'});

@@ -1,0 +1,20 @@
+# wasm-dolphin/vendor/dolphin/Source/Core/VideoCommon/Fifo.h
+# SHA256 d851ab0c545ea9902ae1666ab3db81bfcd8f03bda1bb7de437b39542da0b2dd0
+# Expose the pre-disable handoff separately from the active chunk barrier.
+--- a/Fifo.h
++++ b/Fifo.h
+@@ -60,4 +60,6 @@
+   bool PauseForSavestate();
+   void ResumeAfterSavestate(bool counted);
++  // CPU thread, only on the falling edge of GP reads in a guest CTRL write.
++  void CatchUpBeforeReadDisable();
+   // GP reads just turned off by the CPU (GXSetGPFifo and the like, before it
+   // rewrites the FIFO pointers): returns once the chunk the GPU loop was
+@@ -149,4 +151,7 @@
+   bool m_use_deterministic_gpu_thread = false;
+   std::atomic<u64> m_gpu_chunks_consumed{0};
++  // Host scheduling only. Armed at init and retired by the first active
++  // FIFO handoff on the CPU thread, or by a state load while paused.
++  std::optional<u64> m_boot_gpu_chunks;
+
+   CoreTiming::EventType* m_event_sync_gpu = nullptr;

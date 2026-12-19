@@ -96,7 +96,8 @@ function linkedEngine(probe, name) {
       names.includes('DolphinGuestPageTablePending') !== Boolean(browserVariants.get(name)?.boundaries) ||
       ['DolphinGuestRfiState','DolphinGuestRfiMemory','DolphinGuestRfiSnapshot']
         .some(key => names.includes(key) !== Boolean(browserVariants.get(name)?.rfi)) ||
-      names.includes('DolphinGuestChainForTest') !== (name === 'region-continue') ||
+      ['DolphinGuestChainForTest','DolphinGuestGatherReset','DolphinGuestGatherCount','DolphinGuestGatherPointer']
+        .some(key => names.includes(key) !== (name === 'region-continue')) ||
       names.includes('DolphinGuestUnmatchedSnapshot') !== (name === 'region-unmatched') ||
       names.includes('DolphinGuestReturnSnapshot') !== (name === 'region-returns') ||
       names.some(name => name.startsWith('retro_')) ||

@@ -67,6 +67,8 @@ jobs:
           git -C vendor/ejs-retroarch config --local core.abbrev "$ABBREVIATION"
           short=$(git -C vendor/ejs-retroarch rev-parse --short HEAD)
           test "${#short}" -eq "$ABBREVIATION"
+      - name: Fetch the locked Dolphin checkout
+        run: bash .github/scripts/prepare-dolphin.sh
       - name: Rebuild and compare the upstream core
         run: |
           cd "$DOLPHIN_SOURCE"

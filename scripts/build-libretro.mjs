@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, dirname, delimiter } from 'node:path';
 import { source, config, browserMemory } from './check-dolphin.mjs';
+import { configureGameSettings } from './game-settings.mjs';
 import { browserProbeNames, probeSetFile, publishBrowserEngine } from './browser-engine.mjs';
 
 const root = process.cwd();
@@ -23,11 +24,12 @@ const [cmake, ...args] = config.cmakeArgs;
 const em = resolve(process.env.WASM_TOOLCHAIN_DIR || resolve(source, '.tools'), 'emsdk/upstream/emscripten');
 const env = {...process.env, PYTHONDONTWRITEBYTECODE:'1', PATH: [dirname(cmake), em, process.env.PATH].join(delimiter)};
 const run = (exe, params) => execFileSync(exe, params, {stdio:'inherit', env});
-// Reuse the fork's verified toolchain, filtered game settings and Naga archive,
+// Reuse the fork's verified toolchain, game settings filter and Naga archive,
 // but never configure or write inside its original CMake tree.
 const build = args.indexOf('-B');
 if (build < 0 || args[build + 1] !== config.buildDir) throw Error('Unexpected CMake layout');
 args[build + 1] = tree;
+await configureGameSettings(args, dir, source, config);
 // The same CMake cache serves regular builds and comparisons. Select the
 // target set explicitly so a previous invocation cannot opt a player in.
 args.push('-DDOLPHIN_WASM_OUTPUT_DIR=' + output,

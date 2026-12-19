@@ -148,6 +148,7 @@ export function startGameplay(windowCount) {
       }
     }
     const after = snapshot();
+    const regionTrial = index === 0 ? window.finishRegionTrial?.() : undefined;
     const seconds = (after.at - before.at) / 1000;
     const intervals = window.scheduledAudio(audio);
     const coverage = probe('schedule', () => window.enduranceCoverage({from:before.sound, to:after.sound, intervals}));
@@ -164,6 +165,7 @@ export function startGameplay(windowCount) {
       video:{samples, changes, longestUnchangedMs:Math.round(Math.max(longest, after.at - lastChange))},
       ...(display && {display:display.finishWindow()}),
       ...(trace && {trace}),
+      ...(regionTrial && {regionTrial}),
       audio:{...coverage, driver}
     };
     if (index + 1 === windowCount) {

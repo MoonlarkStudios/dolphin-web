@@ -7,6 +7,10 @@ import {chromiumOptions, requireHardware} from './chromium.mjs';
 import {observeAudioSchedule, audioCoverage} from './audio-schedule.mjs';
 import {restoreGame, startGameplay} from './endurance-session.mjs';
 import {audioRestoreReport, observeAudioRestore, usesAudioPrefix} from './audio-restore.mjs';
+import {checkWorkerBoot, requestWorkerBoot, workerBootOptions} from './worker-boot.mjs';
+import {beginRestoreIo, endRestoreIo} from './restore-io.mjs';
+import {restoreMarks, traceRestoreCompiler} from './restore-compiler.mjs';
+import {armRegionTrial} from './restore-region-trial.mjs';
 import {observeDisplay} from './endurance-display.mjs';
 
 function toggle(name, value = '0') {
@@ -15,7 +19,9 @@ function toggle(name, value = '0') {
 }
 
 export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUNDLE:bundle,
-  ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace,
+  ENDURANCE_CPU_THREAD:thread, ENDURANCE_GPU_IDLE:gpuIdle, ENDURANCE_SYNC_ON_IDLE:sync,
+  ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace, ENDURANCE_RESTORE_PROFILE:profile,
+  ENDURANCE_RESTORE_REGIONS:regions,
   ENDURANCE_SECONDS:duration = '1800', ENDURANCE_SEGMENT_SECONDS:segment = duration}) {
   if (!bundle || !save || !/\.(iso|gcm|rvz)$/i.test(disc ?? ''))
     throw Error('Set ENDURANCE_BUNDLE, GAMECUBE_DISC (ISO/GCM/RVZ) and GAMECUBE_STATE (raw save)');
@@ -26,8 +32,18 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   if (!Number.isInteger(segmentSeconds) || segmentSeconds < 30 || segmentSeconds % 30 || seconds % segmentSeconds)
     throw Error('ENDURANCE_SEGMENT_SECONDS must divide ENDURANCE_SECONDS in multiples of 30');
   if (audioTrace !== undefined && !usesAudioPrefix(audioTrace) && !['0','1'].includes(audioTrace))
-    throw Error('ENDURANCE_AUDIO_TRACE must be 0, 1, passive or producer');
-  return {disc, save, bundle, seconds, segmentSeconds, display:toggle('ENDURANCE_DISPLAY', display),
+    throw Error('ENDURANCE_AUDIO_TRACE must be 0, 1, passive, producer or fields');
+  const restoreProfile = toggle('ENDURANCE_RESTORE_PROFILE', profile);
+  if (restoreProfile && audioTrace !== 'fields')
+    throw Error('ENDURANCE_RESTORE_PROFILE requires ENDURANCE_AUDIO_TRACE=fields');
+  if (regions !== undefined && !restoreProfile)
+    throw Error('ENDURANCE_RESTORE_REGIONS requires ENDURANCE_RESTORE_PROFILE=1');
+  return {disc, save, bundle, seconds, segmentSeconds, restoreProfile,
+    ...(regions !== undefined && {restoreRegions:toggle('ENDURANCE_RESTORE_REGIONS', regions)}),
+    ...workerBootOptions({gpuIdle,
+      cpuThread:thread === undefined ? undefined : toggle('ENDURANCE_CPU_THREAD', thread),
+      syncOnIdle:sync === undefined ? undefined : toggle('ENDURANCE_SYNC_ON_IDLE', sync)}),
+    display:toggle('ENDURANCE_DISPLAY', display),
     audioTrace:usesAudioPrefix(audioTrace) ? audioTrace : audioTrace === '1'};
 }
 
@@ -152,9 +168,10 @@ async function run(browser, url, config, emit, diagnostic) {
   const page = await ctx.newPage();
   // Record only the phase of the first warning. Never copy the pointer,
   // FIFO contents, or any other text from the guest into the report.
-  let warned = false;
+  let launch, warned = false;
   observeFailures(page, diagnostic.events, () => {
-    if (!warned) emit({event:'fifo-warning', stage:diagnostic.stage, segment:diagnostic.segment});
+    if (!warned) emit({event:'fifo-warning', stage:diagnostic.stage, segment:diagnostic.segment,
+      ...(launch !== undefined && {sinceLaunchMs:Math.round(performance.now() - launch)})});
     warned = true;
   });
   const verify = () => {
@@ -182,12 +199,18 @@ async function run(browser, url, config, emit, diagnostic) {
   });
   await page.goto(url);
   await page.selectOption('#renderer', 'webgpu-worker');
-  const launch = performance.now();
+  const {cpuThread, gpuSpinUs, syncOnIdle} = config;
+  const trial = cpuThread !== undefined || gpuSpinUs !== undefined || syncOnIdle !== undefined;
+  if (trial) await page.evaluate(requestWorkerBoot, {cpuThread, gpuSpinUs, syncOnIdle});
+  launch = performance.now();
   await page.locator('footer input[type=file]').setInputFiles(config.disc);
   await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
     null, {timeout:90000});
   if (await page.locator('output').textContent() !== 'Running') throw Error('Worker startup failed');
-  emit({event:'booted', bootMs:Math.round(performance.now() - launch)});
+  const bootMs = Math.round(performance.now() - launch);
+  const activeSync = await page.evaluate(checkWorkerBoot, trial);
+  if (syncOnIdle !== undefined && activeSync !== syncOnIdle) throw Error('SyncOnSkipIdle mismatch');
+  emit({event:'booted', bootMs, syncOnIdle:activeSync});
   diagnostic.stage = 'compiler';
   await page.waitForFunction(() => {
     const state = window.EJS_emulator?.Module?.dolphinRegions?.()?.state;
@@ -211,8 +234,19 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
     return {prepareMs:regions.ms, warmed:regions.warmed};
   });
   await page.locator('#save').setInputFiles(config.save);
-  if (config.audioTrace) await observeAudioRestore(page, config.audioTrace);
-  await page.evaluate(restoreGame, config.display);
+  const restore = async () => {
+    if (config.restoreProfile) await page.evaluate(beginRestoreIo);
+    if (config.audioTrace)
+      await observeAudioRestore(page, config.audioTrace, config.restoreProfile ? restoreMarks : undefined);
+    if (config.restoreRegions !== undefined) await page.evaluate(armRegionTrial, config.restoreRegions);
+    await page.evaluate(restoreGame, config.display);
+    // On a failed restore the runner discards the entire browser.
+    if (config.restoreProfile) preparation.io = await page.evaluate(endRestoreIo);
+  };
+  if (config.restoreProfile)
+    preparation.compiler = await traceRestoreCompiler(page.context().browser(), restore);
+  else await restore();
+  if (config.restoreRegions !== undefined) await page.evaluate(() => window.confirmRegionTrial());
   verify();
   diagnostic.stage = 'baseline';
   const initial = await page.evaluate(startGameplay, seconds / 30);
@@ -222,9 +256,13 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
     verify();
     diagnostic.stage = 'playback';
     diagnostic.index = i + 1;
-    const {trace, ...row} = await page.evaluate(index => window.enduranceWindow(index), i);
+    const {trace, regionTrial, ...row} = await page.evaluate(index => window.enduranceWindow(index), i);
     if (config.audioTrace && i === 0) row.audio.restore = audioRestoreReport(trace, row.audio, config.audioTrace);
     else if (trace !== undefined) throw Error('Unexpected restore audio trace');
+    if (i === 0 && config.restoreRegions !== undefined) {
+      if (regionTrial?.enabled !== config.restoreRegions) throw Error('Missing restore region result');
+      row.audio.restore.regions = regionTrial;
+    }
     diagnostic.stage = 'memory';
     Object.assign(row.memory, await memory());
     verify();
@@ -248,7 +286,13 @@ async function main() {
   try {
     browser = await chromium.launch(chromiumOptions());
     emit({event:'start', version, manifestSha256, browser:browser.version(), seconds:config.seconds,
-      segmentSeconds:config.segmentSeconds, ...(config.display && {display:true}),
+      segmentSeconds:config.segmentSeconds,
+      ...(config.cpuThread !== undefined && {cpuThreadRequested:config.cpuThread}),
+      ...(config.gpuSpinUs !== undefined && {gpuSpinUsRequested:config.gpuSpinUs}),
+      ...(config.syncOnIdle !== undefined && {syncOnIdleRequested:config.syncOnIdle}),
+      ...(config.display && {display:true}),
+      ...(config.restoreProfile && {restoreProfile:true}),
+      ...(config.restoreRegions !== undefined && {restoreRegions:config.restoreRegions}),
       ...(config.audioTrace && {audioTrace:config.audioTrace})});
     const prefixSeconds = usesAudioPrefix(config.audioTrace) ? 5 * (config.seconds / config.segmentSeconds) : 0;
     // Page timers cannot interrupt a stuck synchronous Wasm call.

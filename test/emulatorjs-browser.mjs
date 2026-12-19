@@ -3,15 +3,24 @@ import { readFileSync, statSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
+import { checkWorkerBoot, requestWorkerBoot, workerBootOptions } from './worker-boot.mjs';
+import { openingSampler } from './boot-images.mjs';
 import { observeDiscWrite } from './observe-disc.mjs';
 import { chromiumOptions, requireHardware } from './chromium.mjs';
 
-const {values} = parseArgs({options:{'early-start':{type:'boolean', default:false}}});
+const {values} = parseArgs({options:{
+  'early-start':{type:'boolean', default:false},
+  'single-core':{type:'boolean', default:false},
+  'gpu-idle':{type:'string'}
+}});
+const boot = workerBootOptions({cpuThread:values['single-core'] ? false : undefined, gpuIdle:values['gpu-idle']});
+const trial = Object.keys(boot).length > 0;
 const disc = process.env.GAMECUBE_DISC;
 if (!disc) throw Error('Set GAMECUBE_DISC to a local GameCube disc');
 const renderer = process.env.RENDERER || 'software';
 if (!['software', 'webgpu', 'webgpu-worker', 'webgpu-readback'].includes(renderer))
   throw Error('Expected RENDERER=software, webgpu, webgpu-worker or webgpu-readback');
+if (trial && renderer !== 'webgpu-worker') throw Error('Boot trials require RENDERER=webgpu-worker');
 const webgpu = renderer !== 'software';
 const direct = renderer === 'webgpu' || renderer === 'webgpu-worker';
 const server = await serveEmulatorJS();
@@ -72,6 +81,7 @@ async function runBrowser() {
   const page = await ctx.newPage();
   await page.addInitScript(() => { window.EJS_dolphinDiagnostics = true; });
   await page.addInitScript(observeDiscWrite);
+  await page.addInitScript({content:'window.openingSampler = ' + openingSampler.toString()});
   if (direct) await page.addInitScript(() => {
     window.Worker = class extends Worker {
       constructor(url, options) {
@@ -98,7 +108,9 @@ async function runBrowser() {
     if (process.env.VERBOSE) console.log('Page error', e.stack);
     errors.push(e.message);
   });
+  let fifoWarning = false;
   page.on('console', msg => {
+    if (msg.text().includes('GFX FIFO: Unknown Opcode')) fifoWarning = true;
     if (/Dolphin Libretro:|block not installed|Aborted\(|Failed to start game/.test(msg.text()))
       errors.push(msg.text().slice(0,160));
     if (process.env.VERBOSE && !msg.text().startsWith('[s27-')) console.log(msg.text().slice(0,230));
@@ -127,10 +139,12 @@ async function runBrowser() {
   const openDisc = async () => {
     assert.equal(await page.locator('#renderer').inputValue(), 'software');
     await page.selectOption('#renderer', renderer);
+    if (trial) await page.evaluate(requestWorkerBoot, boot);
     await page.locator('input').setInputFiles(disc);
     await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
       null, {timeout:60000});
     assert.equal(await page.locator('output').textContent(), 'Running');
+    if (trial) await page.evaluate(checkWorkerBoot, true);
     assert.equal(await page.evaluate(() => !!window.EJS_emulator.Module.presentation?.stats.active), webgpu);
     assert.equal(await page.evaluate(() => {
       const e = window.EJS_emulator;
@@ -202,12 +216,9 @@ async function runBrowser() {
     };
     // Some openings wait for input. Keep all six samples and move only
     // the keyboard press so both paths verify the same controller events.
-    const images = new Set();
-    let uploads, firstField;
-    const canvas = document.createElement('canvas');
-    canvas.width = 80;
-    canvas.height = 60;
-    const context = canvas.getContext('2d', {willReadFrequently:true});
+    const capture = window.openingSampler();
+    const visible = gpu?.direct && window.openingSampler();
+    let uploads, firstField, images = 0, visibleImages;
     for (const target of [120, 300, 480, 660, 840, 1020]) {
       await until(() => frame() >= target, 'frame ' + target);
       if (gpu?.direct) {
@@ -219,23 +230,18 @@ async function runBrowser() {
         const fields = (ticks() - firstField.ticks) * fieldRate / 486000000;
         check(Math.abs(fields - (frame() - firstField.frame)) < 3, 'Guest and frontend field counts diverged');
       }
+      if (visible) visibleImages = visible(e.canvas);
       const png = await Promise.race([m.screenshot(), wait(5000).then(() => null)]);
       check(png && png.length > 64, 'No GameManager screenshot');
       const bitmap = await createImageBitmap(new Blob([png], {type:'image/png'}));
-      if (gpu?.direct) check(bitmap.width === 640 && bitmap.height === 480, 'Captured the wrong surface');
-      context.drawImage(bitmap, 0, 0, 80, 60);
-      bitmap.close();
-      const data = context.getImageData(0, 0, 80, 60).data;
-      let min = 255, max = 0, hash = 0;
-      for (let i = 0; i < data.length; ++i) {
-        if (i % 4 === 3) continue;
-        min = Math.min(min, data[i]);
-        max = Math.max(max, data[i]);
-        hash = Math.imul(hash ^ data[i], 16777619);
+      try {
+        if (gpu?.direct) check(bitmap.width === 640 && bitmap.height === 480, 'Captured the wrong surface');
+        images = capture(bitmap);
+      } finally {
+        bitmap.close();
       }
-      if (max - min > 10) images.add(hash);
       sync();
-      console.log('Progress',frame(),pictures(),c._GetPpcWasmBlockRunCount(),images.size);
+      console.log('Progress',frame(),pictures(),c._GetPpcWasmBlockRunCount(),images);
       if (earlyStart && target === 480) await press(0x1000, window.startKey);
     }
     if (gpu?.direct) {
@@ -275,7 +281,7 @@ async function runBrowser() {
       'Dolphin wrote desktop play history in the browser');
     const measured = {frames:frame(), pictures:pictures(), draws:gpu?.draws, readbacks:gpu?.readbacks,
       jitBlocks:c._GetPpcWasmBlockRunCount()>>>0,
-      images:images.size, earlyStart, ...window.outputStats};
+      images, visibleImages, earlyStart, ...window.outputStats};
     // Keep a sentinel for another ID of the same file type. Exercise the real
     // toolbar and read back IndexedDB rather than trusting the success toast.
     const stateKey = e.getBaseFileName() + '.state';
@@ -360,8 +366,9 @@ async function runBrowser() {
     await until(() => c._DolphinWeb_ResetPressed() === 0, 'reset release');
     return {...measured, stateBytes:state.byteLength};
   }, values['early-start']);
-  console.log(results);
-  assert.ok(results.images >= 2, 'Expected two distinct nonuniform images in the opening 1,020 fields');
+  console.log({...results, fifoWarning});
+  assert.ok(results.images >= 2, 'Expected two distinct nonuniform GameManager screenshots in the opening');
+  if (direct) assert.ok(results.visibleImages >= 2, 'Expected changing pictures on the visible canvas');
   assert.ok(results.pictures > 0 && results.nonSilent > 0 && results.jitBlocks > 0);
   if (webgpu) assert.ok(direct ? results.readbacks === 0 : results.readbacks > 0);
   await closeDisc();
@@ -452,6 +459,7 @@ async function runBrowser() {
     });
     await loss.goto(server.url);
     await loss.selectOption('#renderer', renderer);
+    if (trial) await loss.evaluate(requestWorkerBoot, boot);
     await loss.locator('input').setInputFiles(disc);
     await loss.waitForFunction(() => window.rejected || window.lateStart);
     assert.ok(await loss.evaluate(() => {

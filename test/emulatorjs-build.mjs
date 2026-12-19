@@ -5,6 +5,13 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fixture } from './build-fixture.mjs';
+import './game-settings-audit.mjs';
+import { checkLinkedSettings } from './linked-settings.mjs';
+
+test('both linked players embed the reviewed Dolphin profile set', () => {
+  for (const path of ['libretro-build/runtime', 'emulatorjs-build'])
+    checkLinkedSettings(readFileSync(join(path, 'dolphin_libretro.wasm')));
+});
 
 test('the linked worker reports a fixed RetroArch revision and date across checkouts', () => {
   const [, revision] = JSON.parse(readFileSync('emulatorjs/revisions.json'))['ejs-retroarch'];

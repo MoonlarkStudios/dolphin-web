@@ -3,7 +3,8 @@
 // run on the browser thread and use its existing OpenAL context clock.
 // Nothing here reads PCM, polls the core or schedules another audio node.
 export function observeRefillTrace(mode = 'profile') {
-  if (mode !== 'profile' && mode !== 'release') throw Error('Unknown OpenAL refill trace mode');
+  const fields = mode === 'fields' ? window.restoreFields : undefined;
+  if (mode !== 'profile' && mode !== 'release' && !fields) throw Error('Unknown OpenAL refill trace mode');
   const core = window.EJS_emulator.Module;
   const {AL, presentation} = core;
   const ctx = AL.currentCtx, clock = ctx.audioCtx;
@@ -54,7 +55,11 @@ export function observeRefillTrace(mode = 'profile') {
   // The pinned driver queries SOURCE_STATE after each packet submission.
   AL.getSourceParam = function query(api, id, param) {
     if (active && ctx.sources[id] === source) {
-      if (api === 'alGetSourcef' && param === 0x1024) append(events.polls, clock.currentTime);
+      if (api === 'alGetSourcef' && param === 0x1024) {
+        const at = clock.currentTime;
+        append(events.polls, at);
+        fields?.sample(at);
+      }
       if (api === 'alGetSourcei' && param === 0x1010) append(events.submissions, clock.currentTime);
     }
     return getSourceParam.apply(this, arguments);
@@ -66,8 +71,10 @@ export function observeRefillTrace(mode = 'profile') {
     if (active && context === ctx) {
       const queue = source.bufQueue;
       const remaining = queue.length === 1 && queue[0].id === 0 ? 0 : queue.length - source.bufsProcessed;
-      append(events.timers, {at:clock.currentTime, remaining, scheduled:source.audioQueue.length,
+      const at = clock.currentTime;
+      append(events.timers, {at, remaining, scheduled:source.audioQueue.length,
         polls:events.polls.length, submissions:events.submissions.length});
+      fields?.sample(at);
     }
     return result;
   };
@@ -148,6 +155,17 @@ function counts(events, from, to) {
   const timers = events.timers.filter(t => t.at >= from && t.at < to);
   return {polls:times(events.polls), submissions:times(events.submissions), frames:times(events.frames),
     timers:timers.length, emptyTimers:timers.filter(t => !t.remaining).length};
+}
+
+// Preserve the unrounded boundaries for the VI comparison. Prefer the
+// first gap on a tie and ignore sub-resolution floating point residue.
+export function largestAudioGap(events, intervals, from, to) {
+  let largest;
+  for (const [a, b] of holes(intervals.toSorted((x,y) => x.at - y.at), from, to)) {
+    if (!largest || b - a > largest.end - largest.start) largest = {start:a, end:b};
+  }
+  if (!largest || !round((largest.end - largest.start) * 1000)) return null;
+  return {...largest, ...counts(events, largest.start, largest.end)};
 }
 
 // Conservative attribution. Count a producer drought only between two

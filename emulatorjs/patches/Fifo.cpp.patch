@@ -1,0 +1,77 @@
+# wasm-dolphin/vendor/dolphin/Source/Core/VideoCommon/Fifo.cpp
+# SHA256 1cd3d219b581914bd32c9f7b04e19cf7d71f181bd8db0536b086184b4bd99768
+# Let the asynchronous GPU consume queued bursts before FIFO replacement.
+--- a/Fifo.cpp
++++ b/Fifo.cpp
+@@ -3,6 +3,9 @@
+
+ #include "VideoCommon/Fifo.h"
+ #include "VideoCommon/WasmGpuSyncDiag.h"
++#include "fifo-read-disable.h"
++
++#include <emscripten/atomic.h>
+
+ #include <atomic>
+ #include <thread>
+@@ -75,6 +78,9 @@
+
+ void FifoManager::DoState(PointerWrap& p)
+ {
++  if (p.IsReadMode())
++    m_boot_gpu_chunks.reset();
++
+   p.DoArray(m_video_buffer, FIFO_SIZE);
+   u8* write_ptr = m_video_buffer_write_ptr;
+   p.DoPointer(write_ptr, m_video_buffer);
+@@ -150,6 +156,43 @@
+   return true;
+ }
+
++void FifoManager::CatchUpBeforeReadDisable()
++{
++  if (!m_boot_gpu_chunks)
++    return;
++  if (!m_system.IsDualCoreMode() || UseDeterministicGPUThread() || UseSyncGPU())
++  {
++    m_boot_gpu_chunks.reset();
++    return;
++  }
++
++  auto& cp = m_system.GetCommandProcessor();
++  const auto& fifo = cp.GetFifo();
++  // Empty setup writes do not spend the one wait. The GPU subtracts
++  // distance before publishing its consumed count, with the chunk flag
++  // set across both updates. Sample in that order to include a final read.
++  if (fifo.CPReadWriteDistance.load() == 0 && !m_chunk_active.load() &&
++      GpuChunksConsumed() == *m_boot_gpu_chunks)
++    return;
++  m_boot_gpu_chunks.reset();
++
++  const auto pending = [&] {
++    return m_gpu_mainloop.IsRunning() && m_emu_running_state.IsSet() &&
++           m_savestate_pauses.load() == 0 && fifo.bFF_GPReadEnable.load() &&
++           !cp.IsInterruptWaiting() && !AtBreakpoint(m_system) &&
++           dolphin_web::HasQueuedBursts(fifo.CPBase.load(), fifo.CPEnd.load(),
++                                        fifo.CPReadWriteDistance.load(), GPFifo::GATHER_PIPE_SIZE);
++  };
++  // Wait on a private word on the CPU pthread. sleep_for can service
++  // proxies and reenter the emulator during the register write.
++  const auto pause = [](std::chrono::microseconds duration) {
++    alignas(4) static u32 word = 0;
++    emscripten_atomic_wait_u32(&word, 0, duration.count() * 1000);
++  };
++  dolphin_web::CatchUpBeforeReadDisable(
++      pending, [this] { m_gpu_mainloop.Wakeup(); }, std::chrono::steady_clock::now, pause);
++}
++
+ void FifoManager::WaitForFifoChunk()
+ {
+   if (!m_system.IsDualCoreMode() || m_use_deterministic_gpu_thread)
+@@ -191,6 +234,7 @@
+
+ void FifoManager::Init()
+ {
++  m_boot_gpu_chunks = GpuChunksConsumed();
+   if (!m_config_callback_id)
+     m_config_callback_id = Config::AddConfigChangedCallback([this] { RefreshConfig(); });
+   RefreshConfig();

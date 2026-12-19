@@ -17,7 +17,7 @@ npm run inspect:libretro
 npm run demo:libretro
 ```
 
-The build checks the two Git revisions, tracked browser port files, the port's locked Dolphin snapshot including submodules, and the [header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h) SHA-256. It reuses the fork's patched sources, generated settings and compiler configuration. Set `JOBS` to control parallel compilation (default 6). The separate CMake tree, intermediate link, and JS/WASM pair are under ignored `libretro-build/`. Keep the two files in `libretro-build/runtime/` together.
+The build checks the two Git revisions, tracked browser port files, the port's locked Dolphin snapshot including submodules, and the [header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h) SHA-256. It reuses the fork's patched sources, settings filter and compiler configuration. The [game settings audit](game-settings.md) describes the per-game culling policy shared by the linked players. Set `JOBS` to control parallel compilation (default 6). The separate CMake tree, intermediate link, and JS/WASM pair are under ignored `libretro-build/`. Keep the two files in `libretro-build/runtime/` together.
 
 Open [the demo](http://127.0.0.1:8081/) in Chromium and choose a local GameCube ISO, GCM or RVZ. The player starts muted. It uses keyboard input on port 1 and discards session data on stop. The server binds to loopback and serves only the demo and the built module. The browser uses WORKERFS for file reads. No game or firmware goes into the build.
 

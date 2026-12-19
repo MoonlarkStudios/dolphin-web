@@ -4,7 +4,10 @@ import {test} from 'node:test';
 import {getEventListeners} from 'node:events';
 import {runInNewContext} from 'node:vm';
 import {audioRestoreReport, observeAudioRestore} from './audio-restore.mjs';
+import {restoreMarks} from './restore-compiler.mjs';
 import {audioCoverage} from './audio-schedule.mjs';
+
+const origin = 1700000000000;
 
 function player() {
   const clock = Object.assign(new EventTarget(), {currentTime:0, state:'running'});
@@ -17,13 +20,15 @@ function player() {
   const core = {AL, presentation, _DolphinWeb_Loop(command, wait) { wait(); },
     _DolphinWeb_Profile() { throw Error('Unexpected profiling'); },
     _GetLastLoadedCheckpointGeneration(wait) { core._DolphinWeb_Loop(0, wait); }};
+  const marks = [];
   const schedule = [];
   const window = {EJS_emulator:{Module:core}, scheduledAudio:() => schedule};
   let frame;
   const page = {
     async evaluate(fn, arg) {
       runInNewContext('(' + fn + ')(arg)', {window, arg, document, SharedArrayBuffer,
-        performance:{now:() => clock.currentTime * 1000},
+        performance:{timeOrigin:origin, now:() => clock.currentTime * 1000,
+          mark(name) { marks.push([name, clock.currentTime]); }},
         setTimeout(cb, ms) { clock.currentTime += ms / 1000; cb(); },
         requestAnimationFrame(cb) { frame = cb; return 7; },
         cancelAnimationFrame(id) { assert.equal(id, 7); frame = undefined; }});
@@ -70,7 +75,7 @@ function player() {
     assert.deepEqual(AL, originalDriver);
     return {raw:structuredClone(raw), audio:audioCoverage({from, to, intervals:schedule})};
   };
-  return {page, window, clock, stats, presentation, packet, run, timer, schedule, document, core};
+  return {page, window, marks, clock, stats, presentation, packet, run, timer, schedule, document, core};
 }
 
 test('release traces isolate each restore, split crossing gaps and leave the normal coverage unchanged', async () => {
@@ -183,10 +188,10 @@ test('passive timing requires an event, a stable page and an uninterrupted audio
   }
 });
 
-function producerPlayer() {
+function producerPlayer(bytes = 128) {
   const p = player();
   const calls = [];
-  const buffer = new SharedArrayBuffer(128);
+  const buffer = new SharedArrayBuffer(bytes);
   const words = new Uint32Array(buffer, 64, 16);
   words[0] = 2;
   Object.assign(p.core, {
@@ -256,5 +261,258 @@ test('producer stops counters on ABI mismatch, failed restore or interrupted pre
     }), /producer|Load failed|interrupted/);
     assert.deepEqual(calls, [1, 0]);
     assert.equal(window.restoreWithAudioPrefix, undefined);
+  }
+});
+
+function fieldPlayer() {
+  const p = producerPlayer(128 + 8192 * 32);
+  const {core, clock, words, presentation, stats, timer} = p;
+  const ring = new Uint32Array(words.buffer, 128);
+  const viCalls = [];
+  let head = 0xfffffffd, generation = 0xffffffff;
+  const outside = () => assert.ok(clock.currentTime === 0 || clock.currentTime >= 5.125);
+  Object.assign(core, {
+    _DolphinWeb_HarnessCaptureState:() => 0, _DolphinWeb_HarnessEnabled:() => 0,
+    _DolphinWeb_HarnessViRing:() => 128, _DolphinWeb_HarnessViRingCapacity:() => 8192,
+    _DolphinWeb_HarnessViRingHead() { outside(); return head | 0; },
+    _DolphinWeb_HarnessLoadGeneration() { outside(); return generation | 0; },
+    _DolphinWeb_HarnessEnable(on) { viCalls.push(on); }
+  });
+  function output(vi, ms) {
+    const slot = head % 8192 * 8;
+    new DataView(words.buffer, 128).setFloat64(slot * 4 + 8, origin + ms, true);
+    ring[slot + 6] = vi;
+    ring[slot] = 2 * ++head;
+    head >>>= 0;
+    return slot;
+  }
+  function restore(failure) {
+    output(117, 80); // prior timeline drained during load
+    if (failure !== 'generation') generation = 0;
+    clock.currentTime = .1;
+    words[8] = 0xfffffff0;
+    words[9] = 0xfffffffe;
+    presentation.reset();
+    const first = output(1, 110);
+    if (failure === 'odd') ++ring[first];
+    if (failure === 'stale') ring[first] -= 2;
+    if (failure === 'clock') clock.dispatchEvent(new Event('statechange'));
+    words[9] += 3;
+    clock.currentTime = .125;
+    stats.appliedEpoch = 1;
+    presentation.resetEvents.dispatchEvent(new Event('change'));
+    timer(.14);
+    words[9] += 4;
+    clock.currentTime = .15;
+    core.AL.getSourceParam('alGetSourcef', 1, 0x1024);
+    output(2, 160);
+    output(3, 162);
+    words[9] += 5;
+    timer(.175);
+    timer(.2);
+    timer(.225);
+    timer(.25); // same timestamp as the next output
+    if (failure !== 'short') output(failure === 'ordinal' ? 5 : 4, failure === 'late' ? 6000 : 250);
+    timer(.275);
+    if (failure === 'overflow') head += 8192;
+    if (failure === 'samples') for (let i = 0; i < 4096; ++i) timer(.3);
+    output(5, 370);
+    timer(.375);
+    timer(.4);
+    timer(.5);
+    words[8] += 4;
+    timer(.5); // multiple observations of the same audio quantum
+    timer(.55);
+    output(6, 550);
+    output(7, 600);
+    words[8] += 23;
+    timer(.8);
+    output(8, 820);
+    timer(.85);
+    timer(.875);
+    words[8] += 3;
+    timer(.9);
+    const ninth = output(9, 900);
+    if (failure === 'suffix') ++ring[ninth];
+    output(10, 1350);
+    output(11, 5130); // raced the final sample
+    p.packet(.125, .175);
+    p.packet(.275, 5.125);
+    return 30000;
+  }
+  return {...p, restore, viCalls};
+}
+
+test('only a profiled restore marks acknowledgement and the end of passive playback', async () => {
+  for (const profile of [false, true]) {
+    const {page, window, marks, restore} = fieldPlayer();
+    await observeAudioRestore(page, 'fields', profile ? restoreMarks : undefined);
+    await window.restoreWithAudioPrefix(restore);
+    assert.deepEqual(marks, profile ? [[restoreMarks.start, .125], [restoreMarks.end, 5.125]] : []);
+  }
+});
+
+async function fieldCapture() {
+  const {page, window, core, clock, calls, viCalls, restore, schedule, timer, packet} = fieldPlayer();
+  await observeAudioRestore(page, 'fields');
+  await window.restoreWithAudioPrefix(restore);
+  assert.deepEqual(viCalls, [1, 0]);
+  assert.deepEqual(calls, [1, 0]);
+  assert.equal(window.restoreFields, undefined);
+  window.audioRestoreBaseline(5.125);
+  schedule.length = 0;
+  timer(5.2);
+  core.AL.getSourceParam('alGetSourcef', 1, 0x1024);
+  core.AL.getSourceParam('alGetSourcei', 1, 0x1010);
+  packet(5.125, 35.125);
+  clock.currentTime = 35.125;
+  const raw = structuredClone(window.finishAudioRestore(35.125));
+  const audio = audioCoverage({from:5.125, to:35.125, intervals:schedule});
+  return {raw, audio};
+}
+
+test('fields align scanouts around acknowledgement, shared brackets and wrapping counters', async () => {
+  const {raw, audio} = await fieldCapture();
+  const {passive} = audioRestoreReport(raw, audio, 'fields');
+  assert.equal(passive.uncoveredMs, 100);
+  assert.equal(passive.producer.pipelineUs, 9);
+  assert.deepEqual(passive.fields.map(({vi, atMs, intervalMs, before, after}) =>
+    [vi, atMs, intervalMs, before.atMs, after.audioMs, before.pipelineUs, after.pipelineUs]), [
+    [1, -15, 10, -25, 0, 0, 3],
+    [2, 35, 50, 25, 50, 7, 12],
+    [3, 37, 2, 25, 50, 7, 12],
+    [4, 125, 88, 100, 150, 12, 12]
+  ]);
+  assert.throws(() => audioRestoreReport(raw, audio, 'producer'), /field mode/);
+  const corrupt = structuredClone(raw);
+  corrupt.prefix.fields.scanouts[8] = Infinity;
+  assert.throws(() => audioRestoreReport(corrupt, audio, 'fields'), /VI timing/);
+  raw.prefix.fields.samples[1].values[0] = -1;
+  assert.throws(() => audioRestoreReport(raw, audio, 'fields'), /VI work/);
+});
+
+test('fields bracket the largest schedule gap independently of the first gap and longest VI', async () => {
+  const {raw, audio} = await fieldCapture();
+  raw.intervals[1].end = .5;
+  raw.intervals.splice(2, 0, {at:.875, queued:.875, end:5.125, signal:true});
+  const {passive} = audioRestoreReport(raw, audio, 'fields');
+  assert.equal(passive.first.durationMs, 100);
+  assert.deepEqual(passive.longestVi, {fromVi:9, offsetMs:775, durationMs:450});
+  const gap = passive.largestGap;
+  assert.equal(gap.offsetMs, 375);
+  assert.equal(gap.durationMs, passive.worstGapMs);
+  assert.equal(gap.viInside, 1);
+  assert.equal(gap.viAmbiguous, 3);
+  assert.equal(gap.polls, 0);
+  assert.equal(gap.emptyTimers, 5);
+  assert.deepEqual([gap.inner.spanMs, gap.outer.spanMs], [250, 525]);
+  assert.deepEqual([gap.inner.pipelineMisses, gap.outer.pipelineMisses], [23, 30]);
+  assert.equal('samples' in passive, false);
+  raw.prefix.fields.samples.find(s => s.audio === .8).values[7] += 100;
+  assert.throws(() => audioRestoreReport(raw, audio, 'fields'), /bounds/);
+});
+
+test('fields preserve edge uncertainty, clip to the prefix and omit a gap on full coverage', async () => {
+  const {raw, audio} = await fieldCapture();
+  const report = () => audioRestoreReport(raw, audio, 'fields').passive;
+  raw.intervals[1].at = .175;
+  raw.intervals[1].queued = .175;
+  assert.equal(report().largestGap, null);
+  raw.intervals[1].end = 5;
+  const tail = report().largestGap;
+  assert.equal(tail.durationMs, 125);
+  assert.equal(tail.inner, null);
+  assert.equal(tail.viInside, 0);
+  assert.ok(tail.viAmbiguous > 0);
+  raw.intervals.splice(0, 2);
+  const all = report().largestGap;
+  assert.equal(all.offsetMs, 0);
+  assert.equal(all.durationMs, 5000);
+  assert.equal(all.viInside + all.viAmbiguous, 9); // excludes the VI before acknowledgement
+  raw.prefix.fields.scanouts = [110, 115, 120, 125, 140].map(ms => origin + ms);
+  assert.equal(report().longestVi, null); // no complete pair strictly after acknowledgement
+  assert.equal(report().viStalls, null);
+  assert.equal(report().largestGap.viAmbiguous, 2);
+});
+
+test('VI stalls merge shared outer observations and keep disjoint work separate', async () => {
+  const {raw, audio} = await fieldCapture();
+  const trace = raw.prefix.fields;
+  // Three equal stalls. The intervening exact 50 ms pairs, a pair starting
+  // at acknowledgement and a pair ending on the final sample are excluded.
+  trace.scanouts = [110, 125, 200, 300, 400, 450, 500, 600, 5125].map(ms => origin + ms);
+  trace.samples = [100, 125, 180, 200, 210, 290, 299, 310, 390, 400, 420, 480, 500, 510, 590, 600, 620, 5125]
+    .map(ms => {
+      const values = Array(15).fill(0);
+      values[2] = 2 * ms; // texture decode
+      values[8] = (0xffffff00 + ms) >>> 0; // pipeline clock wraps in the first stall
+      return {audio:ms / 1000, from:origin + ms, to:origin + (ms === 299 ? 301 : ms), values};
+    });
+  const {viStalls:s, longestVi} = audioRestoreReport(raw, audio, 'fields').passive;
+  assert.deepEqual([s.count, s.durationMs, s.withInner], [3, 300, 3]);
+  // Interior samples exclude ties and the read straddling VI 4.
+  assert.deepEqual([s.inner.spanMs, s.inner.pipelineUs, s.inner.texDecodeUs], [240, 240, 480]);
+  // Union [180,310] and [290,420], then add [480,620] once.
+  assert.deepEqual([s.outer.spanMs, s.outer.pipelineUs, s.outer.texDecodeUs], [380, 380, 760]);
+  const {inner, outer, ...timing} = s.longest;
+  assert.deepEqual(timing, longestVi);
+  assert.deepEqual(timing, {fromVi:3, offsetMs:75, durationMs:100});
+  assert.deepEqual([inner.pipelineUs, outer.pipelineUs], [80, 130]);
+  trace.samples[5].values[8] += 100;
+  assert.throws(() => audioRestoreReport(raw, audio, 'fields'), /work bounds/);
+});
+
+test('a single observation spanning several VI stalls only bounds their combined work', async () => {
+  const {raw, audio} = await fieldCapture();
+  const trace = raw.prefix.fields;
+  trace.scanouts = [110, 115, 125, 980, 1180, 1380].map(ms => origin + ms);
+  trace.samples.at(-1).values[8] += 40;
+  const {viStalls:s} = audioRestoreReport(raw, audio, 'fields').passive;
+  assert.deepEqual([s.count, s.withInner, s.durationMs], [2, 0, 400]);
+  assert.equal(s.inner, null);
+  assert.equal(s.longest.inner, null);
+  assert.equal(s.outer.pipelineUs, 40);
+  assert.deepEqual(s.outer, s.longest.outer);
+});
+
+test('measured VI pairs without stalls differ from unknown or partially bounded progress', async () => {
+  const {raw, audio} = await fieldCapture();
+  const report = () => audioRestoreReport(raw, audio, 'fields').passive.viStalls;
+  const {count, withInner, durationMs, inner, outer, longest} = report();
+  assert.deepEqual([count, withInner, durationMs], [6, 3, 1138]);
+  assert.deepEqual([inner.pipelineMisses, outer.pipelineMisses], [4, 30]);
+  assert.equal(longest.inner, null);
+  raw.prefix.fields.scanouts = [110, 140, 190, 240, 290].map(ms => origin + ms);
+  assert.deepEqual(report(), {count:0, withInner:0, durationMs:0, inner:null, outer:null, longest:null});
+});
+
+test('tied gaps use the earliest hole and leave equal audio clock readings ambiguous', async () => {
+  const {raw, audio} = await fieldCapture();
+  const packet = (at, end) => ({at, end, queued:at, signal:true});
+  raw.intervals.splice(0, 2, packet(.75, 1), packet(.1, .5), packet(1.25, 5.125), packet(.6, .6));
+  const {samples} = raw.prefix.fields;
+  const second = samples.findLast(s => s.audio === .5);
+  second.from = second.to = origin + 510; // host advances during one audio quantum
+  const {largestGap} = audioRestoreReport(raw, audio, 'fields').passive;
+  assert.equal(largestGap.offsetMs, 375);
+  assert.equal(largestGap.durationMs, 250);
+  assert.equal(largestGap.viInside, 0);
+  assert.equal(largestGap.viAmbiguous, 2);
+  assert.equal(largestGap.inner, null);
+  second.audio = .49;
+  assert.throws(() => audioRestoreReport(raw, audio, 'fields'), /VI work/);
+});
+
+test('fields reject incomplete evidence and release only owned instrumentation', async () => {
+  for (const failure of ['busy', 'layout', 'clock', 'odd', 'stale', 'short', 'overflow',
+    'generation', 'ordinal', 'samples', 'late', 'suffix']) {
+    const {page, window, core, calls, viCalls, restore} = fieldPlayer();
+    if (failure === 'busy') core._DolphinWeb_HarnessCaptureState = () => 1;
+    if (failure === 'layout') core._DolphinWeb_HarnessViRingCapacity = () => 100;
+    await observeAudioRestore(page, 'fields');
+    await assert.rejects(window.restoreWithAudioPrefix(() => restore(failure)), /VI|interrupted/, failure);
+    assert.deepEqual(calls, [1, 0]);
+    assert.deepEqual(viCalls, ['busy', 'layout'].includes(failure) ? [] : [1, 0]);
+    assert.equal(window.restoreFields, undefined);
   }
 });

@@ -1,9 +1,10 @@
 # Inject only into the separate prototype build. Keep the fork checkout untouched.
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   option(DOLPHIN_WEB_BUILD_PROBES "Register instrumented comparison targets" OFF)
-  # Every translation unit that includes AudioCommon/Mixer.h must see the
-  # same class definition. The include overlay contains only that header.
-  include_directories(BEFORE "${RETRO_ROOT}/emulatorjs-build/guest/include")
+  # Every translation unit must see the same Mixer and FifoManager definitions.
+  # Change the include root when adding a shadowed header. Ninja otherwise
+  # keeps objects whose depfiles still point at the old upstream definition.
+  include_directories(BEFORE "${RETRO_ROOT}/emulatorjs-build/guest/headers")
   # Keep compiler options and link dependencies on the original target.
   # Only the pinned, staged copy of the selected source is compiled.
   function(replace_guest_source target pattern)
@@ -16,6 +17,10 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     endif()
     get_filename_component(name "${original}" NAME)
     get_filename_component(directory "${original}" DIRECTORY)
+    if(directory AND NOT IS_ABSOLUTE "${directory}")
+      get_target_property(source_dir ${target} SOURCE_DIR)
+      get_filename_component(directory "${directory}" ABSOLUTE BASE_DIR "${source_dir}")
+    endif()
     set(patched "${RETRO_ROOT}/emulatorjs-build/guest/${name}")
     list(REMOVE_ITEM sources "${original}")
     set_property(TARGET ${target} PROPERTY SOURCES ${sources} "${patched}")
@@ -28,8 +33,13 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     if(NOT TARGET dolphin_web_core)
       return()
     endif()
+    # The plain Libretro and direct hosts use the compiler from the archive.
+    # Share FIFO semantics with the worker without its region or probe flags.
+    replace_guest_source(core "^PowerPC/CachedInterpreter/CachedInterpreter[.]cpp$")
     replace_guest_source(audiocommon "^Mixer[.]cpp$")
     replace_guest_source(glslang "/SPIRV/SpvTools[.]cpp$")
+    replace_guest_source(videocommon "^CommandProcessor[.]cpp$")
+    replace_guest_source(videocommon "^Fifo[.]cpp$")
     replace_guest_source(videowebgpu "^WebGPUCommandStream[.]cpp$")
     get_target_property(standalone_options dolphin_web_core LINK_OPTIONS)
     target_sources(dolphin_web_core PRIVATE

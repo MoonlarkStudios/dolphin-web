@@ -1,13 +1,13 @@
 # Continuous EmulatorJS gameplay
 
 Run from a matching checkout with Playwright Chromium installed and an
-immutable regular 4.2.3-8 bundle from that checkout.
+immutable regular 4.2.3-12 bundle from that checkout.
 Keep media, saves and reports private. Use the raw Dolphin checkpoint from
 the comparison suite. EmulatorJS `.state` exports already contain frontend
 headers and cannot be passed as raw payloads.
 
 ```sh
-export ENDURANCE_BUNDLE=/private/4.2.3-8
+export ENDURANCE_BUNDLE=/private/4.2.3-12
 export GAMECUBE_DISC=/private/disc.iso
 export GAMECUBE_STATE=/private/checkpoint.sav
 export DOLPHIN_LINUX_GPU=1
@@ -138,3 +138,72 @@ determines whether the window passes.
 
 Run the deterministic checks without local media with
 `node --test test/endurance.test.mjs`.
+
+## CPU and GPU threading
+
+Leave `ENDURANCE_CPU_THREAD` unset for the packaged settings. Run each
+case in a fresh browser on the same disc, checkpoint, bundle and CPU
+affinity. Reverse the order on the next pass. The example uses two
+physical cores on a machine where logical CPUs 2 and 3 are on separate
+cores. Choose the mask for your topology and repeat with four cores.
+
+```sh
+export ENDURANCE_AUDIO_TRACE=passive ENDURANCE_SECONDS=30
+taskset -c 2,3 node test/endurance.mjs > /private/default.jsonl
+ENDURANCE_CPU_THREAD=0 taskset -c 2,3 node test/endurance.mjs > /private/single.jsonl
+```
+
+A value of `0` requests Dolphin's single-core mode. A value of `1`
+requests a separate CPU thread. The harness installs exactly one local
+setting in the demo's temporary filesystem before boot. It refuses an
+existing local profile. Closing the page discards the setting. The
+`start.cpuThreadRequested` field and successful boot check confirm the
+request and file readback. Verify actual thread placement separately
+with a worker profile. Measure restore audio separately from gameplay.
+
+For a disc with a threading override, run the browser lifecycle test
+with and without the switch below. This uses the checkout's linked
+player and creates its own state. It covers cold boot, controls, pause,
+save, restore, close, reopen and worker teardown.
+
+```sh
+RENDERER=webgpu-worker node test/emulatorjs-browser.mjs --single-core
+```
+
+Check [the compatibility audit](../libretro/game-settings.md#frame-patches)
+for any additional requirements before drawing conclusions from a pass.
+
+## Video thread idle policy
+
+Use `ENDURANCE_GPU_IDLE` to limit how long Dolphin's emulated video thread
+looks for work after draining its FIFO. This controls the producer. The
+browser's WebGPU replay worker has its own scheduler.
+
+| Trial | Requested budget |
+| --- | --- |
+| Unset | Leave the package untouched |
+| `gpu-default` | Explicitly restore the pinned engine's default (−1) |
+| `gpu-sleep` | Park immediately (0 µs) |
+| `gpu-spin` | Spin for up to 200 µs |
+
+Run with the same environment as the [threading comparison](#cpu-and-gpu-threading).
+Rotate the policies across games and reverse the order on a second pass.
+Keep audio-only timing runs separate from presentation diagnostics.
+
+```sh
+ENDURANCE_GPU_IDLE=gpu-sleep taskset -c 2,3 node test/endurance.mjs > /private/sleep.jsonl
+RENDERER=webgpu-worker node test/emulatorjs-browser.mjs --gpu-idle gpu-sleep
+```
+
+The harness sets the budget before boot and reports `start.gpuSpinUsRequested`.
+There is no spin budget getter. For a separate synchronization trial, set
+`ENDURANCE_SYNC_ON_IDLE=1` to request that Dolphin wait for GPU work when
+skipping guest idle loops, or `0` to request no such wait. The harness reads
+the effective `booted.syncOnIdle` bit from the core and rejects a mismatch.
+Neither control applies to a single-core trial.
+
+`fifo-warning.sinceLaunchMs` measures when the first alert reached the
+harness relative to disc selection. Compare it with `booted.bootMs`.
+The compiler stage overlaps live execution. The stage alone cannot
+establish which code generated the command. Dolphin can suppress later
+alerts for the session, so a single report is a lower bound.

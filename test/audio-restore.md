@@ -94,3 +94,128 @@ sample boundaries. Pipeline time includes shader work, and shader translation
 includes glslang, Naga and queue submission. These timings overlap. Use
 them to investigate correlation with gaps, without adding them or
 attributing a specific gap to an individual operation.
+
+## Locate the first four VI outputs
+
+```sh
+ENDURANCE_AUDIO_TRACE=fields node test/endurance.mjs > /private/fields.jsonl
+```
+
+This adds `audio.restore.passive.fields` to the producer report. The regular
+worker timestamps valid guest scanouts in its VI ring. A scanout can repeat
+an image and does not establish when RetroArch admitted a field or the GPU
+displayed it. `atMs` uses host time relative to acknowledgement, so early
+outputs can be negative. `intervalMs` starts at reset for VI 1 and at the
+previous output thereafter.
+
+`before` and `after` bracket each output using existing OpenAL polls and
+timers plus reset, acknowledgement and the end of the passive interval.
+`audioMs` uses the Web Audio clock relative to acknowledgement. Compare it
+with the gap offsets. Work counters accumulate **from reset** and can
+overlap. Several outputs can share a bracket. Use wide brackets as bounds
+only. The run rejects stale, overwritten or incomplete observations.
+This mode also enables the worker's EFB wait counters. Compare with a
+separate `producer` run to check overhead.
+
+Additional summaries cover the full passive interval. `longestVi`
+measures the longest complete pair of consecutive post-acknowledgement
+scanouts on the host clock, starting at `fromVi`. `largestGap` describes
+the longest uncovered interval on the audio clock, taking the first on a
+tie. Each offset starts at acknowledgement. Missing pairs and gaps that
+round to zero at 0.01 ms resolution yield `null`.
+
+`viInside` counts scanouts strictly inside the gap. Up to `viAmbiguous`
+more could fall on either side of the sampled boundaries. `inner` and
+`outer` bound graphics counter increases using snapshots inside and
+around the hole. Check their host `spanMs` for timing uncertainty. When
+there is no reliable interior pair, `inner` is `null`. A long operation
+may complete outside the gap. These counters cannot establish its cause.
+
+`viStalls` counts complete post-acknowledgement VI intervals strictly
+longer than 50 ms before rounding. `durationMs` sums those host intervals.
+`withInner` counts intervals with two separated snapshots strictly
+inside. Their combined `inner` deltas give a lower bound on completed work.
+`outer` includes uncertain edges, merging overlapping sample ranges before
+counting increments. The earliest longest stall has its own timing and
+bounds in `longest`. It is already included in the totals. Missing bounds
+are `null`. Without any complete pair, `viStalls` itself is `null`.
+These intervals can overlap audio gaps and can also occur during
+continuous scheduled audio.
+
+## Profile a cold restore against a repeat
+
+Use the same checkpoint and regular package in a fresh Chromium session.
+This example adds one repeat after 30 seconds of measured play.
+
+```sh
+ENDURANCE_SECONDS=60 ENDURANCE_SEGMENT_SECONDS=30 \
+  ENDURANCE_AUDIO_TRACE=fields ENDURANCE_RESTORE_PROFILE=1 \
+  node test/endurance.mjs > /private/restore-profile.jsonl
+```
+
+Compare the first and second `restored` records and their matching
+`window.audio.restore.passive` reports. A repeat reuses the browser,
+worker and graphics device. It can benefit from multiple caches at once.
+Run a separate control without `ENDURANCE_RESTORE_PROFILE` to measure
+observer overhead. The compiler trace flush and the final worker reads may delay first
+input. Compare the passive intervals for attribution. Use an unprofiled
+run for startup and gameplay decisions. A replay series cannot qualify
+as sustained play.
+
+- `compiler` counts Chromium Wasm tasks in the player renderer. Two page
+  marks bracket the passive interval on the host clock. `elapsedMs` may
+  differ from the Web Audio duration. `topTier`, `lazy` and `sync` report
+  observed complete events and their thread CPU time. Parallel tasks
+  can total more CPU time than elapsed time. Events crossing a mark are
+  counted separately and excluded from CPU totals. Missing thread clocks
+  yield `cpuMs: null`. A task still in flight when tracing ends might never
+  produce a complete event. Keep categories separate because they can nest.
+- `io.dvd.cpuWaitUs` measures guest CPU waits for disc results.
+  `readUs` covers DVD thread work that can overlap those waits.
+  `io.elapsedMs` spans instrumentation setup, state load, passive audio
+  observation and generation acknowledgement.
+- `io.efb` measures immediate and deferred EFB copy waits on the video
+  thread during the fields observation. `behindUs` includes waits that
+  ended with a FIFO backlog. These totals can overlap CPU and compiler
+  work. They cannot establish which operations caused an individual gap.
+
+The profile retains aggregate timings and counts. It discards trace
+arguments and identifiers. Missing trace categories, dropped trace data
+and invalid counter snapshots invalidate the observation. A zero count
+only rules out recorded completions within the observed interval.
+
+## Separate region execution from guarded single blocks
+
+Use this paired experiment on a fresh player with the same disc, save,
+host CPU placement and package for both runs. Set the normal endurance
+inputs first. Use a private directory for the results.
+
+```sh
+for regions in 1 0; do
+  ENDURANCE_SECONDS=30 ENDURANCE_AUDIO_TRACE=fields \
+    ENDURANCE_RESTORE_PROFILE=1 ENDURANCE_RESTORE_REGIONS="$regions" \
+    node test/endurance.mjs > "/private/regions-$regions.jsonl"
+done
+```
+
+Both settings keep translation, installation and scratch warmup enabled.
+Immediately before loading, both defer guarded single-block execution to
+600 emulated fields after the checkpoint. Setting `1` permits dispatch
+into generated regions. Setting `0` suspends it through the passive
+interval. Both enable region dispatch afterwards. Omitting the variable
+leaves normal execution and the standard 60-field policy alone.
+
+Compare the first `restored.compiler` totals and `window.audio.restore.passive`
+in each process. The first window's `audio.restore.regions` reports the
+requested setting, verification transfers and observed guarded activation
+offset. After profiling, both arms hold the setting for an additional
+100 ms check before starting gameplay. The guest must advance. Only the
+enabled arm may make transfers and it must make at least one. The check
+avoids counting a prior slice carried through the load. It can delay first
+input and shift work outside the reported intervals. Premature activation
+or a missing activation at the requested offset fails the trial.
+
+Changing execution changes guest progress and the work reached in five
+seconds. The comparison measures sensitivity to region dispatch. It cannot
+assign individual Chromium compiler batches to modules. Check the following
+gameplay window for deferred costs. Use an ordinary run for qualification.

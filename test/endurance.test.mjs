@@ -15,13 +15,30 @@ import {audioCoverage} from './audio-schedule.mjs';
 test('one 30-minute session by default and explicit shorter smoke durations', () => {
   const env = {GAMECUBE_DISC:'local.iso', GAMECUBE_STATE:'save', ENDURANCE_BUNDLE:'package'};
   assert.equal(options(env).seconds, 1800);
+  assert.equal(options(env).cpuThread, undefined);
+  assert.equal(options({...env, ENDURANCE_CPU_THREAD:'0'}).cpuThread, false);
+  assert.equal(options({...env, ENDURANCE_CPU_THREAD:'1'}).cpuThread, true);
+  assert.throws(() => options({...env, ENDURANCE_CPU_THREAD:''}), /ENDURANCE_CPU_THREAD/);
   assert.equal(options(env).display, false);
   assert.equal(options({...env, ENDURANCE_DISPLAY:'1'}).display, true);
   assert.throws(() => options({...env, ENDURANCE_DISPLAY:'yes'}), /ENDURANCE_DISPLAY/);
   assert.equal(options(env).audioTrace, false);
+  assert.equal(options(env).restoreProfile, false);
+  const profile = {...env, ENDURANCE_RESTORE_PROFILE:'1'};
+  const fields = {...profile, ENDURANCE_AUDIO_TRACE:'fields'};
+  assert.equal(options(fields).restoreProfile, true);
+  assert.equal(options(fields).restoreRegions, undefined);
+  assert.equal(options({...fields, ENDURANCE_RESTORE_REGIONS:'0'}).restoreRegions, false);
+  assert.equal(options({...fields, ENDURANCE_RESTORE_REGIONS:'1'}).restoreRegions, true);
+  assert.throws(() => options({...fields, ENDURANCE_RESTORE_REGIONS:'yes'}), /RESTORE_REGIONS/);
+  assert.throws(() => options({...env, ENDURANCE_RESTORE_REGIONS:'0'}), /requires/);
+  for (const mode of [undefined, 'passive', 'producer', '1'])
+    assert.throws(() => options({...profile, ENDURANCE_AUDIO_TRACE:mode}), /requires/);
+  assert.throws(() => options({...env, ENDURANCE_RESTORE_PROFILE:'yes'}), /RESTORE_PROFILE/);
   assert.equal(options({...env, ENDURANCE_AUDIO_TRACE:'0'}).audioTrace, false);
   assert.equal(options({...env, ENDURANCE_AUDIO_TRACE:'passive'}).audioTrace, 'passive');
   assert.equal(options({...env, ENDURANCE_AUDIO_TRACE:'producer'}).audioTrace, 'producer');
+  assert.equal(options({...env, ENDURANCE_AUDIO_TRACE:'fields'}).audioTrace, 'fields');
   assert.equal(options({...env, ENDURANCE_AUDIO_TRACE:'1'}).audioTrace, true);
   assert.throws(() => options({...env, ENDURANCE_AUDIO_TRACE:'yes'}), /ENDURANCE_AUDIO_TRACE/);
   assert.equal(options(env).segmentSeconds, 1800);
@@ -185,6 +202,16 @@ function session({display = false, windows = 60, onTick, samplePixels, armAudio}
   const initial = runInNewContext('(' + startGameplay + ')(' + windows + ')', page);
   return {c, win, stats, initial, schedule, heap, page, audio, observing:() => !!observer};
 }
+
+test('the region result shares the first playback fence and never leaks into a later window', async () => {
+  const {c, win} = session({windows:2});
+  let fences = 0;
+  c._DolphinWeb_SyncField = () => ++fences;
+  win.finishRegionTrial = () => ({fences});
+  assert.deepEqual((await win.enduranceWindow(0)).regionTrial, {fences:1});
+  assert.equal((await win.enduranceWindow(1)).regionTrial, undefined);
+  assert.equal(fences, 2);
+});
 
 test('restore trace sees expired buffers before pruning and ends at the first boundary', async () => {
   const calls = [];
