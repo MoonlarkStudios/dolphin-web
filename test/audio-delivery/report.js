@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import {stageNames} from './production.js';
 import {PREFILL, SHORTAGE} from './ring.js';
 
 const rate = 48000;
@@ -102,7 +103,7 @@ function transport(rows, live, from, to) {
 function difference(a, b) {
   const result = {};
   for (const key of Object.keys(a)) {
-    if (key === 'epoch') continue;
+    if (key === 'epoch' || key === 'stamp' || key === 'credits') continue;
     if (typeof a[key] === 'object') result[key] = difference(a[key], b[key]);
     else {
       result[key] = b[key] - a[key];
@@ -113,12 +114,61 @@ function difference(a, b) {
   return result;
 }
 
+function stageBetween(a, b) {
+  if (!b || a.stamp === null || a.stamp !== b.stamp) return 'unknown';
+  const stage = stageNames[a.stamp & 15];
+  if (stage !== 'waitSlot') return stage;
+  // Only the worker can grant another field, after leaving waitSlot.
+  // The guest can spend either or both credits during this wait.
+  check(b.credits <= a.credits);
+  if (b.credits === 2) return 'waitSlot';
+  return a.credits < 2 ? 'slotOpen' : 'unknown';
+}
+
+// Estimate time in each stage on the render clock. Count an interval only
+// if the same transition serial brackets it. This distinguishes a worker
+// that left and re-entered a stage between two samples from one that stayed.
+// Attribute neither CPU time nor a reason for waiting to the worker.
+function stageFrames(live, samples, immediate) {
+  const tally = () => Object.fromEntries([...stageNames, 'slotOpen', 'unknown'].map(name => [name, 0]));
+  const framesByStage = {all:tally(), shortage:tally(),
+    noPullWithInput:tally(), noPullWithoutInput:tally(), noPullBoundary:tally()};
+  const stages = live.map(({frames}, i) => {
+    const name = stageBetween(samples[i], samples[i + 1]);
+    framesByStage.all[name] += frames;
+    const r = immediate[i];
+    if (r.epoch && r.flags === SHORTAGE) framesByStage.shortage[name] += frames - r.played;
+    return name;
+  });
+  return {
+    framesByStage,
+    noPull(first, last, start, end, group) {
+      // A quantum crossing a 100 ms boundary contributes to both bins.
+      for (let i = first; i < last; ++i) {
+        const {frame, frames} = live[i];
+        framesByStage[group][stages[i]] += Math.min(end, frame + frames) - Math.max(start, frame);
+      }
+    }
+  };
+}
+
+// A changed outer bracket alone cannot locate a publication in this bin.
+// Require the inner bracket for positive evidence and retain uncertainty.
+function noInput(a, b) {
+  return a.published === b.published && a.dropped === b.dropped;
+}
+
+function activity(a, b) {
+  return !noInput(a.dma, b.dma) || !noInput(a.stream, b.stream);
+}
+
 // Look for complete 100 ms intervals with no post-gain signal, no
 // worklet output and no packet arrivals. Bracket each bin with the
 // quantum starts at or outside its edges. The FIFOs use overlapping input
 // windows, so their counts must never be added or treated as output frames.
-function productionBins(live, immediate, buffered, samples, packets, from, to) {
+function productionSummary(live, immediate, buffered, samples, packets, from, to) {
   const bins = {total:0, dry:0, bracketed:0, noHandoff:0, noPull:0, noFresh:0, noDma:0, noStream:0, noInput:0};
+  const stages = stageFrames(live, samples, immediate);
   let cursor = 0, p = 0;
   for (let start = from; start < to; start += 4800) {
     const end = start + 4800;
@@ -137,23 +187,30 @@ function productionBins(live, immediate, buffered, samples, packets, from, to) {
     ++bins.total;
     if (!dry) continue;
     ++bins.dry;
-    const a = samples[live[first].frame === start ? first : first - 1];
+    const left = live[first].frame === start ? first : first - 1;
+    const a = samples[left];
     const b = samples[cursor];
     // The final boundary may have no following sample when the probe
     // disconnects. Never turn an unknown transition into a stalled stage.
     if (!b) continue;
     ++bins.bracketed;
     if (a.handedOff === b.handedOff) ++bins.noHandoff;
-    if (a.pulls === b.pulls) ++bins.noPull;
     if (a.dma.fresh === b.dma.fresh && a.stream.fresh === b.stream.fresh) ++bins.noFresh;
     // Overflow drops an incoming window before publication.
-    const dma = a.dma.published === b.dma.published && a.dma.dropped === b.dma.dropped;
-    const stream = a.stream.published === b.stream.published && a.stream.dropped === b.stream.dropped;
+    const dma = noInput(a.dma, b.dma);
+    const stream = noInput(a.stream, b.stream);
     if (dma) ++bins.noDma;
     if (stream) ++bins.noStream;
     if (dma && stream) ++bins.noInput;
+    if (a.pulls === b.pulls) {
+      ++bins.noPull;
+      const right = live[cursor - 1].frame + 128 === end ? cursor : cursor - 1;
+      const group = dma && stream ? 'noPullWithoutInput'
+        : activity(samples[first], samples[right]) ? 'noPullWithInput' : 'noPullBoundary';
+      stages.noPull(left, cursor, start, end, group);
+    }
   }
-  return bins;
+  return {bins, framesByStage:stages.framesByStage};
 }
 
 export function deliveryReport({start, ack, seconds, packets, live, measurements, production, intervals}, coverage) {
@@ -176,7 +233,7 @@ export function deliveryReport({start, ack, seconds, packets, live, measurements
       packets:packets.filter(t => t >= ack && t < ack + duration).length,
       production:difference(samples[0], samples.at(-1)), live:signal(rows, from, to),
       immediate:transport(immediate, rows, from, to), buffered:transport(buffered, rows, from, to),
-      bins:productionBins(rows, immediate, buffered, samples, packets, from, to)};
+      ...productionSummary(rows, immediate, buffered, samples, packets, from, to)};
   };
   return {ackMs:ms(from - frame(start)), packetsObserved:packets.length,
     queues:measurements.map(({counts}) => ({prefill:counts.prefillFrames,

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {createProduction, readProduction, sampleProduction} from './audio-delivery/production.js';
+import {createProduction, readProduction, sampleProduction, stageNames} from './audio-delivery/production.js';
 import {createTimeline, readTimeline} from './audio-delivery/timeline.js';
 
 function fixture() {
   const heap = new SharedArrayBuffer(128);
-  const main = new Uint32Array(heap, 20, 10);
-  main.set([1, 7, 5, 900, 850, 50, 900, 888, 64, 104]);
-  new Uint32Array(heap, 64, 6).set([11, 12, 13, 14, 15, 16]);
+  const main = new Uint32Array(heap, 20, 12);
+  main.set([2, 7, 5, 900, 850, 50, 900, 888, 68, 104, 0xfffffffa, 100]);
+  new Uint32Array(heap, 100, 1)[0] = 2;
+  new Uint32Array(heap, 68, 6).set([11, 12, 13, 14, 15, 16]);
   new Uint32Array(heap, 104, 6).set([21, 22, 23, 24, 25, 26]);
   return {heap, main};
 }
@@ -16,16 +17,56 @@ function fixture() {
 test('validate shared storage, pointer extents, alignment, version and disjoint FIFO blocks', () => {
   const {heap, main} = fixture();
   assert.throws(() => createProduction(new ArrayBuffer(128), 20), /shared/);
-  for (const pointer of [0, -4, 21, 92, NaN, 2 ** 32])
+  for (const pointer of [0, -4, 21, 84, NaN, 2 ** 32])
     assert.throws(() => createProduction(heap, pointer), /address/);
   for (const size of [0, -1, 1.2, 2 ** 31])
     assert.throws(() => createProduction(heap, 20, size), /capacity/);
-  for (const [dma, stream] of [[0, 104], [64, 98], [64, 108], [56, 104], [64, 84], [64, 64]]) {
+  for (const [dma, stream] of [[0, 104], [68, 98], [68, 108], [64, 104], [68, 88], [68, 68]]) {
     main.set([dma, stream], 8);
     assert.throws(() => createProduction(heap, 20), /address|Overlapping/);
   }
-  main[0] = 2;
+  main.set([68, 104], 8);
+  for (const pointer of [0, 93, 128, 64, 88, 104]) {
+    main[11] = pointer;
+    assert.throws(() => createProduction(heap, 20), /address|Overlapping/);
+  }
+  main[11] = 100;
+  main[0] = 1;
   assert.throws(() => createProduction(heap, 20), /version/);
+});
+
+test('the low nibble of each stable stamp indexes the native v2 stages', () => {
+  const {heap, main} = fixture();
+  const production = createProduction(heap, 20, 11);
+  for (let i = 0; i < 11; ++i) {
+    Atomics.store(main, 10, (i << 4) | i);
+    sampleProduction(production);
+  }
+  assert.deepEqual(readProduction(production).map(r => stageNames[r.stamp & 15]),
+    ['outside', 'waitSlot', 'padsProxy', 'pads', 'sync', 'outputProxy', 'present', 'demand', 'mix', 'handoff', 'resume']);
+});
+
+test('read field credits once between stage stamps and reject invalid values offline', t => {
+  const {heap, main} = fixture();
+  const production = createProduction(heap, 20, 4);
+  const load = Atomics.load, order = [];
+  const hook = t.mock.method(Atomics, 'load', (view, index) => {
+    if (view === production.main && index === 10) order.push('stage');
+    if (view === production.slot) order.push('credits');
+    return load(view, index);
+  });
+  sampleProduction(production);
+  hook.mock.restore();
+  assert.deepEqual(order, ['stage', 'credits', 'stage']);
+  const slot = new Uint32Array(heap, main[11], 1);
+  for (const value of [1, 0]) {
+    Atomics.store(slot, 0, value);
+    sampleProduction(production);
+  }
+  assert.deepEqual(readProduction(production).map(r => r.credits), [2, 1, 0]);
+  Atomics.store(slot, 0, 3);
+  assert.ok(sampleProduction(production));
+  assert.throws(() => readProduction(production), /Invalid field credits/);
 });
 
 test('sample both live FIFOs and preserve prior records when the log fills', () => {
@@ -34,18 +75,35 @@ test('sample both live FIFOs and preserve prior records when the log fills', () 
   const clone = structuredClone(production);
   assert.deepEqual(readProduction(production), []);
   assert.ok(sampleProduction(clone));
-  const first = {epoch:7, pulls:5, requested:900, mixed:850, padded:50, handedOff:900, accepted:888,
+  const first = {epoch:7, stamp:0xfffffffa, credits:2, pulls:5, requested:900,
+    mixed:850, padded:50, handedOff:900, accepted:888,
     dma:{fresh:11, replayed:12, stale:13, skipped:14, published:15, dropped:16},
     stream:{fresh:21, replayed:22, stale:23, skipped:24, published:25, dropped:26}};
   assert.deepEqual(readProduction(production), [first]);
   Atomics.store(main, 2, 6);
+  Atomics.store(main, 10, 0);
   Atomics.store(production.dma, 4, 0xffffffff);
   assert.ok(sampleProduction(clone));
   Atomics.store(main, 2, 7);
   assert.equal(sampleProduction(clone), false);
   assert.deepEqual(readProduction(production), [first,
-    {...first, pulls:6, dma:{...first.dma, published:0xffffffff}}]);
+    {...first, stamp:0, pulls:6, dma:{...first.dma, published:0xffffffff}}]);
 });
+
+// Make a concurrent change deterministic by applying it between FIFO reads.
+function sampleDuring(t, production, change) {
+  const load = Atomics.load;
+  const hook = t.mock.method(Atomics, 'load', (view, index) => {
+    const value = load(view, index);
+    if (view === production.dma && index === 0) change();
+    return value;
+  });
+  try {
+    sampleProduction(production);
+  } finally {
+    hook.mock.restore();
+  }
+}
 
 test('keep null slots while resetting and when the epoch changes mid-sample', t => {
   const {heap, main} = fixture();
@@ -53,17 +111,30 @@ test('keep null slots while resetting and when the epoch changes mid-sample', t 
   Atomics.store(main, 1, 0x80000007);
   sampleProduction(production);
   Atomics.store(main, 1, 8);
-  // Make the race deterministic by completing a reset between the FIFO reads.
-  const load = Atomics.load;
-  const hook = t.mock.method(Atomics, 'load', (view, index) => {
-    const value = load(view, index);
-    if (view === production.dma && index === 0) Atomics.store(main, 1, 9);
-    return value;
-  });
-  sampleProduction(production);
-  hook.mock.restore();
+  sampleDuring(t, production, () => Atomics.store(main, 1, 9));
   sampleProduction(production);
   assert.deepEqual(readProduction(production).map(row => row?.epoch ?? null), [null, null, 9]);
+});
+
+test('a transition invalidates only the stamp even if the stage repeats', t => {
+  const {heap, main} = fixture();
+  const production = createProduction(heap, 20, 3);
+  sampleDuring(t, production, () => Atomics.store(main, 10, 0x1a));
+  sampleDuring(t, production, () => Atomics.store(main, 10, 0x21));
+  sampleProduction(production);
+  const rows = readProduction(production);
+  assert.deepEqual(rows.map(r => r.stamp), [null, null, 0x21]);
+  assert.deepEqual(rows.map(r => r.accepted), [888, 888, 888]);
+});
+
+test('reject an unknown stage on either side of the sample during offline decoding', t => {
+  for (const [before, after] of [[11, 0], [3, 0xffffffff], [15, 15]]) {
+    const {heap, main} = fixture();
+    const production = createProduction(heap, 20, 1);
+    Atomics.store(main, 10, before);
+    sampleDuring(t, production, () => Atomics.store(main, 10, after));
+    assert.throws(() => readProduction(production), /Invalid production stage/);
+  }
 });
 
 test('meter publishes one production slot per quantum only when requested', async t => {

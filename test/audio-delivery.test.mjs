@@ -50,7 +50,7 @@ function fixture(seconds = 5) {
     live.records.push({...row});
     raw.records.push({...row});
     buffered.records.push({...row});
-    production.push({epoch:i < 0 ? 0 : 1, pulls:0, handedOff:0,
+    production.push({epoch:i < 0 ? 0 : 1, stamp:0, credits:2, pulls:0, handedOff:0,
       dma:{published:0, fresh:0, dropped:0}, stream:{published:0, fresh:0, dropped:0}});
   }
   return {start:0.875, ack, seconds, live, measurements:[raw,buffered], production, packets:[], intervals:[]};
@@ -104,6 +104,63 @@ test('straddling activity and an unbracketed tail cannot prove producer starvati
   assert.equal(bins.dry, 50);
   assert.equal(bins.bracketed, 49);
   assert.equal(bins.noPull, 47);
+});
+
+test('only one unchanged transition serial can establish stage residence', () => {
+  const data = fixture();
+  data.production[1].stamp = 17; // waitSlot
+  data.production[2].stamp = 17;
+  data.production[3].stamp = 33; // same label after progress
+  data.production[4].stamp = null;
+  data.production[5].stamp = 54; // present
+  data.production[6].stamp = 54;
+  Object.assign(data.measurements[0].records[1], {played:32, flags:SHORTAGE});
+  const {all, shortage} = deliveryReport(data, audioCoverage).firstFive.framesByStage;
+  assert.equal(all.waitSlot, 128);
+  assert.equal(all.present, 128);
+  assert.equal(all.unknown, 4 * 128);
+  assert.equal(all.outside, 240000 - 6 * 128);
+  assert.equal(shortage.waitSlot, 96);
+  assert.equal(shortage.unknown, all.unknown);
+  assert.equal(Object.values(shortage).reduce((a,b) => a+b), 240000 - 32);
+});
+
+test('a freed field slot is distinct from waiting behind two outstanding fields', () => {
+  const data = fixture();
+  for (const sample of data.production.slice(1)) sample.stamp = 17;
+  for (const sample of data.production.slice(4)) sample.credits = 1;
+  for (const sample of data.production.slice(9)) sample.credits = 0;
+  const {all} = deliveryReport(data, audioCoverage).firstFive.framesByStage;
+  assert.equal(all.waitSlot, 2 * 128);
+  assert.equal(all.unknown, 128);
+  assert.equal(all.slotOpen, 240000 - 3 * 128);
+  data.production[10].credits = 2;
+  assert.throws(() => deliveryReport(data, audioCoverage), /delivery-records/);
+});
+
+test('dry no-pull frames are split at bin boundaries by input activity', () => {
+  const data = fixture();
+  for (const sample of data.production.slice(1)) sample.stamp = 18; // padsProxy
+  for (const sample of data.production.slice(8)) sample.dma.published = 1;
+  for (const sample of data.production.slice(90)) sample.pulls = 1;
+  data.live.records.pop(); // no final observation to close the last bin
+  const {bins, framesByStage:f} = deliveryReport(data, audioCoverage).firstFive;
+  assert.equal(bins.noPull, 48);
+  assert.equal(f.noPullWithInput.padsProxy, 4800);
+  assert.equal(f.noPullWithoutInput.padsProxy, 47 * 4800);
+  assert.equal(f.all.unknown, 128);
+  assert.equal(f.shortage.unknown, 128);
+});
+
+test('a single publication across a bin edge cannot count as two confirmed inputs', () => {
+  const data = fixture();
+  // The first boundary falls halfway between the samples at 4736 and 4864.
+  for (const sample of data.production.slice(39)) sample.dma.published = 1;
+  for (const sample of data.production.slice(80)) sample.stream.dropped = 1;
+  const {framesByStage:f} = deliveryReport(data, audioCoverage).firstFive;
+  assert.equal(f.noPullBoundary.outside, 2 * 4800);
+  assert.equal(f.noPullWithInput.outside, 4800);
+  assert.equal(f.noPullWithoutInput.outside, 47 * 4800);
 });
 
 test('the render ramp encodes time independently at both ends of a quantum', () => {

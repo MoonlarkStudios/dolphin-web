@@ -21,6 +21,7 @@
 #endif
 #ifdef DOLPHIN_AUDIO_PRODUCTION
 #include "audio-production.h"
+using audio_production::Stage;
 #endif
 
 namespace {
@@ -106,6 +107,9 @@ void unloaded(dolphin_status status) {
 }
 
 void update_pads() {
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+  const audio_production::ReturnTo back{audio_production::enter(Stage::pads)};
+#endif
   poll();
   // In SetPadState bit order. Right shoulder maps to GameCube Z and
   // triggers map to the analog L/R buttons with a digital end stop.
@@ -165,6 +169,9 @@ void present() {
 }
 
 void mix_audio() {
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+  audio_production::enter(Stage::demand);
+#endif
   // Rational accumulation prevents long-term drift at 60000/1001 fields/s.
   const unsigned numerator = pal ? 50 : 60000;
   sample_remainder += sample_rate * (pal ? 1 : 1001);
@@ -213,7 +220,13 @@ bool frontend(Callback callback) {
 }
 
 bool output(RunTimer& timer) {
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+  audio_production::enter(Stage::outputProxy);
+#endif
   return frontend([&] {
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+    const audio_production::ReturnTo back{audio_production::enter(Stage::present)};
+#endif
     present();
     timer.mark(profile.video);
     mix_audio();
@@ -317,12 +330,18 @@ extern "C" int DolphinWeb_AttachFrontend(const core_frontend* frontend) {
 }
 
 ENTRY void retro_run() {
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+  const audio_production::ReturnTo finish{Stage::outside};
+#endif
   if (!DolphinWeb_Ready()) return;
   if (!poll || !input || !video || (!batch && !sample)) {
     shutdown("Missing frontend callbacks");
     return;
   }
   RunTimer timer;
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+  audio_production::enter(direct_video ? Stage::waitSlot : Stage::sync);
+#endif
   if (direct_video) {
     // A slow field can be followed by a short duplicate. Let the second
     // run without blocking the browser at the first boundary. The engine
@@ -340,8 +359,14 @@ ENTRY void retro_run() {
     }
     if (profile.active && was_full) ++profile.full;
     timer.mark(profile.queue);
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+    audio_production::enter(Stage::padsProxy);
+#endif
     if (!frontend(update_pads) || failed) return;
     timer.mark(profile.pads);
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+    audio_production::enter(Stage::sync);
+#endif
     const auto result = dolphin_engine_continue();
     if (result == DOLPHIN_OK) {
       if (profile.active) ++profile.continued;
@@ -362,10 +387,16 @@ ENTRY void retro_run() {
     if (failed) return;
   }
   const auto start_field = [] {
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+    audio_production::enter(Stage::resume);
+#endif
     if (dolphin_engine_start() != DOLPHIN_OK) {
       shutdown("CPU was not stopped before field start");
       return false;
     }
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+    if (!webgpu) audio_production::enter(Stage::sync);
+#endif
     return true;
   };
   // Software needs this field's CPU framebuffer synchronously. Both WebGPU

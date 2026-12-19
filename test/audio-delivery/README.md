@@ -98,7 +98,7 @@ Never interpolate across a missing quantum.
 - `bins.dry` counts whole 100 ms intervals with no packet arrival, no
   listener signal and zero delivered frames from either worklet. Only
   `bracketed` dry intervals have counter observations on both sides.
-  `noPull` counts those without even a demand check and `noHandoff`
+  `noPull` counts those without a completed demand check and `noHandoff`
   those with no frames sent to Libretro. `noFresh` means neither FIFO
   consumed a new input window. `noDma`, `noStream` and `noInput` require
   unchanged publication and overflow counts in the named FIFO or both.
@@ -110,3 +110,40 @@ input. Investigate field scheduling when new windows arrive but no frames
 reach Libretro. Investigate transport when ready packets reach a worklet
 through gaps in the live signal. Confirm any result with a repeat pass
 and a production-rate control before changing the player.
+
+## Where the worker waits
+
+The production probe also samples the Libretro worker stage. Each
+transition advances a serial, even on return from a synchronous browser
+callback. Two reads surround the mixer counters and the engine's field
+credits. The observer only reads shared memory. It never calls the engine.
+
+`framesByStage` reports render frames at 48 kHz. Divide by 48 for
+milliseconds. `all` covers the window. `shortage` covers the missing
+suffix of each immediate-consumer quantum after reset. Three further
+groups partition fully bracketed dry bins without a completed demand
+check. `noPullWithInput` requires a publication or overflow between
+samples inside the bin. `noPullWithoutInput` requires no change even
+across the surrounding samples. `noPullBoundary` retains activity seen
+only across a bin edge. Activity alone cannot establish that a full
+packet of fresh audio was available.
+
+| Label | Observation |
+| --- | --- |
+| `outside` | Between instrumented runs, including host scheduling |
+| `waitSlot` | In field admission with both field credits outstanding |
+| `slotOpen` | Still in admission with at least one credit free |
+| `padsProxy`, `outputProxy` | Browser dispatch and return around input or output |
+| `pads`, `sync` | Input callback or engine continuation and drain |
+| `present` | Libretro video callback, including the direct renderer's placeholder |
+| `demand`, `mix`, `handoff` | Demand check, mixer execution or audio callback |
+| `resume` | Starting a stopped guest |
+| `unknown` | Transition, slot release or missing closing observation |
+
+Charge a quantum only when its two observations agree on the full
+stamp. In admission the worker cannot grant another credit, so a change
+from full to available makes that quantum uncertain. Split a quantum
+at a bin boundary without counting any frame twice. These durations
+estimate where progress stopped on the render clock. A descheduled
+thread stays in its previous stage. A full slot cannot by itself
+distinguish compilation, CPU execution and GPU backpressure.
