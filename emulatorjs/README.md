@@ -96,11 +96,15 @@ run. Memory cards, checkpoints and the stop acknowledgement are unchanged.
 ### Graphics FIFO replacement
 
 A game can stop GPU reads, replace the graphics FIFO and immediately
-resume in the middle of a command. Before a guest control write turns
-reads off, the [shared Dolphin core](patches/CommandProcessor.cpp.patch)
+resume in the middle of a command. On the first read disable after FIFO
+activity, the [shared Dolphin core](patches/CommandProcessor.cpp.patch)
 gives the asynchronous GPU thread one chance to consume queued bursts.
-The [wait](../platform/fifo-read-disable.h) requests at most 5 ms in
-50 µs slices. Browser scheduling can delay a wake beyond that budget.
+An empty setup write preserves this opportunity. A completed handoff,
+an interrupted wait, or a state load retires it until the next boot.
+
+The [wait](../platform/fifo-read-disable.h) requests at most 16 ms in
+50 µs slices. The first active handoff can occur late in a game.
+Browser scheduling can delay a wake beyond that budget.
 Work already in flight still uses Dolphin’s separate ownership barrier
 after reads turn off, even if this optional wait expires.
 
@@ -131,7 +135,7 @@ updating glslang.
 ### Stage a versioned local player package
 
 After the normal build, run `npm run bundle:emulatorjs` in the project root.
-This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-11/`.
+This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-12/`.
 Pass `-- /path/to/new-directory` to select another empty destination path.
 The output directory must not exist. The same frontend asset map backs the
 standalone demo server and the package. The embedding player owns the HTML,

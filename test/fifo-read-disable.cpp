@@ -25,7 +25,7 @@ struct Handoff
         [&](auto delay) {
           assert(delay == 50us);
           ++sleeps;
-          assert(sleeps <= 100);
+          assert(sleeps <= 320);
           step();
         });
   }
@@ -65,12 +65,12 @@ int main()
 
   Handoff stalled;
   stalled.Run([] {});
-  assert(stalled.wakes == 1 && stalled.sleeps == 100);
+  assert(stalled.wakes == 1 && stalled.sleeps == 320);
 
   Handoff late;
   late.Run([&] {
     late.elapsed += 2ms;
     late.bytes -= 32;
   });
-  assert(late.sleeps == 3 && late.wakes == 1);
+  assert(late.sleeps == 8 && late.wakes == 1);
 }

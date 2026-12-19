@@ -2,7 +2,9 @@
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   option(DOLPHIN_WEB_BUILD_PROBES "Register instrumented comparison targets" OFF)
   # Every translation unit must see the same Mixer and FifoManager definitions.
-  include_directories(BEFORE "${RETRO_ROOT}/emulatorjs-build/guest/include")
+  # Change the include root when adding a shadowed header. Ninja otherwise
+  # keeps objects whose depfiles still point at the old upstream definition.
+  include_directories(BEFORE "${RETRO_ROOT}/emulatorjs-build/guest/headers")
   # Keep compiler options and link dependencies on the original target.
   # Only the pinned, staged copy of the selected source is compiled.
   function(replace_guest_source target pattern)

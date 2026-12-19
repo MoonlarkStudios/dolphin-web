@@ -3,6 +3,7 @@
 #include "VideoCommon/CommandProcessor.h"
 
 #include <cassert>
+#include <optional>
 #include <string>
 
 using CommandProcessor::UCPCtrlReg;
@@ -33,6 +34,10 @@ struct FifoManager
   std::atomic<int> m_savestate_pauses{0};
   bool dual = true, running = true, deterministic = false, sync = false, breakpoint = false;
   std::string events;
+  std::optional<u64> m_boot_gpu_chunks{17};
+  std::atomic<bool> m_chunk_active{false};
+  u64 consumed = 17;
+  u64 GpuChunksConsumed() const { return consumed; }
 
   FifoManager()
   {
@@ -83,7 +88,17 @@ int main()
   Write(normal, 0);
   Write(normal, 1);
   Write(normal, 1);
-  assert(normal.events == "runrunrun");
+  Write(normal, 0);
+  assert(normal.events == "runrunrunsync barrier run");
+
+  FifoManager setup;
+  setup.cp.m_fifo.CPReadWriteDistance = 0;
+  Write(setup, 0);
+  Write(setup, 1);
+  setup.cp.m_fifo.CPReadWriteDistance = 32;
+  setup.events.clear();
+  Write(setup, 0);
+  assert(setup.events == "wake sync barrier run");
 
   FifoManager abort;
   abort.cp.ResetFifo();
@@ -94,6 +109,7 @@ int main()
     configure(system);
     Write(system, 0);
     assert(system.events == "sync barrier run");
+    assert(!system.m_boot_gpu_chunks);
   };
   skip([](auto& s) { s.dual = false; });
   skip([](auto& s) { s.deterministic = true; });
@@ -103,6 +119,14 @@ int main()
   skip([](auto& s) { s.m_savestate_pauses = 1; });
   skip([](auto& s) { s.cp.interrupt = true; });
   skip([](auto& s) { s.breakpoint = true; });
-  skip([](auto& s) { s.cp.m_fifo.CPReadWriteDistance = 0; });
+  skip([](auto& s) { s.m_boot_gpu_chunks.reset(); });
+  skip([](auto& s) {
+    s.cp.m_fifo.CPReadWriteDistance = 0;
+    ++s.consumed;
+  });
+  skip([](auto& s) {
+    s.cp.m_fifo.CPReadWriteDistance = 0;
+    s.m_chunk_active = true;
+  });
   skip([](auto& s) { s.cp.m_fifo.CPReadWriteDistance = 33; });
 }

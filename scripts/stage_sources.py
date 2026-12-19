@@ -96,8 +96,8 @@ def stage_sources(root, source, out, group):
             name = Path(path).name
             target = out / {
                 'upstream-discio-worker.js': 'replay-base.js',
-                'Mixer.h': 'include/AudioCommon/Mixer.h',
-                'Fifo.h': 'include/VideoCommon/Fifo.h',
+                'Mixer.h': 'headers/AudioCommon/Mixer.h',
+                'Fifo.h': 'headers/VideoCommon/Fifo.h',
             }.get(name, name)
             target.parent.mkdir(parents=True, exist_ok=True)
             data = (scratch / name).read_bytes()

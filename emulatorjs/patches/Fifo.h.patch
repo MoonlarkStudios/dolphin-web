@@ -3,12 +3,18 @@
 # Expose the pre-disable handoff separately from the active chunk barrier.
 --- a/Fifo.h
 +++ b/Fifo.h
-@@ -59,6 +59,8 @@
-   // Returns whether the pause counted; only a counted pause is resumed.
+@@ -60,4 +60,6 @@
    bool PauseForSavestate();
    void ResumeAfterSavestate(bool counted);
 +  // CPU thread, only on the falling edge of GP reads in a guest CTRL write.
 +  void CatchUpBeforeReadDisable();
    // GP reads just turned off by the CPU (GXSetGPFifo and the like, before it
    // rewrites the FIFO pointers): returns once the chunk the GPU loop was
-   // decoding, if any, has stored its read pointer and distance (patch 0116).
+@@ -149,4 +151,7 @@
+   bool m_use_deterministic_gpu_thread = false;
+   std::atomic<u64> m_gpu_chunks_consumed{0};
++  // Host scheduling only. Armed at init and retired by the first active
++  // FIFO handoff on the CPU thread, or by a state load while paused.
++  std::optional<u64> m_boot_gpu_chunks;
+
+   CoreTiming::EventType* m_event_sync_gpu = nullptr;

@@ -64,15 +64,15 @@ test('source checks write nothing and native and browser patches only publish th
   assert.deepEqual(readdirSync(join(out, 'guest')).sort(),
     ['CachedInterpreter.cpp', 'CommandProcessor.cpp', 'Fifo.cpp', 'Mixer.cpp', 'PixelEngine.cpp',
       'SpvTools.cpp', 'VideoInterface.cpp',
-      'WebGPUCommandStream.cpp', 'dolphin_web_core.cpp', 'dolphin_web_discio.cpp', 'include']);
+      'WebGPUCommandStream.cpp', 'dolphin_web_core.cpp', 'dolphin_web_discio.cpp', 'headers']);
   const verified = stage('verify');
   assert.equal(verified.status, 0, verified.stderr);
   for (const [name, input] of Object.entries(inputs)) {
     const target = name === 'upstream-discio-worker.js' ? 'replay-base.js' : name;
     const prefix = name === 'extract7z.js' ? 'preamble=' : '';
     assert.equal(readFileSync(input, 'utf8'), prefix + 'before\n');
-    const dir = name === 'Mixer.h' ? join(out, 'guest/include/AudioCommon') :
-      name === 'Fifo.h' ? join(out, 'guest/include/VideoCommon') :
+    const dir = name === 'Mixer.h' ? join(out, 'guest/headers/AudioCommon') :
+      name === 'Fifo.h' ? join(out, 'guest/headers/VideoCommon') :
       name.endsWith('.cpp') ? join(out, 'guest') : out;
     assert.equal(readFileSync(join(dir, target), 'utf8'), prefix + 'after\n');
   }

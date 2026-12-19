@@ -21,7 +21,7 @@ template <typename Pending, typename Wake, typename Now, typename Sleep>
 void CatchUpBeforeReadDisable(Pending pending, Wake wake, Now now, Sleep sleep)
 {
   using namespace std::chrono_literals;
-  constexpr auto budget = 5ms;
+  constexpr auto budget = 16ms;
   constexpr auto slice = 50us;
   if (!pending())
     return;
