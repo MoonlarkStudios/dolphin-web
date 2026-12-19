@@ -8,7 +8,7 @@ export async function checkFunctionCap({core, pc, state, compare, compile, insta
   const {regionHash} = await upstream('src/aot-plan.js');
   const caller = pc + 0x40000, entry = caller + 0x1000, exit = entry + 0x1000;
   const blocks = 24;
-  const {words, end} = assemble(entry, [
+  const {words, end, labels} = assemble(entry, [
     ...Array.from({length:blocks}, () => [asm.addi(3, 3, 1), asm.cmplwi(3, 0xffff),
       (at, labels) => asm.beq(at, labels.done)]).flat(),
     'done', 0xfc22182a, asm.blr() // fadd, return into the caller's module
@@ -37,12 +37,25 @@ export async function checkFunctionCap({core, pc, state, compare, compile, insta
   install({bytes, entries, members:[{ranges, hash}]});
   install(compile([asm.bl(caller, entry), asm.addi(3, 3, 1), asm.b(caller + 8, exit)], caller, core, true));
 
-  // Every conditional falls through. A single live dispatch must traverse
-  // all fragments, execute the floating-point tail and resume the caller.
-  const before = core.regionChainStats().chained;
-  compare(state(0x900), words.length + 3, () => assert.equal(core.dispatchRegion(), 1), 1000, caller);
-  assert.equal(core.pc(), exit);
-  assert.equal(core.regionChainStats().chained, before + 1);
+  // One live dispatch must execute the floating-point tail and resume the caller.
+  function dispatch(initial, steps) {
+    const before = core.regionChainStats().chained;
+    compare(initial, steps, () => assert.equal(core.dispatchRegion(), 1), 1000, caller);
+    assert.equal(core.pc(), exit);
+    assert.equal(core.regionChainStats().chained, before + 1);
+  }
+  dispatch(state(0x900), words.length + 3); // fall through every test block
+
+  // Force a taken branch across a fragment boundary even if the translator
+  // placed the common tail in the entry fragment. Each test block adds one.
+  const tail = fragments.find(f => f.entries.includes(labels.done));
+  assert.ok(tail);
+  const branch = fragments.find(f => f !== tail).entry;
+  const through = (branch - entry) / 12 + 1;
+  assert.ok(Number.isInteger(through) && through > 0 && through < blocks);
+  const taken = state(0x900);
+  taken[3] = 0xffff - through;
+  dispatch(taken, through * 3 + 2 + 3); // test blocks, tail, caller
 
   // A changed continuation invalidates the whole callee, including its entry.
   const changed = fragments.at(-1).entry;
