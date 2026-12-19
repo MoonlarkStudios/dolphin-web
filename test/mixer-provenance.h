@@ -99,6 +99,7 @@ public:
   uint32_t read(unsigned metric) const {
     return metric < metric_count ? counts[metric].load(std::memory_order_relaxed) : UINT32_MAX;
   }
+  const auto* counters() const { return counts.data(); }
 };
 
 inline std::array<Fifo, 2> fifos;

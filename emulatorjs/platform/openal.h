@@ -12,6 +12,10 @@ static struct {
 } audio_stats;
 static browser_audio_clock audio_clock;
 
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+static unsigned packet_errors;
+#endif
+
 #ifdef DOLPHIN_GUEST_REFILL
 // Only the dedicated worker probes expose this switch. The harness sets
 // the policy on the browser thread before requesting the replay restore.
@@ -182,14 +186,25 @@ unsigned Browser_AudioDemand(unsigned nominal, int source_rate)
 
 const char *Browser_AudioStats(void)
 {
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+   static char json[384];
+#else
    static char json[256];
+#endif
    snprintf(json, sizeof(json),
          "{"
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+         "\"capacity\":%u,\"partial\":%u,\"packetErrors\":%u,"
+#endif
 #ifdef DOLPHIN_GUEST_REFILL
          "\"lowWater\":%s,\"boosts\":%u,"
 #endif
          "\"submitted\":%u,\"rejected\":%u,\"suspended\":%u,\"restarts\":%u,"
          "\"resets\":%u,\"added\":%u,\"trimmed\":%u,\"limited\":%u,\"refills\":%u,\"rate\":%d}",
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+         browser_output ? (unsigned)(browser_output->num_buffers * OPENAL_BUFSIZE / 4) : 0,
+         browser_output ? (unsigned)(browser_output->tmpbuf_ptr / 4) : 0, packet_errors,
+#endif
 #ifdef DOLPHIN_GUEST_REFILL
          low_water ? "true" : "false", boosts,
 #endif

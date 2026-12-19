@@ -32,6 +32,7 @@
     "test:region-continue": "node test/region-fe-oracle.mjs --continue && node test/region-fe-oracle.mjs --continue --no-fprf",
     "test:region-unmatched": "node test/region-fe-oracle.mjs --unmatched && node test/region-fe-oracle.mjs --unmatched --no-fprf",
     "build:desktop": "python3 -B test/desktop/build.py",
+    "build:audio-production": "python3 -B scripts/build-emulatorjs.py --audio-production && node test/audio-delivery/package.mjs",
     "build:guest-profile": "python3 -B scripts/build-emulatorjs.py --guest-profile && node scripts/package-emulatorjs.mjs --guest-profile",
     "build:guest-fast": "python3 -B scripts/build-emulatorjs.py --guest-profile --fast && node scripts/package-emulatorjs.mjs --guest-profile --fast",
     "build:guest-codegen": "python3 -B scripts/build-emulatorjs.py --guest-profile --codegen && node scripts/package-emulatorjs.mjs --guest-profile --codegen",

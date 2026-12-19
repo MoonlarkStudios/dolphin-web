@@ -19,6 +19,9 @@
 #ifdef DOLPHIN_GUEST_SERVICE
 #include "worker-service.h"
 #endif
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+#include "audio-production.h"
+#endif
 
 namespace {
 constexpr unsigned max_width = 720, max_height = 576;
@@ -172,6 +175,9 @@ void mix_audio() {
 #else
   const unsigned frames = host.audio_frames ? host.audio_frames(nominal) : nominal;
 #endif
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+  audio_production::request(frames);
+#endif
   if (!frames) return;
   static std::array<int16_t, 4096 * 2> pcm;
   uint32_t mixed;
@@ -180,10 +186,20 @@ void mix_audio() {
     return;
   }
   std::fill(pcm.data() + mixed * 2, pcm.data() + frames * 2, 0);
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+  audio_production::handoff(frames, mixed);
+#endif
   if (batch) {
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+    audio_production::accept(batch(pcm.data(), frames));
+#else
     batch(pcm.data(), frames);
+#endif
   } else {
     for (unsigned i = 0; i < frames; ++i) sample(pcm[2*i], pcm[2*i+1]);
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+    audio_production::accept(frames);
+#endif
   }
 }
 
@@ -214,6 +230,10 @@ bool output(RunTimer& timer) {
 #ifdef DOLPHIN_GUEST_SERVICE
 ENTRY int DolphinGuestService(int mode) { return worker_service::request(mode); }
 ENTRY const char* DolphinGuestServiceStats() { return worker_service::report(); }
+#endif
+
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+ENTRY const void* DolphinGuestAudioProduction() { return audio_production::words.data(); }
 #endif
 
 ENTRY unsigned retro_api_version() { return RETRO_API_VERSION; }
@@ -446,6 +466,9 @@ ENTRY bool retro_unserialize(const void* data, size_t size) {
   if (!accepted(dolphin_engine_load(payload, header.length))) return false;
 #ifdef DOLPHIN_GUEST_SERVICE
   worker_service::restore();
+#endif
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+  audio_production::restore();
 #endif
   // The frontend clock continues across a rewind. Preserve the fractional
   // output sample and discard any duplicate image from the previous timeline.

@@ -114,10 +114,22 @@ set_source_files_properties(${vi_probe} PROPERTIES GENERATED TRUE)
 target_sources(dolphin_browser_region-unmatched PRIVATE ${vi_probe})
 add_dispatch_probe(region-audio DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=1
   DOLPHIN_GUEST_REGION_FE=1 DOLPHIN_GUEST_MIXER=1)
-# Only the provenance probe substitutes the instrumented mixer for the archive member.
+# Only provenance probes substitute the instrumented mixer for the archive member.
 set(mixer_probe "${guest}/Mixer.cpp")
 set_source_files_properties("${mixer_probe}" PROPERTIES GENERATED TRUE)
 target_sources(dolphin_browser_region-audio PRIVATE "${mixer_probe}")
+
+# Match the regular region worker, including its staged interpreter and
+# compile options, without bringing in the other guest profiling hooks.
+add_retroarch(dolphin_audio_worker "${RETRO_ROOT}/libretro-build/audio-production"
+  "${out}/audio-production.rsp" "${entrypoint}" "${interpreter}" "${mixer_probe}" ${sources})
+foreach(property IN ITEMS COMPILE_DEFINITIONS COMPILE_OPTIONS INCLUDE_DIRECTORIES)
+  get_target_property(regular dolphin_emulatorjs ${property})
+  set_property(TARGET dolphin_audio_worker PROPERTY ${property} "${regular}")
+endforeach()
+target_compile_definitions(dolphin_audio_worker PRIVATE DOLPHIN_AUDIO_PRODUCTION=1 DOLPHIN_GUEST_MIXER=1)
+target_include_directories(dolphin_audio_worker PRIVATE "${RETRO_ROOT}/test")
+
 # Change one thing at a time against the combined dispatch and exit control.
 add_dispatch_probe(masked DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_FP_GUARD)
 add_dispatch_probe(lookup DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_FAST_LOOKUP=1)

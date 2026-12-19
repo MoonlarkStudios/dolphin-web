@@ -124,3 +124,6 @@ jobs:
           export PATH="$DOLPHIN_SOURCE/.tools/python/bin:$DOLPHIN_SOURCE/.tools/emsdk/upstream/emscripten:$PATH"
           cmake --build libretro-build/cmake --parallel "$JOBS" --target dolphin_split_worker
           node test/region-split/package.mjs
+      - name: Link and inspect the opt-in audio production worker
+        if: inputs.differential
+        run: npm run build:audio-production
