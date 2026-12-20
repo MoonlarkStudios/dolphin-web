@@ -116,17 +116,16 @@ add_dispatch_probe(region-audio DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=
   DOLPHIN_GUEST_REGION_FE=1 DOLPHIN_GUEST_MIXER=1)
 # Only provenance probes substitute the instrumented mixer for the archive member.
 set(mixer_probe "${guest}/Mixer.cpp")
-# Staged before configure. Marking it GENERATED makes the archive depend
-# on every probe that also compiles Mixer.cpp, including their custom commands.
 target_sources(dolphin_browser_region-audio PRIVATE "${mixer_probe}")
 
-# Keep the three phase-marked translation units local to the audio probe.
-# Like the mixer, these resolve ahead of the normal core archive members.
+# Stage phase sampling and rewind policy in the probe alone. These objects
+# resolve ahead of the normal core archive members. The inputs already exist
+# before configure. Marking them GENERATED could create a dependency cycle.
 function(add_audio_probe)
   set(dir "libretro-build/audio-production/guest")
-  set(patch "${RETRO_ROOT}/test/audio-guest.patch")
+  set(patches "${RETRO_ROOT}/test/audio-guest.patch" "${RETRO_ROOT}/test/audio-mixer.patch")
   get_target_property(core_dir core SOURCE_DIR)
-  set(inputs "${interpreter}" "${guest}/Fifo.cpp" "${core_dir}/CoreTiming.cpp")
+  set(inputs "${interpreter}" "${guest}/Fifo.cpp" "${core_dir}/CoreTiming.cpp" "${mixer_probe}")
   set(probes "")
   foreach(input IN LISTS inputs)
     get_filename_component(name "${input}" NAME)
@@ -135,10 +134,10 @@ function(add_audio_probe)
   add_custom_command(OUTPUT ${probes}
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
     COMMAND "${CMAKE_COMMAND}" -E copy ${inputs} "${dir}"
-    COMMAND git apply --no-index --whitespace=error-all "--directory=${dir}" "${patch}"
-    DEPENDS ${inputs} "${patch}" WORKING_DIRECTORY "${RETRO_ROOT}" VERBATIM)
+    COMMAND git apply --no-index --whitespace=error-all "--directory=${dir}" ${patches}
+    DEPENDS ${inputs} ${patches} WORKING_DIRECTORY "${RETRO_ROOT}" VERBATIM)
   add_retroarch(dolphin_audio_worker "${RETRO_ROOT}/libretro-build/audio-production"
-    "${out}/audio-production.rsp" "${entrypoint}" ${probes} "${mixer_probe}" ${sources})
+    "${out}/audio-production.rsp" "${entrypoint}" ${probes} ${sources})
   foreach(property IN ITEMS COMPILE_DEFINITIONS COMPILE_OPTIONS INCLUDE_DIRECTORIES)
     get_target_property(regular dolphin_emulatorjs ${property})
     set_property(TARGET dolphin_audio_worker PROPERTY ${property} "${regular}")

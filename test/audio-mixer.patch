@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only for the audio probe and its native test, after normal source staging.
+--- a/Mixer.cpp
++++ b/Mixer.cpp
+@@ -633,5 +633,13 @@
+     // Only fill gaps when running to prevent stutter on pause.
+     const bool is_running = Core::GetState(Core::System::GetInstance()) == Core::State::Running;
+-    if (m_mixer->m_config_fill_audio_gaps && is_running)
++    const bool fill = m_mixer->m_config_fill_audio_gaps && is_running;
++    const std::size_t gap = std::max<std::size_t>(2, granule_queue_size >> 1) - 1;
++    if (fill && probe && !probe->allow_rewind(tail, gap))
++    {
++      // Copy this last window once, leaving next_tail at the acquired head.
++      m_queue_fading.store(false, std::memory_order_relaxed);
++      m_queue_looping.store(false, std::memory_order_relaxed);
++    }
++    else if (fill)
+     {
+ #ifdef __EMSCRIPTEN__
+@@ -641,4 +649,3 @@
+       // Jump the playhead to half the queue size behind the head.
+       // This provides smoother audio playback than suddenly stopping.
+-      const std::size_t gap = std::max<std::size_t>(2, granule_queue_size >> 1) - 1;
+       next_tail = (head - gap) & GRANULE_QUEUE_MASK;
