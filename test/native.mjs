@@ -33,6 +33,8 @@ test('WebGPU command slots retain descriptors until consumed, including across w
   t => runFixture(t, 'webgpu-command-slot'));
 test('mixer distinguishes fresh input, rewinds and stale slots across restores',
   t => runFixture(t, 'mixer-provenance', ['-pthread']));
+test('guest audio stages preserve slice progress and exclude other threads',
+  t => runFixture(t, 'audio-guest', ['-pthread']));
 test('audio probe separates guest production, padding and partial frontend acceptance across restores',
   t => runFixture(t, 'audio-production'));
 test('worker audio advances only fresh input between admission slices',

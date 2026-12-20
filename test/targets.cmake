@@ -116,20 +116,38 @@ add_dispatch_probe(region-audio DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=
   DOLPHIN_GUEST_REGION_FE=1 DOLPHIN_GUEST_MIXER=1)
 # Only provenance probes substitute the instrumented mixer for the archive member.
 set(mixer_probe "${guest}/Mixer.cpp")
-set_source_files_properties("${mixer_probe}" PROPERTIES GENERATED TRUE)
+# Staged before configure. Marking it GENERATED makes the archive depend
+# on every probe that also compiles Mixer.cpp, including their custom commands.
 target_sources(dolphin_browser_region-audio PRIVATE "${mixer_probe}")
 
-# Match the regular region worker, including its staged interpreter and
-# compile options, without bringing in the other guest profiling hooks.
-add_retroarch(dolphin_audio_worker "${RETRO_ROOT}/libretro-build/audio-production"
-  "${out}/audio-production.rsp" "${entrypoint}" "${interpreter}" "${mixer_probe}" ${sources})
-foreach(property IN ITEMS COMPILE_DEFINITIONS COMPILE_OPTIONS INCLUDE_DIRECTORIES)
-  get_target_property(regular dolphin_emulatorjs ${property})
-  set_property(TARGET dolphin_audio_worker PROPERTY ${property} "${regular}")
-endforeach()
-target_compile_definitions(dolphin_audio_worker PRIVATE
-  DOLPHIN_AUDIO_PRODUCTION=1 DOLPHIN_GUEST_MIXER=1 DOLPHIN_GUEST_SERVICE=1)
-target_include_directories(dolphin_audio_worker PRIVATE "${RETRO_ROOT}/test")
+# Keep the three phase-marked translation units local to the audio probe.
+# Like the mixer, these resolve ahead of the normal core archive members.
+function(add_audio_probe)
+  set(dir "libretro-build/audio-production/guest")
+  set(patch "${RETRO_ROOT}/test/audio-guest.patch")
+  get_target_property(core_dir core SOURCE_DIR)
+  set(inputs "${interpreter}" "${guest}/Fifo.cpp" "${core_dir}/CoreTiming.cpp")
+  set(probes "")
+  foreach(input IN LISTS inputs)
+    get_filename_component(name "${input}" NAME)
+    list(APPEND probes "${RETRO_ROOT}/${dir}/${name}")
+  endforeach()
+  add_custom_command(OUTPUT ${probes}
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
+    COMMAND "${CMAKE_COMMAND}" -E copy ${inputs} "${dir}"
+    COMMAND git apply --no-index --whitespace=error-all "--directory=${dir}" "${patch}"
+    DEPENDS ${inputs} "${patch}" WORKING_DIRECTORY "${RETRO_ROOT}" VERBATIM)
+  add_retroarch(dolphin_audio_worker "${RETRO_ROOT}/libretro-build/audio-production"
+    "${out}/audio-production.rsp" "${entrypoint}" ${probes} "${mixer_probe}" ${sources})
+  foreach(property IN ITEMS COMPILE_DEFINITIONS COMPILE_OPTIONS INCLUDE_DIRECTORIES)
+    get_target_property(regular dolphin_emulatorjs ${property})
+    set_property(TARGET dolphin_audio_worker PROPERTY ${property} "${regular}")
+  endforeach()
+  target_compile_definitions(dolphin_audio_worker PRIVATE
+    DOLPHIN_AUDIO_PRODUCTION=1 DOLPHIN_GUEST_MIXER=1 DOLPHIN_GUEST_SERVICE=1)
+  target_include_directories(dolphin_audio_worker PRIVATE "${RETRO_ROOT}/test" "${RETRO_ROOT}/platform")
+endfunction()
+add_audio_probe()
 
 # Change one thing at a time against the combined dispatch and exit control.
 add_dispatch_probe(masked DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_FP_GUARD)
