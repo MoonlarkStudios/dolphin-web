@@ -1,6 +1,9 @@
 # wasm-dolphin/vendor/dolphin/Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreter.cpp
 # SHA256 665cc25b66fb8e11ca82f3692626e0376cf60276454f29165a07b746ea4240ba
 # Shared execution and compiler changes. Profiling and differential hooks stay probe-only.
+# Helpers must halt on alignment faults before the generated RA update and any
+# following instruction. SingleStepInner handles DSI itself but leaves program
+# and alignment exceptions pending. Both oracles dispatch them at the fault PC.
 --- a/CachedInterpreter.cpp
 +++ b/CachedInterpreter.cpp
 @@ -5,4 +5,54 @@
@@ -224,6 +227,13 @@
 +#endif
    (void)state_ptr;
    Core::System::GetInstance().GetMMU().Write<u16>(value, address);
+@@ -1478,5 +1604,5 @@
+                                                    u32 current_pc, u32 downcount)
+ {
+-  if ((ppc_state.Exceptions & (EXCEPTION_DSI | EXCEPTION_PROGRAM)) == 0)
++  if ((ppc_state.Exceptions & (EXCEPTION_DSI | EXCEPTION_PROGRAM | EXCEPTION_ALIGNMENT)) == 0)
+     return false;
+
 @@ -1491,4 +1617,10 @@
                                                  u32 current_pc, u32 downcount)
  {
@@ -361,6 +371,13 @@
 +#endif
    auto& system = Core::System::GetInstance();
    auto& interpreter = system.GetInterpreter();
+@@ -2143,5 +2342,5 @@
+       CountSlowMemAccess(static_cast<u32>(kind));
+   }
+-  if ((ppc_state.Exceptions & (EXCEPTION_DSI | EXCEPTION_PROGRAM)) != 0)
++  if ((ppc_state.Exceptions & (EXCEPTION_DSI | EXCEPTION_PROGRAM | EXCEPTION_ALIGNMENT)) != 0)
+   {
+     ppc_state.pc = current_pc;
 @@ -2235,6 +2434,6 @@
  constexpr u32 WASM_IMPORT_INTERPRET_INDEX = 13;
  constexpr u32 WASM_IMPORT_FMA_INDEX = 15;
@@ -597,11 +614,11 @@
 +    EmitStateLoadU32(body, layout.fpscr_offset);
 +    EmitI32Const(body, FPSCR_ANY_E | FPSCR_FEX);
 +    body.push_back(0x71);
-+    // Preserve the helper's post-operation DSI and Program fault delivery.
++    // Preserve the helper's synchronous fault delivery.
 +    const auto& state = Core::System::GetInstance().GetPPCState();
 +    const auto base = reinterpret_cast<std::uintptr_t>(&state);
 +    EmitStateLoadU32(body, static_cast<u32>(reinterpret_cast<std::uintptr_t>(&state.Exceptions) - base));
-+    EmitI32Const(body, EXCEPTION_DSI | EXCEPTION_PROGRAM);
++    EmitI32Const(body, EXCEPTION_DSI | EXCEPTION_PROGRAM | EXCEPTION_ALIGNMENT);
 +    body.insert(body.end(), {0x71, 0x72, 0x45});  // masked faults | FPSCR bits, eqz
 +#ifdef DOLPHIN_GUEST_FP_FALLBACK
 +    // Close the typed if before the existing arithmetic branch.
@@ -1445,6 +1462,13 @@
 +#endif
    return sizeof(AnyCallback) + sizeof(operands);
  }
+@@ -11401,5 +12158,5 @@
+   operands.func(operands.interpreter, operands.inst);
+
+-  if ((ppc_state.Exceptions & (EXCEPTION_DSI | EXCEPTION_PROGRAM)) != 0)
++  if ((ppc_state.Exceptions & (EXCEPTION_DSI | EXCEPTION_PROGRAM | EXCEPTION_ALIGNMENT)) != 0)
+   {
+     ppc_state.pc = operands.current_pc;
 @@ -11479,4 +12236,8 @@
    {
  #ifdef __EMSCRIPTEN__
@@ -1514,6 +1538,13 @@
 +extern "C" DOLPHIN_WEB_PROBE_API double DolphinWeb_JitArmedStepForTest(double frame)
  {
    ApplyArmedWasmPolicyAt(static_cast<u64>(frame));
+@@ -14691,5 +15478,5 @@
+     interpreter.SingleStepInner();
+-    if (ppc.Exceptions & EXCEPTION_PROGRAM)
++    if (ppc.Exceptions & (EXCEPTION_PROGRAM | EXCEPTION_ALIGNMENT))
+     {
+       ppc.pc = pc;
+       system.GetPowerPC().CheckExceptions();
 @@ -14705,5 +15492,5 @@
  // returns the handle: 0 when the engine rejects the module. Lets a test prove
  // that a CompileError/LinkError is contained instead of killing the thread.
@@ -1913,6 +1944,13 @@
 +extern "C" DOLPHIN_WEB_PROBE_API int DolphinWeb_AotTestInterpretOne()
  {
    auto& system = Core::System::GetInstance();
+@@ -16148,5 +17087,5 @@
+   ppc.downcount -= system.GetInterpreter().SingleStepInner();
+-  if (ppc.Exceptions & EXCEPTION_PROGRAM)
++  if (ppc.Exceptions & (EXCEPTION_PROGRAM | EXCEPTION_ALIGNMENT))
+   {
+     ppc.pc = pc;
+     system.GetPowerPC().CheckExceptions();
 @@ -16158,9 +17097,9 @@
  // reaches them traps; the test then puts the stack pointer back.
  extern "C" void _emscripten_stack_restore(std::uintptr_t);
