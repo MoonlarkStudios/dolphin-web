@@ -30,10 +30,12 @@ test('a 72 Hz core can quit on a worker while the browser ticks or pauses', t =>
   for (const name of ['atomic', 'emscripten', 'threading', 'proxying'])
     writeFileSync(join(dir, 'emscripten', name + '.h'), '// Emulated by browser-loop.c\n');
   const exe = join(dir, 'browser-loop');
-  execFileSync('cc', ['-std=c11', '-pthread', '-Wall', '-Wextra', '-Werror',
-    '-I', dir, '-Ivendor/libretro-common/include', 'test/browser-loop.c', '-o', exe]);
-  execFileSync(exe, [], {timeout:5000});
-  execFileSync(exe, ['tick'], {timeout:5000});
+  for (const flags of [[], ['-DDOLPHIN_AUDIO_PRODUCTION', '-Itest']]) {
+    execFileSync('cc', ['-std=c11', '-pthread', '-Wall', '-Wextra', '-Werror', ...flags,
+      '-I', dir, '-Ivendor/libretro-common/include', 'test/browser-loop.c', '-o', exe]);
+    execFileSync(exe, [], {timeout:5000});
+    execFileSync(exe, ['tick'], {timeout:5000});
+  }
 });
 
 test('only an uncached, whole, local Dolphin response is handed to MEMFS by reference', async () => {

@@ -110,8 +110,10 @@ run(*frontend, 'frontend', 'CC=emcc', f'OBJDIR={objects}', cwd=ra)
 
 args = (out / 'frontend.rsp').read_text().split()
 for path in ['platform/loop.c', 'dolphin.c']:
-    obj = out / (Path(path).stem + '.o')
-    run(em / 'emcc', '-O3', '-pthread', '-Ivendor/libretro-common/include',
+    probe = options.audio_production and path == 'platform/loop.c'
+    obj = out / ('audio-loop.o' if probe else Path(path).stem + '.o')
+    flags = ['-DDOLPHIN_AUDIO_PRODUCTION', '-Itest'] if probe else []
+    run(em / 'emcc', '-O3', '-pthread', '-Ivendor/libretro-common/include', *flags,
         '-c', root / 'emulatorjs' / path, '-o', obj)
     args.append(str(obj))
 functions = [x.strip() for x in (out / 'exports.txt').read_text().split(',') if x.strip().startswith('_')]
