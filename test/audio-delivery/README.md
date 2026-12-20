@@ -148,6 +148,47 @@ estimate where progress stopped on the render clock. A descheduled
 thread stays in its previous stage. A full slot cannot by itself
 distinguish compilation, CPU execution and GPU backpressure.
 
+## Separate guest and worker activity
+
+Each group in `execution` partitions the corresponding `waitSlot` and `outside`
+frame counts above. The trace requires activity from both writers between
+arming and detach. A single interval can have no visible progress.
+
+- A full slot brackets one guest CPU stamp at each endpoint. `progress`
+  means the guest crossed a timing slice or changed phase. Otherwise the
+  label identifies the phase seen at both ends. `timing` includes slice
+  setup. Dispatch, region and Wasm block labels describe entry into a
+  chain that can include other code. Compilation includes retry work.
+  Installation includes revalidation. GPU waits cover selected CPU-side
+  synchronization calls. Any phase can include a descheduled thread.
+- Outside the core, stable worker stamps and tick counts distinguish an
+  empty queue from a posted tick during sleep or admission. One tick in
+  the RetroArch main loop includes the running iteration. Two include a
+  queued iteration. During return the tick count can fall as work finishes.
+  Transitions and ambiguous observations remain unknown.
+
+## Test a guarded mixer rewind
+
+Pair `worklet` with `guarded` using the same probe binary. Neither requests
+a sliced field wait or extra audio service.
+
+```sh
+ENDURANCE_AUDIO_DELIVERY=guarded node test/endurance.mjs > /private/guarded.jsonl
+```
+
+Only the first successful restore enables the requested guard. Each FIFO
+checks the last acquired window and the target's publication tag. When
+the rewind would include either startup window, unseeded history or a
+replaced target, it consumes the last window once and drains to the
+acquired head. A tag check cannot reserve a slot against later writes.
+With enough history the original repeat and fade still run.
+
+Compare `sinceRestore` for each FIFO through the last trusted sample,
+including reads before display acknowledgement. `withheld` and `allowed`
+count rewind decisions. A suppressed rewind can trade old sound for
+silence. Check fresh, replayed, stale, skipped and dropped windows
+alongside first signal, longest quiet span and transport shortages.
+
 ## Test a refill during field admission
 
 Use paired fresh launches with the same package, diagnostic archive,

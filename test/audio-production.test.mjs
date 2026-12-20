@@ -1,41 +1,39 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {createProduction, readProduction, sampleProduction, stageNames} from './audio-delivery/production.js';
+import {createProduction, observeWriters, readProduction, sampleProduction, stageNames} from './audio-delivery/production.js';
 import {createTimeline, readTimeline} from './audio-delivery/timeline.js';
 
 function fixture() {
-  const heap = new SharedArrayBuffer(128);
-  const main = new Uint32Array(heap, 20, 12);
-  main.set([2, 7, 5, 900, 850, 50, 900, 888, 68, 104, 0xfffffffa, 100]);
-  new Uint32Array(heap, 100, 1)[0] = 2;
-  new Uint32Array(heap, 68, 6).set([11, 12, 13, 14, 15, 16]);
-  new Uint32Array(heap, 104, 6).set([21, 22, 23, 24, 25, 26]);
+  const heap = new SharedArrayBuffer(256);
+  const main = new Uint32Array(heap, 20, 18);
+  main.set([3, 7, 5, 900, 850, 50, 900, 888, 96, 128, 0xfffffffa, 156, 160, 164, 168, 172, 180, 1]);
+  new Uint32Array(heap, 96, 6).set([11, 12, 13, 14, 15, 16]);
+  new Uint32Array(heap, 128, 6).set([21, 22, 23, 24, 25, 26]);
+  new Uint32Array(heap, 156, 8).set([2, 0x43, 1, 0x85, 3, 4, 5, 6]);
   return {heap, main};
 }
 
 test('validate shared storage, pointer extents, alignment, version and disjoint FIFO blocks', () => {
   const {heap, main} = fixture();
   assert.throws(() => createProduction(new ArrayBuffer(128), 20), /shared/);
-  for (const pointer of [0, -4, 21, 84, NaN, 2 ** 32])
+  for (const pointer of [0, -4, 21, 188, NaN, 2 ** 32])
     assert.throws(() => createProduction(heap, pointer), /address/);
   for (const size of [0, -1, 1.2, 2 ** 31])
     assert.throws(() => createProduction(heap, 20, size), /capacity/);
-  for (const [dma, stream] of [[0, 104], [68, 98], [68, 108], [64, 104], [68, 88], [68, 68]]) {
-    main.set([dma, stream], 8);
-    assert.throws(() => createProduction(heap, 20), /address|Overlapping/);
+  for (const index of [8, 9, 11, 12, 13, 14, 15, 16]) {
+    const original = main[index];
+    for (const pointer of [0, 93, 256, 64, 88, index === 8 ? 148 : 116, index === 15 ? 184 : 176]) {
+      main[index] = pointer;
+      assert.throws(() => createProduction(heap, 20), /address|Overlapping/);
+    }
+    main[index] = original;
   }
-  main.set([68, 104], 8);
-  for (const pointer of [0, 93, 128, 64, 88, 104]) {
-    main[11] = pointer;
-    assert.throws(() => createProduction(heap, 20), /address|Overlapping/);
-  }
-  main[11] = 100;
-  main[0] = 1;
+  main[0] = 2;
   assert.throws(() => createProduction(heap, 20), /version/);
 });
 
-test('the low nibble of each stable stamp indexes the native v2 stages', () => {
+test('the low nibble of each stable stamp indexes the native v3 stages', () => {
   const {heap, main} = fixture();
   const production = createProduction(heap, 20, 12);
   for (let i = 0; i < 12; ++i) {
@@ -46,18 +44,20 @@ test('the low nibble of each stable stamp indexes the native v2 stages', () => {
     ['outside', 'waitSlot', 'padsProxy', 'pads', 'sync', 'outputProxy', 'present', 'demand', 'mix', 'handoff', 'resume', 'serviceProxy']);
 });
 
-test('read field credits once between stage stamps and reject invalid values offline', t => {
+test('bracket guest activity with credits inside both stage stamps and reject invalid values offline', t => {
   const {heap, main} = fixture();
   const production = createProduction(heap, 20, 4);
   const load = Atomics.load, order = [];
   const hook = t.mock.method(Atomics, 'load', (view, index) => {
     if (view === production.main && index === 10) order.push('stage');
+    if (view === production.worker) order.push('worker');
     if (view === production.slot) order.push('credits');
+    if (view === production.guest) order.push('guest');
     return load(view, index);
   });
   sampleProduction(production);
   hook.mock.restore();
-  assert.deepEqual(order, ['stage', 'credits', 'stage']);
+  assert.deepEqual(order, ['stage', 'worker', 'credits', 'guest', 'credits', 'worker', 'stage']);
   const slot = new Uint32Array(heap, main[11], 1);
   for (const value of [1, 0]) {
     Atomics.store(slot, 0, value);
@@ -76,9 +76,9 @@ test('sample both live FIFOs and preserve prior records when the log fills', () 
   assert.deepEqual(readProduction(production), []);
   assert.ok(sampleProduction(clone));
   const first = {epoch:7, stamp:0xfffffffa, credits:2, pulls:5, requested:900,
-    mixed:850, padded:50, handedOff:900, accepted:888,
-    dma:{fresh:11, replayed:12, stale:13, skipped:14, published:15, dropped:16},
-    stream:{fresh:21, replayed:22, stale:23, skipped:24, published:25, dropped:26}};
+    mixed:850, padded:50, handedOff:900, accepted:888, worker:0x43, ticks:1, guest:0x85, guarded:true,
+    dma:{fresh:11, replayed:12, stale:13, skipped:14, published:15, dropped:16, withheld:3, allowed:4},
+    stream:{fresh:21, replayed:22, stale:23, skipped:24, published:25, dropped:26, withheld:5, allowed:6}};
   assert.deepEqual(readProduction(production), [first]);
   Atomics.store(main, 2, 6);
   Atomics.store(main, 10, 0);
@@ -134,6 +134,58 @@ test('reject an unknown stage on either side of the sample during offline decodi
     Atomics.store(main, 10, before);
     sampleDuring(t, production, () => Atomics.store(main, 10, after));
     assert.throws(() => readProduction(production), /Invalid production stage/);
+  }
+});
+
+test('inactive phase overlays cannot mimic a stationary execution interval', () => {
+  const p = createProduction(fixture().heap, 20, 1);
+  const active = observeWriters(p);
+  assert.ok(!active());
+  Atomics.add(p.worker, 0, 16);
+  assert.ok(!active());
+  Atomics.add(p.guest, 0, 16);
+  assert.ok(active());
+  const again = observeWriters(p);
+  Atomics.add(p.guest, 0, 16);
+  assert.ok(!again());
+});
+
+test('a worker transition invalidates only the scheduling observation', t => {
+  const {heap} = fixture();
+  const p = createProduction(heap, 20, 2);
+  sampleDuring(t, p, () => Atomics.store(p.worker, 0, 0x53));
+  Atomics.store(p.ticks, 0, -1);
+  sampleProduction(p);
+  const [a, b] = readProduction(p);
+  assert.equal(a.worker, null);
+  assert.equal(a.stamp, b.stamp);
+  assert.equal(a.guest, b.guest);
+  assert.equal(b.worker, 0x53);
+  assert.equal(b.ticks, -1);
+});
+
+test('a credit release during the guest read prevents full-slot attribution', t => {
+  const {heap} = fixture();
+  const p = createProduction(heap, 20, 1);
+  const load = Atomics.load;
+  const hook = t.mock.method(Atomics, 'load', (view, index) => {
+    if (view === p.guest) Atomics.store(p.slot, 0, 1);
+    return load(view, index);
+  });
+  sampleProduction(p);
+  hook.mock.restore();
+  assert.equal(readProduction(p)[0].stamp, null);
+});
+
+test('reject malformed worker, queue, guest and policy words offline', () => {
+  for (const [view, index, value] of [
+    ['worker', 0, 6], ['ticks', 0, -4], ['ticks', 0, 3], ['guest', 0, 10], ['main', 17, 2]
+  ]) {
+    const {heap} = fixture();
+    const p = createProduction(heap, 20, 1);
+    Atomics.store(p[view], index, value);
+    sampleProduction(p);
+    assert.throws(() => readProduction(p), /Invalid/);
   }
 });
 

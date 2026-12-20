@@ -7,8 +7,8 @@ const requests = new Map([['observe', 3], ['advance', 4]]);
 
 export function usesDeliveryProbe(mode) {
   if (mode === undefined || mode === 'control') return false;
-  if (mode === 'worklet' || requests.has(mode)) return true;
-  throw Error('ENDURANCE_AUDIO_DELIVERY must be control, worklet, observe or advance');
+  if (mode === 'worklet' || mode === 'guarded' || requests.has(mode)) return true;
+  throw Error('ENDURANCE_AUDIO_DELIVERY must be control, worklet, guarded, observe or advance');
 }
 
 // Swap one verified response in memory. No experiment files enter the release.
@@ -18,21 +18,21 @@ export function deliveryTrial(routes) {
   const probeArchiveSha256 = digest(archive);
   if (JSON.parse(readFileSync(directory + 'worker.json')).archive !== probeArchiveSha256)
     throw Error('Mismatched audio probe archive');
-  for (const file of ['capture', 'report', 'meter', 'processor', 'production', 'ring', 'timeline', 'render-clock'])
+  for (const file of ['capture', 'report', 'execution', 'meter', 'processor', 'production', 'ring', 'timeline', 'render-clock'])
     routes.set('/delivery/' + file + '.js', 'test/audio-delivery/' + file + '.js');
   return {probeArchiveSha256, transform:(route, body) => route === '/' + core ? archive : body};
 }
 
 export function armDelivery(page, mode) {
-  return page.evaluate(async request => {
+  return page.evaluate(async ({request, guarded}) => {
     const start = performance.now();
     const {capture} = await import('/delivery/capture.js');
     const core = window.EJS_emulator.Module;
-    window.finishDelivery = await capture(core);
+    window.finishDelivery = await capture(core, guarded);
     if (request && core._DolphinGuestService?.(request) !== 1)
       throw Error('Audio service request rejected');
     return performance.now() - start;
-  }, requests.get(mode));
+  }, {request:requests.get(mode), guarded:mode === 'guarded'});
 }
 
 export function detachDelivery(page, seconds) {

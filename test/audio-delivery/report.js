@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import {countExecution, executionTally, validExecution} from './execution.js';
 import {stageNames} from './production.js';
 import {PREFILL, SHORTAGE} from './ring.js';
 
@@ -100,10 +101,11 @@ function transport(rows, live, from, to) {
     depthP50Ms:ms(depth[Math.floor(depth.length / 2)])};
 }
 
+const observations = new Set(['epoch', 'stamp', 'credits', 'guest', 'worker', 'ticks', 'guarded']);
 function difference(a, b) {
   const result = {};
   for (const key of Object.keys(a)) {
-    if (key === 'epoch' || key === 'stamp' || key === 'credits') continue;
+    if (observations.has(key)) continue;
     if (typeof a[key] === 'object') result[key] = difference(a[key], b[key]);
     else {
       result[key] = b[key] - a[key];
@@ -133,20 +135,25 @@ function stageFrames(live, samples, immediate) {
   const tally = () => Object.fromEntries([...stageNames, 'slotOpen', 'unknown'].map(name => [name, 0]));
   const framesByStage = {all:tally(), shortage:tally(),
     noPullWithInput:tally(), noPullWithoutInput:tally(), noPullBoundary:tally()};
-  const stages = live.map(({frames}, i) => {
-    const name = stageBetween(samples[i], samples[i + 1]);
-    framesByStage.all[name] += frames;
+  const execution = Object.fromEntries(Object.keys(framesByStage).map(group => [group, executionTally()]));
+  const stages = live.map((_, i) => stageBetween(samples[i], samples[i + 1]));
+  // Use exactly the same frame intersections for both levels of detail.
+  function add(group, i, frames) {
+    framesByStage[group][stages[i]] += frames;
+    countExecution(execution[group], stages[i], samples[i], samples[i + 1], frames);
+  }
+  for (const [i, {frames}] of live.entries()) {
+    add('all', i, frames);
     const r = immediate[i];
-    if (r.epoch && r.flags === SHORTAGE) framesByStage.shortage[name] += frames - r.played;
-    return name;
-  });
+    if (r.epoch && r.flags === SHORTAGE) add('shortage', i, frames - r.played);
+  }
   return {
-    framesByStage,
+    framesByStage, execution,
     noPull(first, last, start, end, group) {
       // A quantum crossing a 100 ms boundary contributes to both bins.
       for (let i = first; i < last; ++i) {
         const {frame, frames} = live[i];
-        framesByStage[group][stages[i]] += Math.min(end, frame + frames) - Math.max(start, frame);
+        add(group, i, Math.min(end, frame + frames) - Math.max(start, frame));
       }
     }
   };
@@ -210,11 +217,12 @@ function productionSummary(live, immediate, buffered, samples, packets, from, to
       stages.noPull(left, cursor, start, end, group);
     }
   }
-  return {bins, framesByStage:stages.framesByStage};
+  return {bins, framesByStage:stages.framesByStage, execution:stages.execution};
 }
 
-export function deliveryReport({start, ack, seconds, packets, live, measurements, production, intervals}, coverage) {
-  check([5,15].includes(seconds) && measurements.length === 2 && start <= ack);
+export function deliveryReport({start, ack, seconds, packets, live, measurements, production, intervals,
+  guarded = false}, coverage) {
+  check([5,15].includes(seconds) && measurements.length === 2 && start <= ack && typeof guarded === 'boolean');
   const from = frame(ack);
   check(from % 128 === 0);
   const summarize = duration => {
@@ -225,17 +233,21 @@ export function deliveryReport({start, ack, seconds, packets, live, measurements
     // bracket the last production interval when all clocks agree.
     const extra = windows.every(w => w.bracket) ? 1 : 0;
     const samples = production.slice(index, index + rows.length + extra);
-    check(samples.length >= rows.length && samples.every(s => s?.epoch === 1));
+    check(samples.length === rows.length + extra &&
+      samples.every(s => s?.epoch === 1 && s.guarded === guarded && validExecution(s) &&
+        (guarded || (!s.dma.withheld && !s.stream.withheld))));
+    const last = samples.at(-1);
     const scheduled = coverage({from:ack, to:ack + duration, intervals});
     return {seconds:duration, heldGlobals:windows[0].heldGlobals, longestHold:windows[0].longestHold,
       globalClockContinuous:windows[0].heldGlobals === 0,
       scheduleGapMs:scheduled.uncoveredMs,
       packets:packets.filter(t => t >= ack && t < ack + duration).length,
-      production:difference(samples[0], samples.at(-1)), live:signal(rows, from, to),
+      production:difference(samples[0], last), sinceRestore:{dma:last.dma, stream:last.stream},
+      live:signal(rows, from, to),
       immediate:transport(immediate, rows, from, to), buffered:transport(buffered, rows, from, to),
       ...productionSummary(rows, immediate, buffered, samples, packets, from, to)};
   };
-  return {ackMs:ms(from - frame(start)), packetsObserved:packets.length,
+  return {guarded, ackMs:ms(from - frame(start)), packetsObserved:packets.length,
     queues:measurements.map(({counts}) => ({prefill:counts.prefillFrames,
       accepted:counts.accepted, rejected:counts.rejected, peak:counts.peak})),
     firstFive:summarize(5), ...(seconds === 15 && {firstFifteen:summarize(15)})};

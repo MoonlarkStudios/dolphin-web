@@ -44,6 +44,7 @@ test('both delivery arms change just the output rate before boot and preserve an
 function fixture(seconds = 5) {
   const live = {records:[]}, raw = {records:[],counts:{}}, buffered = {records:[],counts:{}};
   const production = [];
+  const fifo = () => ({published:0, fresh:0, dropped:0, withheld:0, allowed:0});
   const ack = 1;
   for (let i = -1; i * 128 <= seconds * 48000; ++i) {
     const row = {frame:48000 + i * 128, frames:128, signal:false, played:0, epoch:1, flags:SHORTAGE, depth:0};
@@ -51,10 +52,109 @@ function fixture(seconds = 5) {
     raw.records.push({...row});
     buffered.records.push({...row});
     production.push({epoch:i < 0 ? 0 : 1, stamp:0, credits:2, pulls:0, handedOff:0,
-      dma:{published:0, fresh:0, dropped:0}, stream:{published:0, fresh:0, dropped:0}});
+      worker:18, ticks:0, guest:0, guarded:false, dma:fifo(), stream:fifo()});
   }
   return {start:0.875, ack, seconds, live, measurements:[raw,buffered], production, packets:[], intervals:[]};
 }
+
+function checkPartitions({execution, framesByStage}) {
+  assert.deepEqual(Object.keys(execution), Object.keys(framesByStage));
+  for (const [group, totals] of Object.entries(execution)) {
+    for (const stage of ['waitSlot', 'outside']) {
+      const frames = Object.values(totals[stage]).reduce((sum, n) => sum + n, 0);
+      assert.equal(frames, framesByStage[group][stage], group + '.' + stage);
+    }
+  }
+}
+
+test('full-slot observations distinguish phase residence from progress in the same phase', () => {
+  const data = fixture();
+  const names = ['outside', 'timing', 'dispatch', 'region', 'block',
+    'compile', 'install', 'idle', 'gpuWait', 'throttle'];
+  for (const [i, sample] of data.production.slice(1, 22).entries()) {
+    sample.stamp = 17;
+    const phase = Math.min(i >> 1, 9);
+    sample.guest = i === 20 ? 9 : ((phase + 1) << 4) | phase;
+  }
+  Object.assign(data.measurements[0].records[1], {played:32, flags:SHORTAGE});
+  const result = deliveryReport(data, audioCoverage).firstFive;
+  checkPartitions(result);
+  const {all, shortage} = result.execution;
+  for (const name of names) assert.equal(all.waitSlot[name], 128);
+  assert.equal(all.waitSlot.progress, 10 * 128);
+  assert.equal(shortage.waitSlot.outside, 96);
+});
+
+test('worker posts, mainloop backlog and return require a stable stamp and tick count', () => {
+  const data = fixture();
+  for (const s of data.production) s.worker = null;
+  const observations = [
+    [17, 0, 'admissionEmpty'], [17, 2, 'admissionPosted'],
+    [34, 0, 'sleepEmpty'], [34, 1, 'sleepPosted'],
+    [51, 1, 'loopRun'], [51, 2, 'loopBacklog'], [68, 1, 'returning']
+  ];
+  for (const [i, [worker, ticks]] of observations.entries()) {
+    for (const sample of data.production.slice(2*i + 1, 2*i + 3)) Object.assign(sample, {worker, ticks});
+  }
+  // Changed serial with an unchanged label, then inconsistent and terminal states.
+  for (const [i, [worker, ticks]] of [[84,1], [99,0], [99,0], [117,-2], [117,-2]].entries())
+    Object.assign(data.production[15+i], {worker, ticks});
+  const result = deliveryReport(data, audioCoverage).firstFive;
+  checkPartitions(result);
+  const {outside} = result.execution.all;
+  for (const [, , name] of observations) assert.equal(outside[name], 128);
+  assert.equal(outside.unknown, 240000 - observations.length * 128);
+});
+
+test('execution splits a single quantum across adjacent dry bins and keeps ambiguous input separate', () => {
+  const data = fixture();
+  for (const s of data.production) s.stamp = 17;
+  for (const s of data.production.slice(8)) s.dma.published = 1;
+  data.production[38].guest = data.production[39].guest = 21;
+  const first = deliveryReport(data, audioCoverage).firstFive;
+  checkPartitions(first);
+  assert.equal(first.execution.noPullWithInput.waitSlot.compile, 64);
+  assert.equal(first.execution.noPullWithoutInput.waitSlot.compile, 64);
+  for (const s of data.production.slice(39)) s.stream.dropped = 1;
+  const crossing = deliveryReport(data, audioCoverage).firstFive;
+  checkPartitions(crossing);
+  assert.equal(crossing.execution.noPullBoundary.waitSlot.compile, 64);
+});
+
+test('restore totals include pre-ack activity while interval deltas exclude state labels', () => {
+  const data = fixture(15);
+  data.guarded = true;
+  for (const s of data.production.slice(1)) {
+    s.guarded = true;
+    s.dma.withheld = 3;
+    s.stream.allowed = 9;
+  }
+  data.production.at(-1).dma.withheld = 4;
+  const {firstFive, firstFifteen} = deliveryReport(data, audioCoverage);
+  checkPartitions(firstFive);
+  checkPartitions(firstFifteen);
+  assert.equal(firstFive.sinceRestore.dma.withheld, 3);
+  assert.equal(firstFifteen.sinceRestore.dma.withheld, 4);
+  assert.equal(firstFifteen.sinceRestore.stream.allowed, 9);
+  assert.equal(firstFifteen.production.dma.withheld, 1);
+  assert.equal(firstFifteen.production.stream.allowed, 0);
+  for (const name of ['epoch', 'guarded', 'worker', 'guest', 'ticks', 'stamp', 'credits'])
+    assert.ok(!(name in firstFifteen.production));
+});
+
+test('reject malformed samples and unexpected modes through the closing bracket', () => {
+  for (const change of [
+    d => d.guarded = true, d => d.guarded = 0,
+    d => d.production[3].guarded = true, d => d.production.at(-1).guarded = true,
+    d => d.production.at(-1).epoch = 2, d => d.production.pop(),
+    d => d.production[1].guest = 10, d => d.production[2].worker = 6,
+    d => d.production[3].dma.withheld = 1, d => d.production[3].ticks = 3, d => delete d.production[4].dma.allowed
+  ]) {
+    const data = fixture();
+    change(data);
+    assert.throws(() => deliveryReport(data, audioCoverage), /delivery-records/);
+  }
+});
 
 test('equal audio clocks separate prefill, missing samples, and signal in either path', () => {
   const data = fixture();

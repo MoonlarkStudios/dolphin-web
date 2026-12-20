@@ -20,7 +20,9 @@
 #include "worker-service.h"
 #endif
 #ifdef DOLPHIN_AUDIO_PRODUCTION
+#include "audio-guest.h"
 #include "audio-production.h"
+#include "audio-worker.h"
 using audio_production::Stage;
 #endif
 
@@ -246,7 +248,9 @@ ENTRY const char* DolphinGuestServiceStats() { return worker_service::report(); 
 #endif
 
 #ifdef DOLPHIN_AUDIO_PRODUCTION
-ENTRY const void* DolphinGuestAudioProduction() { return audio_production::words.data(); }
+ENTRY const void* DolphinGuestAudioProduction(int guard) {
+  return audio_production::arm(guard, Browser_AudioWorkerStamp(), Browser_AudioWorkerTicks(), audio_guest::stamp);
+}
 #endif
 
 ENTRY unsigned retro_api_version() { return RETRO_API_VERSION; }

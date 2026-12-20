@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-import {createProduction, readProduction} from './production.js';
+import {createProduction, observeWriters, readProduction} from './production.js';
 import {createRing, reset, snapshot, write} from './ring.js';
 import {createTimeline, readTimeline} from './timeline.js';
 import {armClock} from './render-clock.js';
@@ -11,7 +11,7 @@ function requireTrial(test, stage) {
 
 // Observe the same complete packets that drive OpenAL. Both alternative
 // consumers are silent at the destination and never feed back into demand.
-export async function capture(core) {
+export async function capture(core, guarded = false) {
   const {AL, presentation, HEAPU8} = core;
   const ctx = AL.currentCtx;
   const clock = ctx.audioCtx;
@@ -21,7 +21,8 @@ export async function capture(core) {
   requireTrial(core._DolphinGuestAudioProduction && !core.onAudioPacket && !stats.epoch &&
     clock.state === 'running' && clock.sampleRate === 48000 && initial.rate === 48000 &&
     initial.capacity > 0, 'probe');
-  const production = createProduction(HEAPU8.buffer, core._DolphinGuestAudioProduction() >>> 0);
+  const production = createProduction(HEAPU8.buffer, core._DolphinGuestAudioProduction(Number(guarded)) >>> 0);
+  const writersActive = observeWriters(production);
   await Promise.all(['meter', 'processor'].map(file =>
     clock.audioWorklet.addModule(new URL('./' + file + '.js', import.meta.url))));
   // A processor returning true can outlive disconnection. Stop sampling
@@ -101,6 +102,7 @@ export async function capture(core) {
     mute.disconnect();
     for (const {consumer} of shadows) consumer.disconnect();
     const after = status();
+    requireTrial(writersActive(), 'execution');
     requireTrial(!failed && ack >= start && clock.currentTime >= ack + seconds &&
       stats.active && stats.epoch === 1 && ctx === AL.currentCtx && source === Object.values(ctx.sources)[0] &&
       gain() === level && clock.state === 'running', 'context');
@@ -114,7 +116,7 @@ export async function capture(core) {
         counts.accepted + counts.rejected === packets.length * 256, 'ring');
       return {samples, counts};
     });
-    return analyzeLater({start, ack, seconds, packets, timeline, measurements, clockChanges,
+    return analyzeLater({guarded, start, ack, seconds, packets, timeline, measurements, clockChanges,
       production:{samples:production.samples, capacity:production.capacity},
       intervals:window.scheduledAudio(clock).slice(), gain:level, capacity:initial.capacity});
   };

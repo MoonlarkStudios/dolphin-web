@@ -8,7 +8,7 @@ import {options} from './endurance.mjs';
 test('service trials share the worklet probe and require one early or passive restore', () => {
   const env = {GAMECUBE_DISC:'disc.iso', GAMECUBE_STATE:'save', ENDURANCE_BUNDLE:'package'};
   assert.equal(options(env).deliveryProbe, false);
-  for (const mode of ['control', 'worklet', 'observe', 'advance']) {
+  for (const mode of ['control', 'worklet', 'guarded', 'observe', 'advance']) {
     const trial = {...env, ENDURANCE_AUDIO_DELIVERY:mode};
     for (const trace of ['early', 'passive']) {
       const config = options({...trial, ENDURANCE_AUDIO_TRACE:trace});
@@ -41,9 +41,9 @@ function fixture(service) {
     UTF8ToString:s => s
   };
   const window = {EJS_emulator:{Module:core}};
-  async function capture(module) {
+  async function capture(module, guarded) {
     assert.equal(module, core);
-    calls.push('capture');
+    calls.push(guarded ? 'guarded' : 'capture');
     return seconds => {
       calls.push(seconds);
       return () => ({gain:1});
@@ -57,12 +57,12 @@ function fixture(service) {
 }
 
 test('arm after capture, defer the service read and preserve replayed and stale reads on both inputs', async () => {
-  for (const [mode, id] of [['worklet'], ['observe', 3], ['advance', 4]]) {
+  for (const [mode, id] of [['worklet'], ['guarded'], ['observe', 3], ['advance', 4]]) {
     const service = sample(mode);
     const {page, calls} = fixture(service);
     await armDelivery(page, mode);
     await detachDelivery(page, 15);
-    const expected = id ? ['capture', id, 15] : ['capture', 15];
+    const expected = id ? ['capture', id, 15] : [mode === 'guarded' ? 'guarded' : 'capture', 15];
     assert.deepEqual(calls, expected);
     const report = await summarizeDelivery(page, mode);
     assert.equal(report.gain, 1);
