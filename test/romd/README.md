@@ -27,6 +27,11 @@ ROMD_IMAGE_PORT="$cpp_port" node test/romd/candidate.mjs cpp resume
 node test/romd/candidate.mjs default resume
 ```
 
+For a same-tab check, set `QUAL_SECOND_TITLE` to a different GameCube
+title in the same verified account, choose a new unused `ROMD_TEST_PROFILE`
+and run `node test/romd/candidate.mjs default switch`. The new profile
+saves both titles to their respective slot 1, then resumes the first.
+
 The profile name accepts 1–64 letters, digits or hyphens. Use a unique
 name for each title. Save refuses existing profiles and occupied slot 1.
 Resume requires the same profile. Both load slot 1 twice, check paused

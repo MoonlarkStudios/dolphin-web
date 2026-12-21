@@ -73,6 +73,14 @@ async function fixture({root, fingerprint, titleId, demoRoot}) {
 const button = (scope,name) => scope.getByRole('button',{name,exact:true});
 const at = (url, origin, path) => url.origin === origin && url.pathname === path;
 
+// Both saves must start with an empty slot. Returning to the first title
+// must recover its own slot after the second title has used the same number.
+export function switchPlan(first,second) {
+  requireMatch([first,second].every(id => typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id)) &&
+    first !== second);
+  return [{titleId:first,action:'save'},{titleId:second,action:'save'},{titleId:first,action:'resume'}];
+}
+
 async function signIn(page, demo, password, timeout) {
   const {origin,root,email,instance} = demo;
   const identity = await page.request.get(origin+'/api/server/identity',{maxRedirects:0,timeout});

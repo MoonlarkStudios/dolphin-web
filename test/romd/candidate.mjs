@@ -6,7 +6,7 @@ import {readFileSync,realpathSync,lstatSync,mkdirSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {chromium} from 'playwright';
 import {chromiumOptions,requireHardware} from '../chromium.mjs';
-import {openRomd,checkUnavailable} from './session.mjs';
+import {openRomd,checkUnavailable,switchPlan} from './session.mjs';
 import {observePlayback,playback,windowCount} from './playback.mjs';
 import {failureSignal} from '../endurance.mjs';
 import {installExecutionMarkers,readExecutionMarkers} from './execution.mjs';
@@ -45,7 +45,7 @@ async function checkDownload(page,frame,version,rust,compiler) {
   await panel.locator('summary').click({timeout:10000});
 }
 
-async function lifecycle(page,session,sample) {
+async function lifecycle(page,session,sample,action) {
   const {frame} = session;
   step = 'pause and resume';
   await session.pause();
@@ -74,7 +74,7 @@ async function lifecycle(page,session,sample) {
 
 async function run() {
   requireCheck(process.argv.length === 4 && (unavailable ? ['default','disabled'].includes(mode) :
-    ['default','cpp'].includes(mode) && (['smoke','save','resume'].includes(action) || quality ||
+    ['default','cpp'].includes(mode) && (['smoke','save','resume','switch'].includes(action) || quality ||
     ((diagnostic || fallback) && mode === 'default'))));
   const root = realpathSync(env.ROMD_ROOT);
   const {urls} = json(join(root,'.data/dev/session.json'));
@@ -89,10 +89,11 @@ async function run() {
   const base = realpathSync('test-results');
   const profile = env.ROMD_TEST_PROFILE;
   requireCheck(!profile || /^[a-zA-Z0-9-]{1,64}$/.test(profile));
-  requireCheck(Boolean(profile) === (recover || action === 'save'));
+  const create = action === 'save' || action === 'switch';
+  requireCheck(Boolean(profile) === (recover || create));
   const directory = profile ? resolve(base,'romd-'+profile) : '';
   if (recover) requireCheck(realpathSync(directory) === directory);
-  if (action === 'save') {
+  if (create) {
     requireCheck(!lstatSync(directory,{throwIfNoEntry:false}));
     mkdirSync(directory,{mode:0o700});
   }
@@ -112,7 +113,12 @@ async function run() {
   step = 'hardware';
   if (mode !== 'default' || !unavailable) await requireHardware(context.browser(),true);
   const page = context.pages()[0];
-  const exercise = () => launch(page,root,player,path,dolphin);
+  const exercise = async () => {
+    if (action !== 'switch') return launch(page,root,player,path,dolphin);
+    for (const visit of switchPlan(env.QUAL_TITLE,env.QUAL_SECOND_TITLE)) {
+      await launch(page,root,player,path,dolphin,visit);
+    }
+  };
   if (env.ROMD_HARDWARE || env.ROMD_CPUS) {
     requireCheck(action === 'quality' && env.ROMD_HARDWARE && env.ROMD_CPUS);
     // Contender subprocesses have an independent 30-minute safety stop.
@@ -131,7 +137,7 @@ async function run() {
   console.log(JSON.stringify({status:'passed',mode,action}));
 }
 
-async function launch(page,root,player,path,dolphin) {
+async function launch(page,root,player,path,dolphin,visit) {
   step = 'pinned image';
   const config = await page.goto(player.origin+'/player-config.json');
   step = 'nginx configuration';
@@ -139,8 +145,8 @@ async function launch(page,root,player,path,dolphin) {
   requireCheck(config.status() === 200 && config.headers().server?.startsWith('nginx/') &&
     settings.cores.includes('dolphin') === (mode !== 'disabled') &&
     settings.dolphinRustEnabled === (mode === 'disabled' ? undefined : mode === 'default'));
-  const fixture = {root,diagnostics:false,recover,fingerprint:env.QUAL_FINGERPRINT,
-    titleId:env.QUAL_TITLE,timeoutMs:120000};
+  const fixture = {root,diagnostics:false,recover:visit ? visit.action === 'resume' : recover,
+    fingerprint:env.QUAL_FINGERPRINT,titleId:visit?.titleId ?? env.QUAL_TITLE,timeoutMs:120000};
   if (unavailable) {
     let transferred = false;
     await page.route('**/*',route => {
@@ -187,11 +193,12 @@ async function launch(page,root,player,path,dolphin) {
       });
   }
   const loaded = new Set();
-  page.on('response',r => {
+  const observed = r => {
     const url = new URL(r.url());
     if (url.origin === player.origin && url.pathname.startsWith(path) && r.ok())
       loaded.add(url.pathname.slice(path.length));
-  });
+  };
+  page.on('response',observed);
   const started = performance.now();
   step = 'launch';
   const session = await openRomd(page,fixture);
@@ -213,6 +220,7 @@ async function launch(page,root,player,path,dolphin) {
         c.presentation.stats.epoch === c.presentation.stats.appliedEpoch};
   });
   const first = await sample();
+  page.off('response',observed);
   const prefix = 'data/cores/dolphin-webgpu/';
   const rust = mode === 'default';
   if (diagnostic) {
@@ -245,7 +253,7 @@ async function launch(page,root,player,path,dolphin) {
     return;
   }
   await checkDownload(page,frame,dolphin.version,rust,first.compiler);
-  await lifecycle(page,session,sample);
+  await lifecycle(page,session,sample,visit?.action ?? action);
 }
 
 try {

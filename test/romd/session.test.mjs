@@ -4,7 +4,14 @@ import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {openRomd,watchRestore} from './session.mjs';
+import {openRomd,switchPlan,watchRestore} from './session.mjs';
+
+test('title switching requires two distinct explicit selections and returns to the first',() => {
+  for (const id of [undefined,null,'','a','../b','a/b']) assert.throws(() => switchPlan('a',id));
+  assert.deepEqual(switchPlan('a','b'),[
+    {titleId:'a',action:'save'},{titleId:'b',action:'save'},{titleId:'a',action:'resume'}
+  ]);
+});
 
 const origin = 'http://localhost:31000';
 const fingerprint = 'a'.repeat(64);
