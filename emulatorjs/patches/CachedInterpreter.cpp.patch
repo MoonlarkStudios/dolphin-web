@@ -116,6 +116,14 @@
 +#endif
  // Synchronous WASM JIT block compile, called from the pthread that owns
  // the cached interpreter. Day-6 attempted to move this off the pthread
+@@ -790,6 +880,6 @@
+ }
+ template <typename T>
+-void SlowMemWrite(Core::System& system, u32 kind, T value, u32 address)
++void SlowMemWrite(Core::System& system, u32 kind, Common::MakeAtLeastU32<T> value, u32 address)
+ {
+   system.GetMMU().Write<T>(value, address);
+   CountSlowMemAccess(kind);
 @@ -848,5 +938,5 @@
  // reset >= 0: zero the totals and count from the next slice boundary on;
  // < 0: only read. Returns the MemAccessStatsV1 address.
@@ -161,6 +169,14 @@
 +extern "C" DOLPHIN_WEB_PROBE_API u32 DolphinWeb_JitDumpBlocksCount()
  {
    return static_cast<u32>(s_block_dump.size() / 3);
+@@ -1282,5 +1372,5 @@
+ // Same mapping as EmitMem1ViewOffset: only the 0x8 and 0xC views are RAM.
+-static u32 Mem1ViewOffset(u32 address)
++static u32 Mem1ViewOffset(u32 address, bool cached_only = false)
+ {
+-  return (address ^ 0x80000000u) & 0xbfffffffu;
++  return (address ^ 0x80000000u) & (cached_only ? 0xffffffffu : 0xbfffffffu);
+ }
 @@ -1418,4 +1508,10 @@
  extern "C" u32 DolphinWeb_CachedInterpreterReadU32(int state_ptr, u32 address)
  {
@@ -300,6 +316,13 @@
 +#endif
    (void)state_ptr;
    (void)unused_a;
+@@ -1701,5 +1863,5 @@
+   const u32 element_bytes = PairedQuantizedElementBytes(type);
+   const u32 bytes = inst.W ? element_bytes : element_bytes * 2;
+-  const u32 offset = Mem1ViewOffset(address);
++  const u32 offset = Mem1ViewOffset(address, store);
+   const u32 ram_size = system.GetMemory().GetRamSizeReal();
+   if (offset > ram_size - bytes)
 @@ -1792,4 +1954,10 @@
                                                   u32 downcount, u32 unused)
  {
@@ -565,6 +588,38 @@
 +  }
 
    body.push_back(0x04);
+@@ -3560,14 +3851,13 @@
+ }
+
+-// [i32 address] -> [i32 offset]: the MEM1 offset of an address in the
+-// 0x80000000 (cached) or 0xC0000000 (uncached) view, the only ones the
+-// standard BATs map; any other address yields a value >= 0x3fffffff, so the
+-// caller's "offset < RAM size" test sends it to the MMU helper, as the
+-// interpreter does (0x0xxxxxxx and 0x4xxxxxxx are not RAM).
+-void EmitMem1ViewOffset(std::vector<u8>& body)
++// For narrow or potentially unaligned stores keep bit 30 so the uncached alias
++// fails the bounds check. The MMU handles data duplication and the PI interrupt.
++void EmitMem1ViewOffset(std::vector<u8>& body, bool cached_only = false)
+ {
+   EmitI32Const(body, 0x80000000);
+   body.push_back(0x73);  // i32.xor: the 0x8 and 0xC views lose bit 31
++  if (cached_only)
++    return;
+   EmitI32Const(body, 0xbfffffff);
+   body.push_back(0x71);  // i32.and: the 0xC view folds onto 0x8; others keep bit 31
+ }
+@@ -3581,8 +3871,9 @@
+ }
+
+-void EmitIsMem1AddressForSize(std::vector<u8>& body, const WasmStateLayout& layout, u32 bytes)
++void EmitIsMem1AddressForSize(std::vector<u8>& body, const WasmStateLayout& layout, u32 bytes,
++                              bool cached_only = false)
+ {
+   EmitLocalGet(body, 1);
+-  EmitMem1ViewOffset(body);
++  EmitMem1ViewOffset(body, cached_only);
+   EmitI32Const(body, layout.ram_size_real - bytes);
+   body.push_back(0x4d);
 @@ -3647,5 +3938,8 @@
  void EmitBswap32FromLocal(std::vector<u8>& body, u32 local_index)
  {
@@ -574,6 +629,33 @@
 +#endif
    {
      EmitLocalGet(body, local_index);
+@@ -3945,7 +4239,7 @@
+ void EmitWriteU32MaybeDirect(std::vector<u8>& body, const WasmStateLayout& layout)
+ {
+   EmitLocalGet(body, 1);
+-  EmitMem1ViewOffset(body);
++  EmitMem1ViewOffset(body, /*cached_only=*/true);
+   body.push_back(0x22);
+   EmitU32Leb(body, 3);
+   EmitI32Const(body, layout.ram_size_real - sizeof(u32));
+@@ -3973,7 +4267,7 @@
+ void EmitWriteU8MaybeDirect(std::vector<u8>& body, const WasmStateLayout& layout)
+ {
+   EmitLocalGet(body, 1);
+-  EmitMem1ViewOffset(body);
++  EmitMem1ViewOffset(body, /*cached_only=*/true);
+   body.push_back(0x22);
+   EmitU32Leb(body, 3);
+   EmitI32Const(body, layout.ram_size_real - sizeof(u8));
+@@ -3999,7 +4293,7 @@
+ void EmitWriteU16MaybeDirect(std::vector<u8>& body, const WasmStateLayout& layout)
+ {
+   EmitLocalGet(body, 1);
+-  EmitMem1ViewOffset(body);
++  EmitMem1ViewOffset(body, /*cached_only=*/true);
+   body.push_back(0x22);
+   EmitU32Leb(body, 3);
+   EmitI32Const(body, layout.ram_size_real - sizeof(u16));
 @@ -4143,4 +4437,8 @@
  u32 WasmFpScratchLocal(u32 n)
  {
@@ -630,6 +712,13 @@
 +#endif
    HintNextIf(body, true);  // FP exceptions off
    body.push_back(0x04);
+@@ -6377,5 +6712,5 @@
+   body.push_back(0x71);
+
+-  EmitIsMem1AddressForSize(body, layout, inst.W ? sizeof(u32) : sizeof(u64));
++  EmitIsMem1AddressForSize(body, layout, inst.W ? sizeof(u32) : sizeof(u64), store);
+   body.push_back(0x71);
+ }
 @@ -8538,4 +8873,25 @@
  bool RegionInterpretsInline(const PPCAnalyst::CodeOp& op);
 
@@ -1478,6 +1567,41 @@
 +#endif
      const s32 before = ppc_state.downcount;
      if (s_sampling_lookups)  // timing on
+@@ -11911,5 +12672,5 @@
+
+   u8* ram = system.GetMemory().GetRAM();
+-  const u32 offset = Mem1ViewOffset(address);
++  const u32 offset = Mem1ViewOffset(address, store);
+   const u32 ram_size = system.GetMemory().GetRamSizeReal();
+   const bool in_ram = !ppc_state.msr.LE && ram != nullptr && offset < ram_size &&
+@@ -11988,5 +12749,5 @@
+
+   u8* ram = system.GetMemory().GetRAM();
+-  const u32 offset = Mem1ViewOffset(address);
++  const u32 offset = Mem1ViewOffset(address, store_byte || store_half);
+   const u32 ram_size = system.GetMemory().GetRamSizeReal();
+   const u32 bytes = (load_half || store_half) ? sizeof(u16) : sizeof(u8);
+@@ -12010,5 +12771,5 @@
+       ram[offset] = static_cast<u8>(ppc_state.gpr[inst.RS]);
+     else
+-      SlowMemWrite<u8>(system, kIntStore, static_cast<u8>(ppc_state.gpr[inst.RS]), address);
++      SlowMemWrite<u8>(system, kIntStore, ppc_state.gpr[inst.RS], address);
+
+     if ((ppc_state.Exceptions & EXCEPTION_DSI) == 0 && update)
+@@ -12036,5 +12797,5 @@
+       WriteRamU16BE(ram, offset, static_cast<u16>(ppc_state.gpr[inst.RS]));
+     else
+-      SlowMemWrite<u16>(system, kIntStore, static_cast<u16>(ppc_state.gpr[inst.RS]), address);
++      SlowMemWrite<u16>(system, kIntStore, ppc_state.gpr[inst.RS], address);
+
+     if ((ppc_state.Exceptions & EXCEPTION_DSI) == 0 && update)
+@@ -12060,5 +12821,5 @@
+   const u32 bytes = register_count * sizeof(u32);
+   u8* ram = system.GetMemory().GetRAM();
+-  const u32 offset = Mem1ViewOffset(start_address);
++  const u32 offset = Mem1ViewOffset(start_address, store);
+   const u32 ram_size = system.GetMemory().GetRamSizeReal();
+   const bool in_ram = !ppc_state.msr.LE && ram != nullptr && offset < ram_size &&
 @@ -12843,4 +13604,7 @@
 
    ++s_wasm_block_run_count;

@@ -50,7 +50,7 @@ const worker = name => new WebAssembly.Module(readFileSync(join(target,
   'wasm32-unknown-unknown/release', name + '_worker.wasm')));
 const lower = createBatch(worker('region')), paired = worker('paired');
 const scratch = 0x80100000, alias = 0xc0100000;
-const leaf = pc + 256, next = pc + 16, exit = pc + 1024;
+const leaf = pc + 256, next = pc + 16, stores = pc + 512, exit = pc + 1024;
 
 // Save three raw doubles before overwriting both paired lanes. The final
 // loads restore only lane zero. A bad stack can trap after the first store.
@@ -87,10 +87,24 @@ function initial({stack = scratch+256, src = scratch, dst = scratch+112, second 
   return state;
 }
 
+// Each write ends in a separate interval. Halfword and word stores at
+// byte seven straddle two intervals. Exercise indexed updates as well as
+// immediate offsets, then an updating single-lane quantized store.
+const indexed = (xo, ra) => 31 << 26 | 6 << 21 | ra << 16 | 7 << 11 | xo << 1;
+const storeProgram = [
+  38 << 26 | 6 << 21 | 4 << 16 | 7,   // stb
+  44 << 26 | 6 << 21 | 4 << 16 | 23,  // sth
+  36 << 26 | 6 << 21 | 4 << 16 | 39,  // stw
+  indexed(247, 8), indexed(439, 9), indexed(183, 10),
+  56 << 26 | 6 << 21 | 3 << 16,                  // psq_l
+  61 << 26 | 6 << 21 | 4 << 16 | 1 << 15 | 111,  // psq_stu W=1
+  asm.blr()
+].map(word => word >>> 0);
 const programs = [
   [pc, [asm.addi(3,12,8), asm.addi(4,13,16), asm.addi(5,14,-8), asm.bl(pc+12,leaf),
     asm.addi(10,1,-4), asm.lwz(11,4,0), asm.b(next+8,exit)]],
-  [leaf, pairedReturn()]
+  [leaf, pairedReturn()],
+  [stores, storeProgram]
 ];
 const plans = programs.map(([entry, words]) => {
   const ranges = [[entry, entry + words.length*4]];
@@ -122,9 +136,9 @@ try {
 } finally {
   delete m.dolphinCaptureDirect;
 }
-assert.deepEqual(captures, [[pc, 0], [leaf, 0x31525050]]);
+assert.deepEqual(captures, [[pc, 0], [leaf, 0x31525050], [stores, 0]]);
 const claims = claimEntries(fragments);
-assert.deepEqual(claims.map(f => f.entries), [[pc, next], [leaf]]);
+assert.deepEqual(claims.map(f => f.entries), [[pc, next], [leaf], [stores]]);
 const original = structuredClone(claims);
 const batch = claims.map(lower);
 for (let i = 0; i < claims.length; ++i) assert.notDeepEqual(batch[i].code, claims[i].code);
@@ -137,6 +151,7 @@ for (const [i, [name, owners]] of variants.slice().entries()) {
   } else {
     assert.equal(direct[0], owners[0]);
     assert.ok(direct[1].code.length > owners[1].code.length);
+    assert.equal(direct[2], owners[2]);
     variants.push([name+'+direct', direct]);
   }
 }
@@ -151,7 +166,7 @@ function check(name, owners) {
   const unit = assembleRegion(owners, {...assemble, fragmentEntries:true});
   assert.deepEqual([unit.hintsDropped, unit.hintsConflicting], [0, 0]);
   const entries = unit.entries.map(([entry]) => entry);
-  assert.deepEqual(entries, [pc, next, leaf]);
+  assert.deepEqual(entries, [pc, next, leaf, stores]);
   function queue() {
     core.queueRegion(unit.bytes, entries, plans, unit.layout);
     core.serviceRegions();
@@ -159,6 +174,8 @@ function check(name, owners) {
   function run({entry = pc, budget = 128, trap = false, ...options} = {}) {
     const label = [name, entry, budget, comparisons].join(' ');
     const state = initial(options);
+    if (entry === stores)
+      state.set([0x89abcdef, 7, state[4]+56, state[4]+72, state[4]+88], 6);
     const reset = () => {
       core.loadState(state, entry);
       core.setDowncount(budget);
@@ -166,13 +183,24 @@ function check(name, owners) {
     const head = entry === pc ? 4 : 0;
     const gated = options.so || options.msr === 0x32;
     const resumes = entry === next || (entry === pc && budget > 55);
-    const steps = gated ? 0 : trap ? head+2 : head +
+    const steps = gated ? 0 : entry === stores ? storeProgram.length : trap ? head+2 : head +
       (entry !== next && budget > head ? 51 : 0) + (resumes ? 3 : 0);
     reset();
     for (let i = 0; i < steps; ++i)
       assert.equal(core.interpretOne(), Number(trap && i+1 === steps), label);
     const expected = snapshot();
     expectedRam.set(core.ram());
+    if (entry === stores && state[4] === alias+112) {
+      // MMU::WriteToHardware rotates the full source GPR even for stb/sth.
+      const data = new DataView(expectedRam.buffer, scratch-0x80000000, 256);
+      for (const start of [112, 168]) {
+        for (const offset of [0, 4]) assert.equal(data.getUint32(start+offset), 0x89abcdef);
+        for (const offset of [0, 4, 8, 12]) {
+          assert.equal(data.getUint32(start+16+offset), 0xef89abcd);
+          assert.equal(data.getUint32(start+32+offset), 0xabcdef89);
+        }
+      }
+    }
     if (trap) {
       assert.equal(expected.words[240], leaf+4, label);
       assert.equal(expected.words[1], state[1]-48, label);
@@ -208,9 +236,15 @@ function check(name, owners) {
     run({entry:leaf, stack:scratch+255, trap:true});
     for (const msr of [0x2132, 0x2832, 0x2932])
       for (const budget of [55, 56]) run({msr, budget, bits:[[0, 0x7f000000], [48, 0x7f000000]]});
-    // Unaligned cache-inhibited stores differ in the original C++ body.
-    // Require the direct interpreter path to match exact memory bytes.
-    if (name.endsWith('+direct')) run({dst:alias+113, budget:55});
+    // The updating word must commit through the MMU before stfd traps.
+    run({stack:alias+255, trap:true});
+    run({entry:leaf, stack:alias+255, trap:true});
+    for (const gqr of [0, 4, 5, 6, 7, (61 << 8) | 4]) {
+      run({entry:stores, gqr});
+      run({entry:stores, gqr, dst:alias+112});
+      run({gqr, dst:alias+112, budget:55});
+      run({gqr, dst:alias+113, budget:55});
+    }
 
     for (const [at, words] of programs) {
       core.load(at, bigEndian([asm.nop()]));

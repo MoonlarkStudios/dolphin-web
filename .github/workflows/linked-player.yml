@@ -116,6 +116,8 @@ jobs:
           npm run build:browser-dispatch -- region-xer region-rfi region-continue region-split
           npm run test:region-rfi
           npm run test:region-continue
+          node test/production-oracle.mjs
+          node test/production-oracle.mjs --no-fprf
           node test/region-fe-oracle.mjs --split
           node test/region-fe-oracle.mjs --split --no-fprf
       - name: Link and inspect the opt-in split worker
