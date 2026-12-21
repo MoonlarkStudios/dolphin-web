@@ -23,7 +23,10 @@ Consult the linked source files for the terms that apply to each component.
 | Emscripten 5.0.7 | [MIT or University of Illinois/NCSA][emscripten]. The [toolchain lock][sdk] identifies the SDK revision and compiler version. | `emscripten.txt` |
 | Libretro API | The [header notice][libretro] from The RetroArch team applies specifically to `include/libretro.h`. | `libretro-common.txt` |
 | RetroArch | EmulatorJS's [RetroArch fork][retroarch] includes the GPLv3 text. See individual source headers for file-specific terms. | `ejs-retroarch.txt` |
+| yxml | Yoran Heling’s [MIT notice][yxml] from the RetroArch XML parser header. | `yxml.txt` |
+| IBXM | Martin Cameron’s [BSD-3-Clause notice][ibxm] for the RetroArch module player. | `ibxm.txt` |
 | EmulatorJS | [Frontend license][emulatorjs] (GPLv3 text). | `emulatorjs.txt` |
+| Touch controls | [nipplejs 0.10.2](https://github.com/yoannmoinet/nipplejs/tree/9fca6e72bb99318d69092075015140179f4e32bf) from the verified npm distribution. | `nipplejs.txt` |
 | EmulatorJS build metadata | [Build repository license][build] (GPLv3 text). | `ejs-build.txt` |
 
 The port's [source lock][source-lock] records its Dolphin patches.
@@ -33,6 +36,12 @@ patch](test/desktop/probe.patch) is for desktop comparisons. Development
 tools such as TypeScript and Playwright appear in [package-lock.json](package-lock.json).
 
 ## What the local package covers
+
+The [release frontend](scripts/release-frontend.mjs) omits the standalone
+demo's 7-Zip decoder, Socket.IO netplay client and optional shader presets.
+The browser uses native gzip decompression for a fixed set of verified
+core members. The [loader](emulatorjs/release-core.mjs) treats game discs
+as raw files. The build still uses 7-Zip to inspect local link outputs.
 
 `npm run bundle:emulatorjs` uses the [notice collector](scripts/emulatorjs-sources.py)
 and [bundler](scripts/bundle-emulatorjs.mjs) to produce `sources.json`,
@@ -69,6 +78,8 @@ matching source and build instructions.
 [emscripten]: https://github.com/emscripten-core/emscripten/blob/5.0.7/LICENSE
 [libretro]: https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h
 [retroarch]: https://github.com/EmulatorJS/RetroArch/blob/6dd4353937ef48b6ec0bfbdbb15d1c5992d86927/COPYING
+[yxml]: https://github.com/EmulatorJS/RetroArch/blob/6dd4353937ef48b6ec0bfbdbb15d1c5992d86927/deps/yxml/yxml.h#L1-L21
+[ibxm]: https://github.com/EmulatorJS/RetroArch/blob/6dd4353937ef48b6ec0bfbdbb15d1c5992d86927/deps/ibxm/licence.txt
 [emulatorjs]: https://github.com/EmulatorJS/EmulatorJS/blob/e150dc0491ae747028919fb82d6598954976ede6/LICENSE
 [build]: https://github.com/EmulatorJS/build/blob/b24e5b535034dc7c3428d76f236d4793881969b6/LICENSE
 [archive]: https://github.com/Remenby31/wasm-dolphin/blob/aff2fd53b0a5d28c6615c83607978d6e80bcd54f/docs/repro-build.md#gpl-corresponding-source

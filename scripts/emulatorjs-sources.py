@@ -54,6 +54,39 @@ def texts(folder, files):
     return '\n'.join(f'{name}\n\n{notice(folder / name)}' for name in sorted(files))
 
 
+# Link inputs from the pinned RetroArch checkout. Verify the complete
+# source files before extracting the embedded notice from the yxml header.
+RETROARCH_NOTICES = {
+    'yxml': {
+        'path': 'deps/yxml/yxml.h', 'license': 'MIT',
+        'sha256': 'dc50e89ef449df62726d671ffc4629d136cd1818dcbb0b4c43da2b83da467f45',
+    },
+    'ibxm': {
+        'path': 'deps/ibxm/licence.txt', 'license': 'BSD-3-Clause',
+        'sha256': '64534ac3cabcb39c1386a1c98876b0fa25a8fc61ac9120e017dfe54d2969df1d',
+    },
+}
+
+
+def retroarch_notices(folder, component):
+    records, bodies = [], {}
+    for name, pin in RETROARCH_NOTICES.items():
+        data = regular(folder / pin['path']).read_bytes()
+        if hashlib.sha256(data).hexdigest() != pin['sha256']:
+            raise ValueError(f'Mismatched RetroArch notice source for {name}')
+        text = data.decode('utf-8')
+        if name == 'yxml':
+            header, end, _ = text.partition('*/')
+            if not header.startswith('/* Copyright') or not end:
+                raise ValueError('Missing yxml copyright block')
+            text = header + end + '\n'
+        bodies[name] = text
+        url = f"{component['source']}/blob/{component['revision']}/{pin['path']}"
+        records.append({'name': name, 'source': url, 'sha256': pin['sha256'],
+                        'license': pin['license'], 'notice': f'licenses/{name}.txt'})
+    return records, bodies
+
+
 # These two crates omit the workspace license files from their archives.
 # Pin each exception to the Cargo checksum and .cargo_vcs_info.json source.
 # The copies under scripts/notices are byte-for-byte repository root files.
@@ -178,6 +211,11 @@ def main():
         path = Path('vendor', name)
         components[name] = {'source': 'https://github.com/' + repo, 'revision': commit}
         licenses[name] = notice(path / ('COPYING' if name == 'ejs-retroarch' else 'LICENSE'))
+    retroarch = components['ejs-retroarch']
+    retroarch['notices'], linked_notices = retroarch_notices(Path('vendor/ejs-retroarch'), retroarch)
+    licenses.update(linked_notices)
+    from frontend_notices import nipplejs_notice
+    components['nipplejs'], licenses['nipplejs'] = nipplejs_notice(Path('vendor/emulatorjs'))
     index = {'components': components, 'licenses': sorted('licenses/' + name + '.txt' for name in licenses),
              'build': {'instructions': ['libretro/README.md', 'emulatorjs/README.md'],
                        'requires': ['Linux x86-64', 'Node.js >=22', 'npm', 'Git', 'GNU Make', 'Python >=3.11',
