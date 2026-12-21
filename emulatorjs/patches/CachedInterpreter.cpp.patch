@@ -1667,7 +1667,7 @@
 +#ifdef DOLPHIN_WEB_REGION_RFI
 +  bool rfi = false;
 +#endif
-+#ifdef DOLPHIN_WEB_REGION_RUNTIME
++#ifdef DOLPHIN_WEB_REGION_CONTINUE
 +  std::vector<u32> paired_words;
 +#endif
  };
@@ -1684,7 +1684,7 @@
 +}
 +#endif
 +
-+#ifdef DOLPHIN_WEB_REGION_RUNTIME
++#ifdef DOLPHIN_WEB_REGION_CONTINUE
 +// This ABI covers one complete, contiguous, unit-cycle FP return. Rust
 +// separately checks the exact opcode forms, data flow and Wasm frame.
 +constexpr u32 PAIRED_WORDS = 51;
@@ -1789,7 +1789,7 @@
 @@ -15236,4 +16154,12 @@
      if (conditional)
        out->return_fallthrough = last.address + 4;
-+#ifdef DOLPHIN_WEB_REGION_RUNTIME
++#ifdef DOLPHIN_WEB_REGION_CONTINUE
 +    if (complete && prefix == PAIRED_WORDS && IsPairedCandidate(buffer, *out, resume_pc, limit))
 +    {
 +      out->paired_words.reserve(PAIRED_WORDS);
@@ -1802,7 +1802,7 @@
 @@ -15242,4 +16168,7 @@
  struct RegionFragment
  {
-+#ifdef DOLPHIN_WEB_REGION_RUNTIME
++#ifdef DOLPHIN_WEB_REGION_CONTINUE
 +  std::vector<u32> paired_words;
 +#endif
    std::vector<u32> entries;  // block starts, the entry first
@@ -1810,7 +1810,7 @@
 @@ -15326,4 +16255,8 @@
      blocks.push_back(std::move(fb));
    }
-+#ifdef DOLPHIN_WEB_REGION_RUNTIME
++#ifdef DOLPHIN_WEB_REGION_CONTINUE
 +  if (blocks.size() == 1)
 +    out->paired_words = std::move(blocks.front().paired_words);
 +#endif
@@ -1920,7 +1920,7 @@
 @@ -15945,4 +16934,21 @@
    out.resize(words + (fragment.code.size() + 3) / 4);
    std::memcpy(out.data() + words, fragment.code.data(), fragment.code.size());
-+#ifdef DOLPHIN_WEB_REGION_RUNTIME
++#ifdef DOLPHIN_WEB_REGION_CONTINUE
 +  // Borrowed only until the next translation. PPR1 binds the 51 accepted
 +  // words to the primary's checked source, after the second hash. No
 +  // trailer bytes belong to the Wasm code or the installation queue.
@@ -1997,7 +1997,7 @@
 @@ -16032,5 +17038,20 @@
  extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_AotKeyParts(u32* out)
  {
-+#ifdef DOLPHIN_WEB_REGION_RUNTIME
++#ifdef DOLPHIN_WEB_REGION_CONTINUE
 +  out[0] = AOT_COMPILER_VERSION | 0x72200000u;  // RFI plus the PPR1 translation suffix.
 +#elif defined(DOLPHIN_WEB_REGION_RFI)
 +  out[0] = AOT_COMPILER_VERSION | 0x72000000u;
