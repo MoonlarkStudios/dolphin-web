@@ -50,17 +50,21 @@ revision in `sources.json` is a digest of selected Git tree entries. See
 `components.dolphin-web.verification` for the exact calculation.
 
 Before distributing a build, review the actual files and preserve the
-matching source and build instructions.
+matching source and build instructions. The [private rebuild procedure](release/README.md)
+reconstructs the sources for a pinned ROMD player from single-commit
+Git packs, the checked header and locked Rust archives. It is a check
+on the source inputs. It does not decide redistribution rights.
 
 - Record the Dolphin Web commit alongside the digest. Include the local
   integration, patches, pinned upstream sources and build scripts needed
   to reproduce the shipped core and frontend. The port's [source archive
   instructions][archive] cover its upstream core only.
-- Review the [frontend data][data] copied by the [player staging code](scripts/serve-emulatorjs.mjs).
-  This includes prebuilt files such as `compression/libunrar.wasm`, archive
-  extractors, JavaScript libraries and icons. Verify the source, notices
-  and redistribution terms for those files separately. The table indexes
-  collected notices and does not enumerate every linked library or asset.
+- Review the [frontend data][data] against the released manifest. The
+  development frontend, upstream repositories and release package have
+  different inventories. Verify the source, notices and redistribution
+  terms for the actual libraries, icons and other assets in each proposed
+  distribution. The table indexes collected notices and does not enumerate
+  every linked library or asset.
 - Keep the full package notices with the player. The [core archive](scripts/package-emulatorjs.mjs)
   carries the port's license as `license.txt`. The [standalone](scripts/stage.mjs)
   and [direct host](scripts/stage-direct.mjs) stages use `DOLPHIN-LICENSE`.

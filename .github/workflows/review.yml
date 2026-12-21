@@ -25,6 +25,10 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm test
       - run: node --test test/native.mjs
+      - name: Check the private player source reconstruction tools
+        run: |
+          bash -n release/rebuild.sh
+          python3 -B -m unittest discover -s release
       - name: Verify deterministic core packaging without a disc
         run: |
           if ! command -v 7z >/dev/null; then
