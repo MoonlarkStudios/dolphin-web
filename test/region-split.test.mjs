@@ -3,7 +3,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {browserDirectory, browserProbeNames, browserVariants} from '../scripts/browser-engine.mjs';
 import {options} from './endurance.mjs';
+import {functionTrial} from './region-function-trial.mjs';
 import {physicalBodies, readSplit, splitTranslator} from './region-split/translator.mjs';
+import {splitWorker} from './region-split/worker.mjs';
 
 test('the split oracle has its own build and cannot be selected for timed direct gameplay', () => {
   assert.deepEqual(browserProbeNames(['region-split']), ['region-split']);
@@ -56,6 +58,42 @@ test('split records preserve failures, layout and the ordered logical entries', 
   assert.equal(record.decode().fragment.pieces, undefined);
   record.buffer[0] = 1;
   assert.deepEqual(record.decode(), {reason:'hash-mismatch'});
+});
+
+test('the split worker consumes its own trailer with either translator wrapper', async () => {
+  const path = '/data/cores/dolphin-webgpu/regions.js';
+  const routes = new Map([[path, new URL('../browser/regions.js', import.meta.url)]]);
+  const source = functionTrial(routes, 0).transform(path).toString();
+  const body = '{ entry, fragment: { entry, entries, code:new Uint8Array(codeLength), relocs, layout, ...(heapBases ? { heapBases } : {}) } };';
+  for (const wrapped of [false, true]) {
+    const result = wrapped ? `const result = ${body}
+  m.dolphinCaptureDirect?.(m, f, result.fragment, at + 4 * Math.ceil(codeLength / 4));
+  return result;` : 'return ' + body;
+    const translator = `export function translate(m, f, mask, r, maxBlocks, hashLo, hashHi) {
+  let p;
+  const ranges = f.ranges;
+  p = m._DolphinWeb_AotTranslate(f.entry >>> 0, mask >>> 0, r, ranges.length, maxBlocks, hashLo >>> 0, hashHi >>> 0);
+  const [status, entry, codeLength, entryCount, relocCount, layout] = new Uint32Array(m.HEAPU8.buffer, p, 6);
+  const entries = Array.from(new Uint32Array(m.HEAPU8.buffer, p + 24, entryCount));
+  const relocs = Array(relocCount), heapBases = null;
+  ${result}
+}`;
+    const trial = splitWorker(routes, source, 123, undefined,
+      (_, encoding) => encoding === 'utf8' ? translator : Buffer.from([1]));
+    assert.ok(trial.source.includes('assemble:claimed => assembler.assemble(expand(claimed, splits))'));
+    assert.ok(trial.source.includes('loadCompiler = undefined;'));
+    const {translate} = await import('data:text/javascript;base64,' + trial.translator.toString('base64'));
+    const m = {
+      HEAPU8:new Uint8Array(packet().buffer.buffer),
+      _DolphinWeb_AotTranslateSplitForTest(...args) {
+        assert.equal(args.at(-1), 123);
+        return 0;
+      },
+      dolphinCaptureDirect() { assert.fail('Unexpected PPR1 read'); }
+    };
+    const {fragment} = translate(m, {entry:4, ranges:[[4,12]]});
+    assert.deepEqual(fragment.pieces.map(p => p.entries), [[4], [8]]);
+  }
 });
 
 test('reject malformed packet lengths, changed layout and duplicated or missing entries', () => {

@@ -93,6 +93,13 @@ export function splitTranslator(source, target) {
   function read(p) {
 ${status}`;
   source = replaceOnce(source, status, split);
-  const end = '...(heapBases ? { heapBases } : {}) } };';
+  let end = '...(heapBases ? { heapBases } : {}) } };';
+  // The package wraps the pinned return in a capture hook. Physical
+  // pieces have no PPR1 trailer; never read one past a split record.
+  if (source.includes('m.dolphinCaptureDirect')) {
+    source = replaceOnce(source,
+      '  m.dolphinCaptureDirect?.(m, f, result.fragment, at + 4 * Math.ceil(codeLength / 4));\n', '');
+    end += '\n  return result;';
+  }
   return replaceOnce(source, end, end + '\n  }');
 }

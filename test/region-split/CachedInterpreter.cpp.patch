@@ -2,7 +2,7 @@
 # Probe overlay on the staged interpreter. See test/targets.cmake.
 --- a/CachedInterpreter.cpp
 +++ b/CachedInterpreter.cpp
-@@ -16126,4 +16126,7 @@
+@@ -16185,4 +16185,7 @@
  };
 
 +bool EmitRegionBody(Core::System& system, std::span<const FragmentBlock> blocks,
@@ -10,7 +10,7 @@
 +
  // The blocks of a function reachable from its entry through static
  // successors inside `ranges` (at most max_blocks), as one fragment:
-@@ -16134,5 +16137,6 @@
+@@ -16193,5 +16196,6 @@
  // Halts inside a body return 2.
  bool BuildRegionFragment(Core::System& system, u32 entry_pc, std::span<const u32> ranges,
 -                         u32 max_blocks, RegionFragment* out)
@@ -18,9 +18,9 @@
 +                         std::vector<RegionFragment>* pieces = nullptr)
  {
    // 0091: no region under the MMU (a game's INI). Its slow memory paths take
-@@ -16196,4 +16200,40 @@
-     blocks.push_back(std::move(fb));
-   }
+@@ -16259,4 +16263,40 @@
+     out->paired_words = std::move(blocks.front().paired_words);
+ #endif
 +  // Preserve the original body for planning, budget accounting and fallback.
 +  // Reuse the already lowered blocks. No second discovery or guest read.
 +  if (!EmitRegionBody(system, blocks, out))
@@ -59,7 +59,7 @@
 +{
    // Block index by start (0133): the order of the bodies in the fragment.
    std::unordered_map<u32, u32> index_of;
-@@ -16811,8 +16851,6 @@
+@@ -16874,8 +16914,6 @@
  }  // namespace
 
 -extern "C" EMSCRIPTEN_KEEPALIVE const u32* DolphinWeb_AotTranslate(u32 entry_pc, u32 mask,
@@ -70,20 +70,20 @@
 +                                  u32 max_blocks, u32 hash_lo, u32 hash_hi, u32 target)
  {
    auto& memory = Core::System::GetInstance().GetMemory();
-@@ -16844,4 +16882,5 @@
+@@ -16907,4 +16945,5 @@
 
    RegionFragment fragment;
 +  std::vector<RegionFragment> pieces;
    t_disable_mask_override = true;
    t_disable_mask = mask;
-@@ -16849,5 +16888,5 @@
+@@ -16912,5 +16951,5 @@
    PPCAnalyst::g_instruction_reader = AotReadInstruction;
    const bool built = BuildRegionFragment(Core::System::GetInstance(), entry_pc, range_span,
 -                                         std::max<u32>(max_blocks, 1), &fragment);
 +                                         std::max<u32>(max_blocks, 1), &fragment, target, &pieces);
    PPCAnalyst::g_instruction_reader = nullptr;
    t_aot_translating = false;
-@@ -16861,16 +16900,49 @@
+@@ -16924,14 +16963,31 @@
      return AotStatus(1, entry_pc);
 
 +  // Pack each physical body using the existing record format. The normal
@@ -120,7 +120,12 @@
 +    for (const auto& piece : pieces)
 +      append(piece);
 +    out[start + 1] = static_cast<u32>(out.size() - start - 2);
++    return out.data();  // The split table takes the place of the PPR1 trailer.
 +  }
+ #ifdef DOLPHIN_WEB_REGION_CONTINUE
+   // Borrowed only until the next translation. PPR1 binds the 51 accepted
+@@ -16952,5 +17008,22 @@
+ #endif
    return out.data();
 +}
 +
