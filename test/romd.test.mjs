@@ -8,7 +8,7 @@ import './romd/execution.test.mjs';
 
 test('ROMD playback durations use whole 30-second windows',() => {
   assert.equal(windowCount(),1);
-  assert.deepEqual(['900','1800','3600'].map(windowCount),[30,60,120]);
+  assert.deepEqual(['120','900','1800','3600'].map(windowCount),[4,30,60,120]);
   for (const value of ['30s','',null,'0','1','3650']) assert.throws(() => windowCount(value));
 });
 

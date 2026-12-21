@@ -7,7 +7,7 @@ import {rss,summarize} from '../endurance.mjs';
 import {summarizePresentation} from '../presentation.mjs';
 
 export function windowCount(value = '30') {
-  if (!['30','900','1800','3600'].includes(value)) throw Error('Invalid duration');
+  if (!['30','120','900','1800','3600'].includes(value)) throw Error('Invalid duration');
   return Number(value) / 30;
 }
 

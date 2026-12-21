@@ -49,7 +49,9 @@ ROMD_SECONDS=900 node test/romd/candidate.mjs default quality
 node test/romd/candidate.mjs default display
 ```
 
-Quality accepts 30, 900, 1800 or 3600 seconds. It uses the shared endurance
+Quality accepts 30, 120, 900, 1800 or 3600 seconds. Use 120 for a short
+comparison that includes the first scene transitions after restore.
+It uses the shared endurance
 sampler for scheduled Web Audio intervals, guest ticks, visible canvas
 changes, allocator and Linux process memory, simulated A and alternating
 stick input through to the guest controller. Every 30 seconds must have
