@@ -62,14 +62,17 @@ export async function inspectRetroArch(archive, build = 'emulatorjs-build', serv
     'DolphinWeb_AotRegionHeapBases', 'DolphinWeb_AotTranslate', 'DolphinWeb_AotQueueRegion',
     'DolphinWeb_JitHelperName', 'DolphinWeb_JitHelperSignature', 'DolphinWeb_JitStateLayout',
     'DolphinWeb_RegionChainHelper', 'DolphinWeb_JitSetRegionsEnabled');
+  const wasm = entry('dolphin_libretro.wasm'), glue = entry('dolphin_libretro.js');
   const {libretroMissing, emulatorJsMissing} = inspectBindings(
-    await WebAssembly.compile(entry('dolphin_libretro.wasm')), entry('dolphin_libretro.js').toString(),
+    await WebAssembly.compile(wasm), glue.toString(),
     [...methods, ...hooks], service, regular);
   if (libretroMissing.length || emulatorJsMissing.length) {
     throw Error('Missing archive bindings: ' + [...libretroMissing, ...emulatorJsMissing].join(', '));
   }
   console.log('Checked', methods.length, 'GameManager bindings,', libretroApi.length, 'Libretro entry points and',
     hooks.length, 'Dolphin hooks in archive');
+  if (regular) return {'dolphin_libretro.js':glue,'dolphin_libretro.wasm':wasm,
+    'core.json':entry('core.json'),'build.json':entry('build.json'),'license.txt':entry('license.txt')};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

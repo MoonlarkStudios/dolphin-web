@@ -6,6 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {inspectRetroArch} from './emulatorjs.mjs';
 import {emulatorAssets} from './serve-emulatorjs.mjs';
 import {verifiedOutputs} from './player-build.mjs';
+import {prepareFrontend} from './release-frontend.mjs';
 import {core, digest, fileKind, readAsset, regularFile, verifyPackage, version} from './player-package.mjs';
 
 // Emit an immutable local directory. A missing manifest means that staging
@@ -36,8 +37,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   for (const path of ['vendor/emulatorjs/data/src/GameManager.js', 'emulatorjs-build/dolphin_libretro.js',
     'emulatorjs-build/dolphin_libretro.wasm', 'compiler/target/wasm32-unknown-unknown/release/region_policy.wasm',
     ...paths.values()]) regularFile(path);
-  await inspectRetroArch(paths.get('/' + core));
+  const files = await inspectRetroArch(paths.get('/' + core));
   const assets = verifiedOutputs(index.components['dolphin-web'].revision, paths);
+  prepareFrontend(assets,files);
   const {regionAssets} = await import('./region-assets.mjs');
   const {modules} = await import('./host-sources.mjs');
   const planner = regionAssets();
