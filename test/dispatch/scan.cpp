@@ -27,7 +27,8 @@ using u8 = std::uint8_t;
 using u32 = std::uint32_t;
 using s32 = std::int32_t;
 using UGeckoInstruction = u32;
-constexpr u32 EXCEPTION_DSI = 0x08, EXCEPTION_PROGRAM = 0x80;
+// Mirror the exception flags from the pinned PowerPC/Gekko.h.
+constexpr u32 EXCEPTION_DSI = 0x08, EXCEPTION_ALIGNMENT = 0x20, EXCEPTION_PROGRAM = 0x80;
 constexpr u32 FEATURE_FLAG_PERFMON = 4;
 namespace PowerPC {
 struct PowerPCState {
@@ -728,7 +729,7 @@ int main() {
   // The typed loop must hand C back to the scanner without skipping its tail.
   checkContinuation(Gate::Linked, Body::Prefix);
   checkContinuation(Gate::Linked, Body::Interpreted);
-  for (u32 fault : {0u, EXCEPTION_PROGRAM, EXCEPTION_DSI}) {
+  for (u32 fault : {0u, EXCEPTION_PROGRAM, EXCEPTION_DSI, EXCEPTION_ALIGNMENT}) {
     checkTail<false>(fault);
     checkTail<true>(fault);
   }
