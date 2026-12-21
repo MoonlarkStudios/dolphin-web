@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fixture } from './build-fixture.mjs';
 import './game-settings-audit.mjs';
@@ -127,7 +127,10 @@ async function stageRegions(t) {
   const folder = fixture(t);
   mkdirSync(join(folder, 'devices'));
   writeFileSync(join(folder, 'package.json'), '{"type":"module"}');
-  for (const [name, body] of regionAssets()) writeFileSync(join(folder, name), body);
+  for (const [name, body] of regionAssets()) {
+    mkdirSync(dirname(join(folder,name)),{recursive:true});
+    writeFileSync(join(folder,name),body);
+  }
   return folder;
 }
 

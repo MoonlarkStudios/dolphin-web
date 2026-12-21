@@ -5,13 +5,16 @@ import {createHash} from 'node:crypto';
 import {closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 
-export const version = '4.2.3-15';
+export const version = '4.2.3-16';
 export const core = 'data/cores/dolphin-thread-wasm.data';
 // A pair of equally incomplete builds must not qualify as a release.
 export const requiredRuntime = Object.freeze([
   core, 'disc.js', 'data/loader.js', 'data/src/emulator.js', 'data/src/GameManager.js',
   'data/compression/extract7z.js', 'data/cores/reports/dolphin.json',
   ...['host.js', 'devices/aot-assembler-worker.js', 'devices/aot-compiler-worker.js',
+    'devices/aot-orchestrator.js', 'devices/aot-plan-worker.js',
+    'compiler/index.js', 'compiler/batch.js', 'compiler/direct/index.js', 'compiler/direct/emit.js',
+    'compiler/region-worker.wasm', 'compiler/paired-worker.wasm',
     'replay.js', 'relaxed-madd-probe.js', 'mounted-regions.js', 'region-volume.js', 'translation-pacing.js',
     'region-planner.js', 'regions.js', 'region-queue.js', 'region-warmup.js', 'region-compiler.js', 'region-session.js', 'region-policy.wasm']
     .map(file => 'data/cores/dolphin-webgpu/' + file)
@@ -59,6 +62,11 @@ export function verifyPackage(directory) {
   }
   if (!Object.hasOwn(files, 'sources.json') || !Object.keys(files).some(name => name.startsWith('licenses/')))
     throw Error('Missing release provenance or license notices');
+  const {licenses} = JSON.parse(readAsset(join(root,'sources.json')));
+  const notices = Object.keys(files).filter(name => name.startsWith('licenses/')).sort();
+  if (!Array.isArray(licenses) || licenses.length !== notices.length ||
+      notices.some((name,i) => licenses[i] !== name || !readAsset(join(root,name)).length))
+    throw Error('Mismatched license notices');
   for (const name of requiredRuntime)
     if (!routes.has('/' + name)) throw Error('Missing runtime asset ' + name);
   return {routes, version, manifestSha256:digest(manifest)};

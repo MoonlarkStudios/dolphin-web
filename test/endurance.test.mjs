@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {test} from 'node:test';
+import {createHash} from 'node:crypto';
 import {requiredRuntime, version as releaseVersion} from '../scripts/player-package.mjs';
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
@@ -125,7 +126,13 @@ test('only verified release entries and the local demo are served', t => {
   symlinkSync(join(dir, 'private.iso'), join(dir, 'data/file.js'));
   publish(releaseVersion, {'data/file.js':files[core]});
   assert.throws(() => release(dir), /symlinks/);
-  const metadata = {'sources.json':files[core], 'licenses/libretro.txt':files[core]};
+  const sources = JSON.stringify({licenses:['licenses/libretro.txt']});
+  writeFileSync(join(dir,'sources.json'),sources);
+  const metadata = {'sources.json':createHash('sha256').update(sources).digest('hex'),
+    'licenses/libretro.txt':files[core]};
+  publish(releaseVersion,{...metadata,'licenses/extra.txt':files[core]});
+  writeFileSync(join(dir,'licenses/extra.txt'),'abc');
+  assert.throws(() => release(dir), /Mismatched license/);
   for (const name of requiredRuntime) {
     mkdirSync(dirname(join(dir, name)), {recursive:true});
     writeFileSync(join(dir, name), 'abc');
