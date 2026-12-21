@@ -54,6 +54,53 @@ def texts(folder, files):
     return '\n'.join(f'{name}\n\n{notice(folder / name)}' for name in sorted(files))
 
 
+# These two crates omit the workspace license files from their archives.
+# Pin each exception to the Cargo checksum and .cargo_vcs_info.json source.
+# The copies under scripts/notices are byte-for-byte repository root files.
+WORKSPACE_NOTICES = {
+    'naga': {
+        'version': '26.0.0',
+        'checksum': '916cbc7cb27db60be930a4e2da243cf4bc39569195f22fd8ee419cd31d5b662c',
+        'repository': 'https://github.com/gfx-rs/wgpu',
+        'commit': '03f1b535ca2356d4d490540e76480b0116cf7d7f',
+        'license': 'MIT OR Apache-2.0',
+        'files': {
+            'LICENSE.APACHE': 'a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9',
+            'LICENSE.MIT': 'c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4',
+        },
+    },
+    'spirv': {
+        'version': '0.3.0+sdk-1.3.268.0',
+        'checksum': 'eda41003dc44290527a59b13432d4a0379379fa074b70174882adfbdfd917844',
+        'repository': 'https://github.com/gfx-rs/rspirv',
+        'commit': 'e91a5debc10c395b36db7721dfff6326d697a1e2',
+        'license': 'Apache-2.0',
+        'files': {
+            'LICENSE': 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30',
+        },
+    },
+}
+
+
+def workspace_notices(folder, package, meta):
+    name = package['name']
+    pin = WORKSPACE_NOTICES[name]
+    vcs = json.loads(regular(folder / '.cargo_vcs_info.json').read_text())
+    if (package['version'] != pin['version'] or package['checksum'] != pin['checksum'] or
+            meta.get('repository') != pin['repository'] or meta.get('license') != pin['license'] or
+            vcs.get('path_in_vcs') != name or vcs['git'].get('dirty') or vcs['git'].get('sha1') != pin['commit']):
+        raise ValueError(f'Mismatched notice source for {name}')
+    records, parts = [], []
+    for filename, digest in pin['files'].items():
+        body = regular(Path(__file__).parent / 'notices' / f'{name}-{filename}').read_bytes()
+        if hashlib.sha256(body).hexdigest() != digest:
+            raise ValueError(f'Mismatched {name} notice {filename}')
+        url = f"{pin['repository']}/blob/{pin['commit']}/{filename}"
+        records.append({'source': url, 'sha256': digest})
+        parts.append(f'{url}\n\n' + body.decode('utf-8'))
+    return records, '\n'.join(parts)
+
+
 def crate_notices(source, config):
     # Only the locked crate names and legal notices may leave the build
     # directory. Toolchain flags, registry paths and local config stay private.
@@ -74,11 +121,18 @@ def crate_notices(source, config):
         meta = tomllib.loads(regular(folder / 'Cargo.toml').read_text())['package']
         if meta['name'] != name or meta['version'] != version:
             raise ValueError(f'Mismatched crate {name}')
-        crates.append({'name': name, 'version': version, 'license': meta['license'],
-                       'sha256': package['checksum'], 'source': f'https://crates.io/crates/{name}/{version}'})
+        entry = {'name': name, 'version': version, 'license': meta['license'],
+                 'sha256': package['checksum'], 'source': f'https://crates.io/crates/{name}/{version}'}
         files = [p.name for p in folder.iterdir() if p.is_file() and
                  re.fullmatch(r'(?:LICENSE|NOTICES?|COPYRIGHT)(?:[.-][\w.-]+)?', p.name, re.I)]
-        licenses.append(f'{name} {version} ({meta["license"]})\n\n' + texts(folder, files))
+        body = texts(folder, files)
+        if name in WORKSPACE_NOTICES:
+            entry['notices'], extra = workspace_notices(folder, package, meta)
+            body += extra
+        if not body:
+            raise ValueError(f'Missing notice for {name} {version}')
+        crates.append(entry)
+        licenses.append(f'{name} {version} ({meta["license"]})\n\n' + body)
     return crates, '\n'.join(licenses)
 
 
@@ -108,6 +162,7 @@ def main():
     compiler = tomllib.loads(regular(Path('compiler/rust-toolchain.toml')).read_text())['toolchain']
     components = {
         'dolphin-web': {'source': 'https://github.com/MoonlarkStudios/dolphin-web', **integration,
+                        'commit': git('.', 'rev-parse', 'HEAD'),
                         'includes': ['Libretro adapter', 'browser platform', 'region compiler and Rust policy']},
         'wasm-dolphin': {'source': runtime['upstream'], 'revision': runtime['revision'],
                          'sourceGuide': 'docs/repro-build.md', 'sourceLock': 'provenance/dolphin-source.lock.json',
