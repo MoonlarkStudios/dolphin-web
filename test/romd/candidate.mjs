@@ -120,7 +120,8 @@ async function run() {
     }
   };
   if (env.ROMD_HARDWARE || env.ROMD_CPUS) {
-    requireCheck(action === 'quality' && env.ROMD_HARDWARE && env.ROMD_CPUS);
+    requireCheck(quality && env.ROMD_HARDWARE && env.ROMD_CPUS);
+    if (display) requireCheck(env.ROMD_HARDWARE === 'reference');
     // Contender subprocesses have an independent 30-minute safety stop.
     requireCheck(profiles[env.ROMD_HARDWARE]?.target === 100 || windowCount(env.ROMD_SECONDS) <= 30);
     const {hardware} = await withHardware(context.browser(),env.ROMD_HARDWARE,env.ROMD_CPUS,async () => {

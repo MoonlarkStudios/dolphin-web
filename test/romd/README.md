@@ -66,16 +66,22 @@ the whole session. A pass alone says nothing about audible glitches,
 physical controllers or latency. Inspect the reported gaps and trends.
 A once-per-second image comparison cannot measure frame pacing.
 
-Display is a separate 30-second diagnostic. A temporary route verifies
+Display is a separate 30 or 120 second diagnostic. A temporary route verifies
 the presenter source against the manifest and enables its existing worker
 messages. The worker timestamps fresh, repeated and unknown submissions.
-Fresh intervals include the two window boundaries. P99.9 is sensitive to
+Fresh intervals include the two window boundaries. Compare the longest
+interval between any submissions with the longest fresh-picture gap and
+the repeats inside that gap. P99.9 is sensitive to
 individual events in a short window. These timestamps do not measure
-monitor scanout. Neither this diagnostic nor the audio observer establishes
+monitor scanout. The main-thread long task counts use the player document's
+PerformanceObserver where supported and group tasks by start time. Tasks
+in the GPU or emulation workers are outside that signal. Neither this
+diagnostic nor the audio observer establishes
 uninstrumented CPU savings.
 
-On Linux the existing hardware controller can additionally constrain a
-quality run. Use distinct physical cores, one logical CPU per core.
+On Linux the hardware controller can additionally constrain a quality
+run. Display diagnostics accept only the unloaded reference profile.
+Use distinct physical cores, one logical CPU per core.
 Check topology first. The following mask is an example for this test host.
 
 ```sh

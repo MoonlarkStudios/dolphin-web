@@ -11,29 +11,49 @@ export function windowCount(value = '30') {
   return Number(value) / 30;
 }
 
-// Use the worker submission clock. Flush its queue before removing the
-// listener, then let frameCoverage exclude late out-of-window samples.
-function observeSubmissions() {
+// The last field fence may delay earlier presentation messages. Drain
+// through a barrier and carry later timestamps into the following window.
+export function observeSubmissions() {
   window.EJS_dolphinDiagnostics = true;
   window.enduranceDisplay = ({presentation}) => {
-    const frames = [];
-    const stop = presentation.observe((kind,at) => frames.push({kind,at}));
-    const from = performance.timeOrigin + performance.now();
+    let frames = [], tasks = [], final = false;
+    const detach = presentation.observe((kind,at) => frames.push({kind,at}));
+    const record = events => {
+      for (const event of events)
+        tasks.push({at:performance.timeOrigin + event.startTime,ms:event.duration});
+    };
+    const observer = globalThis.PerformanceObserver?.supportedEntryTypes?.includes('longtask')
+      ? new PerformanceObserver(list => record(list.getEntries())) : undefined;
+    observer?.observe({type:'longtask'});
+    let from = performance.timeOrigin + performance.now();
     return {
       sample() {},
       finishWindow() {
         const to = performance.timeOrigin + performance.now();
         window.finishSubmissions = async () => {
+          let complete = false;
           try {
             await presentation.flush();
-            return {from,to,frames};
+            if (observer) record(observer.takeRecords());
+            const durations = tasks.filter(t => t.at >= from && t.at <= to).map(t => t.ms);
+            const mainThread = observer ?
+              {longTasks:durations.length,longestMs:Math.max(0,...durations)} : null;
+            const sample = {from,to,frames:frames.filter(f => f.at <= to),mainThread};
+            frames = frames.filter(f => f.at > to);
+            tasks = tasks.filter(t => t.at > to);
+            from = to;
+            complete = true;
+            return sample;
           } finally {
-            stop();
+            if (final || !complete) {
+              detach();
+              observer?.disconnect();
+            }
             delete window.finishSubmissions;
           }
         };
       },
-      stop() {}
+      stop() { final = true; }
     };
   };
 }
@@ -59,7 +79,7 @@ async function sampleWindow(frame,index) {
 }
 
 export async function playback(session,count,display,emit) {
-  if (display && count !== 1) throw Error('Presentation tracing requires one window');
+  if (display && count > 4) throw Error('Presentation tracing is limited to two minutes');
   await session.restore();
   const {frame} = session;
   const system = await frame.page().context().browser().newBrowserCDPSession();
@@ -76,6 +96,7 @@ export async function playback(session,count,display,emit) {
       if (display) {
         const sample = await frame.evaluate(() => window.finishSubmissions());
         row.submissions = summarizePresentation(sample,{extended:true});
+        row.mainThread = sample.mainThread;
       }
       Object.assign(row.memory,await memory());
       windows.push(row);
