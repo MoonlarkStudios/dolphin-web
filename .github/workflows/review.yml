@@ -58,7 +58,7 @@ jobs:
       abbreviation: 7
 
   reproducible:
-    name: Compare independent release manifests
+    name: Compare independent release manifests and archives
     needs: [player, independent]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -68,6 +68,10 @@ jobs:
         env:
           FIRST: ${{ needs.player.outputs.manifest }}
           SECOND: ${{ needs.independent.outputs.manifest }}
+          ARCHIVE: ${{ needs.player.outputs.archive }}
+          REBUILT: ${{ needs.independent.outputs.archive }}
         run: |
           [[ "$FIRST" =~ ^[a-f0-9]{64}$ && "$FIRST" == "$SECOND" ]]
+          [[ "$ARCHIVE" =~ ^[a-f0-9]{64}$ && "$ARCHIVE" == "$REBUILT" ]]
           echo "Verified manifest SHA-256 $FIRST"
+          echo "Verified archive SHA-256 $ARCHIVE"
