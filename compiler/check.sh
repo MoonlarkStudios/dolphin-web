@@ -13,5 +13,16 @@ cargo test --workspace --locked --offline
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline
 cargo build --locked --offline --release --target "$target" --example workspace_probe
 node tests/wasm.mjs
-cargo build --locked --offline --release --target "$target" -p region-policy
+cargo build --locked --offline --release --target "$target" -p region-policy -p region-worker -p paired-worker
+# Even an unreachable panic site can retain an absolute build path.
+sysroot=$(rustc --print sysroot)
+for worker in region_worker paired_worker; do
+  binary="$CARGO_TARGET_DIR/$target/release/$worker.wasm"
+  if LC_ALL=C grep -aFq -e "$PWD" -e "$sysroot" "$binary"; then
+    echo "Unexpected host path in $worker.wasm" >&2
+    exit 1
+  fi
+done
 node tests/region-policy.mjs
+node tests/region-worker.mjs
+node tests/paired-worker.mjs

@@ -1,6 +1,8 @@
 # PowerPC-to-Wasm compiler
 
-Dolphin owns PowerPC analysis, translation, interpretation and execution.
+Dolphin owns PowerPC analysis, the original C++ translation, interpretation
+and execution. Two Rust workers can specialize the original fragments
+before module assembly.
 The [EmulatorJS worker](../emulatorjs/README.md#automatic-compilation-on-the-webgpu-worker)
 and [direct host](../browser/README.md#experimental-region-compilation)
 use Rust to bound the module transfers they submit to the CPU.
@@ -15,13 +17,27 @@ use Rust to bound the module transfers they submit to the CPU.
 - The [transfer policy](src/regions.rs) owns the size calculation, overflow
   checks and limits. Change these here and check the independent arithmetic
   in [the Wasm test](tests/region-policy.mjs).
+- The [batch worker](region-worker/src/exports.rs) accepts copied body bytes
+  and sorted relocation offsets through `region.read`. It publishes each
+  changed stage synchronously through `region.publish`. The result of
+  `batch_v1` is a bit mask covering guards, registers, branches, self-loops
+  and dispatch tables in that order. A declined pass preserves its input.
+- The [paired worker](paired-worker/src/exports.rs) validates the original
+  single-entry return shell with `paired_slot_v1`. It uses the
+  [PowerPC decoder](powerpc-ir/src/paired_region.rs), [register plan](region-optimizer/src/paired.rs)
+  and [Wasm emitter](wasm-emitter/src/paired_body.rs) to compile a guarded
+  prefix through `paired_body_v1`. The host verifies the guest source,
+  layout, entry ownership, helper relocations and cycle charge.
+- The workers use private memory. Callbacks must copy synchronously without
+  reentry. Discard an instance after a trap or callback failure. Keep the
+  original fragments for fallback until assembly succeeds.
 - The [job prototype](src/job.rs) explores bounded storage for future
   translation passes. Only the workspace tests and probe use it.
 
 The [crate root](src/lib.rs) declares modules and reexports types. Keep
 APIs in leaf modules and use named fields for pass data, following the
 [Google Rust style guide](https://google.github.io/styleguide/rustguide.html).
-The library forbids unsafe code. Only the adapter and test probe need
+The library forbids unsafe code. Only the adapters and test probe need
 stable symbol names for their standalone Wasm exports.
 
 ## Compiler research
@@ -135,11 +151,25 @@ From the repository root, run the same [checks](check.sh) as CI. Use
 Node.js 22 or later and rustup. The [compiler toolchain](rust-toolchain.toml)
 pins Rust 1.93.0, rustfmt, Clippy and the Wasm target for this workspace.
 The upstream shader compiler has its own separate nightly toolchain.
-Both crates inherit the [workspace lints](Cargo.toml).
+All crates inherit the [workspace lints](Cargo.toml).
 
 ```sh
 npm run check:compiler
 ```
+
+For just the two compiler workers, run this from `compiler/` with the
+pinned toolchain installed. The outputs are `region_worker.wasm` and
+`paired_worker.wasm` in `target/wasm32-unknown-unknown/release/`.
+
+```sh
+cargo build --target-dir target --locked --offline --release \
+  --target wasm32-unknown-unknown -p region-worker -p paired-worker
+```
+
+The [batch fixture](tests/region-worker.mjs) checks the ABI, stage order,
+offset movement and storage limits. The [paired fixture](tests/paired-worker.mjs)
+checks the frame and helper table, then executes a generated prefix with
+synthetic inputs, aliases, guard refusals and budget exits.
 
 The [native tests](tests/workspace.rs) cover exact fits, oversized
 requests, failed output, cancellation and reuse across passes and jobs.

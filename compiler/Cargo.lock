@@ -7,8 +7,49 @@ name = "dolphin-web-compiler"
 version = "0.1.0"
 
 [[package]]
+name = "paired-worker"
+version = "0.1.0"
+dependencies = [
+ "powerpc-ir",
+ "region-lowering",
+ "region-optimizer",
+ "wasm-emitter",
+]
+
+[[package]]
+name = "powerpc-ir"
+version = "0.1.0"
+
+[[package]]
+name = "region-lowering"
+version = "0.1.0"
+
+[[package]]
+name = "region-optimizer"
+version = "0.1.0"
+dependencies = [
+ "powerpc-ir",
+]
+
+[[package]]
 name = "region-policy"
 version = "0.1.0"
 dependencies = [
  "dolphin-web-compiler",
+]
+
+[[package]]
+name = "region-worker"
+version = "0.1.0"
+dependencies = [
+ "region-lowering",
+]
+
+[[package]]
+name = "wasm-emitter"
+version = "0.1.0"
+dependencies = [
+ "dolphin-web-compiler",
+ "powerpc-ir",
+ "region-optimizer",
 ]

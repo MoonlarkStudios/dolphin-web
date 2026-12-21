@@ -1,6 +1,30 @@
 [workspace]
-members = ["region-policy"]
-default-members = [".", "region-policy"]
+members = [
+    "region-policy",
+    "region-lowering",
+    "region-worker",
+    "powerpc-ir",
+    "region-optimizer",
+    "wasm-emitter",
+    "paired-worker",
+]
+default-members = [
+    ".",
+    "region-policy",
+    "region-lowering",
+    "region-worker",
+    "powerpc-ir",
+    "region-optimizer",
+    "wasm-emitter",
+    "paired-worker",
+]
+
+[workspace.dependencies]
+dolphin-web-compiler = { path = "." }
+powerpc-ir = { path = "powerpc-ir" }
+region-optimizer = { path = "region-optimizer" }
+wasm-emitter = { path = "wasm-emitter" }
+region-lowering = { path = "region-lowering" }
 
 [workspace.package]
 edition = "2024"
