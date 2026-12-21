@@ -153,17 +153,29 @@ updating glslang.
 ### Stage a versioned local player package
 
 After the normal build, run `npm run bundle:emulatorjs` in the project root.
-This verifies the non-profiled archive and creates `emulatorjs-build/4.2.3-15/`.
+This verifies the non-profiled archive and creates a versioned directory
+under `emulatorjs-build/` using the version in `scripts/player-package.mjs`.
 Pass `-- /path/to/new-directory` to select another empty destination path.
-The output directory must not exist. The same frontend asset map backs the
-standalone demo server and the package. The embedding player owns the HTML,
+The output directory must not exist. The embedding player owns the HTML,
 input, save identity and startup hooks. Serve the contents under one path
 on the isolated player origin and configure the loader to use its `data/`.
+
+The demo and differential tools still read the linked 7z archive. For
+distribution the [release frontend](../scripts/release-frontend.mjs)
+verifies the five members, repacks them as gzip and supplies a loader
+with a pinned digest and a fixed decompression bound. The client needs
+Web Crypto and `DecompressionStream`. Supply a verified disc directly.
+There is no browser archive extractor, netplay client or preset shader
+bundle in this package. Test the packaged frontend separately from the demo.
 
 `manifest.json` records the package version and per-file SHA-256
 digests for local consistency checks. Use a trusted local build. These hashes
 do not authenticate a third-party download. Keep packages and game data
-outside Git. This development export does not prepare a distribution release.
+outside Git. To create a reproducible archive in an existing output
+directory, run `npm run archive:emulatorjs -- "$FIRST" "$OUTPUT"` with the
+new package directory as `FIRST`. Retain the printed archive and manifest
+digests together with the exact commit. Make the matching source,
+instructions and notices available before distributing binaries.
 
 The [build driver](../scripts/player-build.mjs) records the committed
 integration revision and hashes of all runtime files after a successful
@@ -195,7 +207,7 @@ different paths on separate Linux runners with different Git abbreviation
 settings. Each [linked build](../.github/workflows/linked-player.yml)
 compares upstream JS and Wasm with the pin, links the regular worker,
 checks the exports and reads back every file named by its manifest.
-Only the two SHA-256 digests are compared across jobs. One runner also
+The jobs compare both the manifest and archive digests. One runner also
 links the interrupt-return and continuation probes after packaging.
 These checks require no user media and upload no player artifacts.
 
@@ -217,8 +229,8 @@ builds on one runner image does not establish parity across toolchains.
    unmatched return and interrupt-return differential tests. Run
    `npm run check:upgrade` with the required linked targets available.
 4. Run [continuous gameplay](../test/endurance.md) against the exact
-   normal package, then check save, quit and resume in the embedding
-   player. Record the manifest digest along with the outcome.
+   normal package, then check save, quit and resume in the
+   [packaged ROMD player](../test/romd/README.md). Record both digests.
 
 ## Verify with a local game
 
