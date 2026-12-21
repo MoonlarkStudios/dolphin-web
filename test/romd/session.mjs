@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Use a dedicated local ROMD source session and an isolated browser profile.
+// All launches, state changes and shutdowns go through the normal portal UI.
+import {readFile, readdir, realpath} from 'node:fs/promises';
+import {join} from 'node:path';
+
+// Playwright diagnostics can include form values, grant URLs and private paths.
+// Report only static stage names, including for read and navigation failures.
+async function stage(name, run) {
+  try { return await run(); }
+  catch { throw Error('ROMD qualification failed at ' + name); }
+}
+
+function requireMatch(condition) {
+  if (!condition) throw Error('Unexpected ROMD fixture or session');
+}
+
+async function source(root, ...parts) {
+  const path = join(root,...parts);
+  requireMatch(await realpath(path) === path);
+  return readFile(path,'utf8');
+}
+
+// Only the development consumer constant from the trusted checkout, never
+// administrator credentials. Do not execute Python or load its environment.
+async function demoPassword(root) {
+  const text = await source(root,'scripts','dev','demo.py');
+  const constants = [...text.matchAll(/^PASSWORD = (['"])([^'"\\\r\n]+)\1$/gm)];
+  requireMatch(constants.length === 1);
+  return constants[0][2];
+}
+
+async function fixture({root, fingerprint, titleId, demoRoot}) {
+  root = await realpath(root);
+  const json = async (...parts) => JSON.parse(await source(root,...parts));
+  const session = await json('.data','dev','session.json');
+  requireMatch(session.mode === 'source' && session.state === 'ready' && session.checkout === root);
+  const {consumer_web:origin, consumer_api:api, player} = session.urls;
+  const urls = [origin,api,player];
+  requireMatch(new Set(urls).size === urls.length && urls.every(url =>
+    /^http:\/\/localhost:\d+$/.test(url) && new URL(url).origin === url && +new URL(url).port >= 1024));
+
+  // A separate local demo has its own verification receipts. Do not
+  // guess a title, combine manifests or change the trusted host checkout.
+  if (demoRoot !== undefined)
+    requireMatch(typeof titleId === 'string' && /^[A-Za-z0-9_-]+$/.test(titleId) &&
+      typeof demoRoot === 'string' && await realpath(demoRoot) === demoRoot);
+  const receipts = demoRoot ?? join(root,'.demo');
+  const candidates = [];
+  for (const dir of await readdir(join(receipts,'state'),{withFileTypes:true})) {
+    const key = dir.name;
+    if (!dir.isDirectory() || !/^[a-f0-9]{64}$/.test(key) || (fingerprint && key !== fingerprint)) continue;
+    const read = async file => JSON.parse(await source(receipts,'state',key,file));
+    const manifest = await read('manifest.json');
+    if (!manifest.entries.some(e => e.system === 'gc' && e.present && !e.bios)) continue;
+    const state = await read('state.json');
+    if (state.status !== 'ready') continue;
+    const {consumerTitleIds:ids,expectedConsumerTitleIds:expected} = await read('verification.json');
+    requireMatch(state.fingerprint === key && manifest.fingerprint === key &&
+      state.consumerEmail === 'demo-'+key.slice(0,12)+'@localhost' &&
+      typeof state.instanceId === 'string' && state.instanceId &&
+      Array.isArray(ids) && ids.length && ids.length === state.ownedTitles &&
+      ids.length === new Set(ids).size && Array.isArray(expected) && ids.length === expected.length &&
+      ids.every(id => typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id) && expected.includes(id)));
+    if (titleId && !ids.includes(titleId)) continue;
+    candidates.push({root,origin,player,email:state.consumerEmail,instance:state.instanceId,
+      titles:titleId ? [titleId] : ids});
+  }
+  requireMatch(candidates.length === 1);
+  return candidates[0];
+}
+
+const button = (scope,name) => scope.getByRole('button',{name,exact:true});
+const at = (url, origin, path) => url.origin === origin && url.pathname === path;
+
+async function signIn(page, demo, password, timeout) {
+  const {origin,root,email,instance} = demo;
+  const identity = await page.request.get(origin+'/api/server/identity',{maxRedirects:0,timeout});
+  requireMatch(identity.status() === 200 && (await identity.json()).instanceId === instance);
+  const account = button(page,'Account');
+  const login = button(page,'Sign in');
+  const form = page.locator('form[method="post"][action="/connect/login"]');
+  // A new tab in the same profile may already have a session or complete
+  // the standard OIDC redirect without an additional sign-in prompt.
+  let profile;
+  const observe = response => {
+    if (response.status() === 200 && at(new URL(response.url()),origin,'/api/me')) profile = response;
+  };
+  page.on('response',observe);
+  try {
+    await page.goto(origin+'/login',{waitUntil:'domcontentloaded',timeout});
+    await account.or(login).waitFor({timeout});
+    if (!await account.isVisible()) {
+      requireMatch(at(new URL(page.url()),origin,'/login'));
+      await login.click({timeout});
+      await account.or(form).waitFor({timeout});
+      if (await form.isVisible()) {
+        requireMatch(at(new URL(page.url()),origin,'/connect/login'));
+        const value = password ?? await demoPassword(root);
+        requireMatch(typeof value === 'string' && value.length > 0);
+        await form.getByLabel('Email or username').fill(email,{timeout});
+        await form.getByLabel('Password',{exact:true}).fill(value,{timeout});
+        await button(form,'Sign in').click({timeout});
+      }
+    }
+    await account.waitFor({timeout});
+    const user = await profile.json();
+    requireMatch(new URL(page.url()).origin === origin && user.email === email &&
+      user.roles?.length === 1 && user.roles[0] === 'User');
+  } finally {
+    page.off('response',observe);
+  }
+}
+
+async function selectTitle(page, {origin,titles}, timeout) {
+  for (const id of titles) {
+    const path = '/titles/'+id;
+    const [response] = await Promise.all([
+      page.waitForResponse(r => at(new URL(r.url()),origin,'/api'+path),{timeout}),
+      page.goto(origin+path,{waitUntil:'domcontentloaded',timeout})
+    ]);
+    requireMatch(response.status() === 200 && at(new URL(page.url()),origin,path));
+    const title = await response.json();
+    requireMatch(title.id === id);
+    if (title.system.key === 'gc') return path;
+  }
+  throw Error('No verified GameCube title');
+}
+
+async function launch(page, {origin, player}, path, recover, timeout, diagnostics, beforeStart, startup = false) {
+  const check = button(page,'Check playability');
+  const play = recover ? button(page,'Resume') : page.getByRole('link',{name:/^(Play Now|Start normally)$/});
+  await stage('playability',async () => {
+    await check.or(play).waitFor({timeout});
+    if (await check.isVisible()) await check.click({timeout});
+    await play.click({timeout});
+    await page.waitForURL(url => url.origin === origin && url.pathname.startsWith(path+'/releases/') &&
+      url.pathname.endsWith('/play'),{timeout});
+  });
+  const iframe = page.locator('[data-testid="player-stage"] iframe[data-ready="true"]');
+  const frame = await stage('player ready',async () => {
+    const target = await (await iframe.elementHandle({timeout})).contentFrame();
+    requireMatch(target && new URL(target.url()).origin === player);
+    if (beforeStart) await beforeStart(target);
+    await button(target,recover ? 'Resume game' : 'Start game').click({timeout});
+    return target;
+  });
+  await stage('player startup',async () => {
+    await frame.locator('body[data-playing="true"]').waitFor({timeout});
+    await page.locator('[data-testid="player-launch"][data-playing="true"]').waitFor({timeout});
+  });
+  // Only a cold diagnostic can observe a player before its first picture.
+  // Checkpoint, resume and timing callers still require guest output.
+  if (startup) {
+    requireMatch(!recover && diagnostics && await frame.evaluate(() => window.crossOriginIsolated));
+    return frame;
+  }
+  await stage('first guest output',() => frame.waitForFunction(({resume,diagnostics}) => {
+    const core = window.EJS_emulator?.Module;
+    const stats = core?.presentation?.stats;
+    if (!window.crossOriginIsolated || !stats?.direct || !stats.active ||
+        (resume && (!stats.epoch || stats.epoch !== stats.appliedEpoch))) return false;
+    // Direct presentation only posts a per-picture message when asked.
+    // Without diagnostics, a fenced XFB count proves guest output only.
+    return diagnostics ? stats.frames > 0 :
+      window.EJS_emulator.started && core._DolphinWeb_SyncField() && (core._GetFrame() >>> 0) > 0;
+  },{resume:recover,diagnostics},{timeout,polling:100}));
+  return frame;
+}
+
+// Runs inside the player frame. ROMD resumes automatically after a menu
+// load, so sample pause and listener gain on the acknowledgement itself.
+export function watchRestore(view = window) {
+  const emulator = view.EJS_emulator;
+  const {stats,resetEvents} = emulator.Module.presentation;
+  if (!emulator.paused || !stats.active || stats.epoch !== stats.appliedEpoch)
+    throw Error('Restore requires an idle paused player');
+  const target = stats.epoch+1;
+  let result;
+  function observe() {
+    if (!stats.active || stats.epoch !== target || stats.appliedEpoch !== target) return;
+    result = {epoch:stats.epoch,appliedEpoch:stats.appliedEpoch,pausedAtAck:emulator.paused,
+      silentAtAck:emulator.Module.AL?.currentCtx?.gain?.gain?.value === 0};
+  }
+  resetEvents.addEventListener('change',observe);
+  return () => {
+    resetEvents.removeEventListener('change',observe);
+    if (stats.active && stats.epoch === target && stats.appliedEpoch === target) return result;
+  };
+}
+
+async function titlePage(page,options,timeout) {
+  const demo = await stage('fixture validation',() => fixture(options));
+  const login = async target => stage('local consumer sign-in',() => signIn(target,demo,options.password,timeout));
+  await login(page);
+  const path = await stage('GameCube selection',() => selectTitle(page,demo,timeout));
+  return {demo,login,path};
+}
+
+export async function checkUnavailable(page,options,disabled) {
+  const timeout = options.timeoutMs ?? 120_000;
+  await titlePage(page,options,timeout);
+  await stage('unsupported browser feedback',async () => {
+    if (!disabled && await page.evaluate(() => Boolean(navigator.gpu))) {
+      requireMatch(await page.evaluate(async () => !await navigator.gpu.requestAdapter()));
+      await page.getByRole('link',{name:'Play Now',exact:true}).click({timeout});
+      await page.getByText(/GameCube requires a working WebGPU adapter/).waitFor({timeout});
+      return;
+    }
+    await page.getByText('GameCube requires the Dolphin core and an isolated browser with WebGPU and WebAssembly JSPI.',
+      {exact:true}).first().waitFor({timeout});
+    requireMatch(!await page.getByRole('link',{name:/^(Play Now|Start normally)$/}).count() &&
+      !await button(page,'Resume').count());
+  });
+}
+
+// Own no process or browser. The caller supplies a fresh dedicated context
+// and can reuse it for a second tab, or reopen the same disk profile.
+export async function openRomd(page, options) {
+  const {timeoutMs:timeout = 120_000, recover = false, diagnostics = true} = options;
+  const {demo,login,path} = await titlePage(page,options,timeout);
+  let frame = await launch(page,demo,path,recover,timeout,diagnostics,options.beforeStart,options.startup);
+  const menu = () => page.getByRole('dialog',{name:'Paused',exact:true});
+  const paused = value => frame.waitForFunction(expected =>
+    window.EJS_emulator?.paused === expected,value,{timeout});
+  async function pause() {
+    if (!await menu().isVisible()) await page.keyboard.press('Escape');
+    await menu().waitFor({timeout});
+    await paused(true);
+    const back = button(menu(),'Back to pause menu');
+    if (await back.isVisible()) await back.click({timeout});
+  }
+  async function saves(slot) {
+    requireMatch(['1','2','3','4'].includes(slot));
+    await pause();
+    await menu().locator('[data-item="saves"]').click({timeout});
+    return menu().locator('[data-row="'+slot+'"]');
+  }
+  return {
+    get frame() { return frame; },
+    pause:() => stage('pause',pause),
+    resume:() => stage('resume',async () => {
+      await menu().locator('[data-item="resume"]').click({timeout});
+      await paused(false);
+    }),
+    save:async (slot = '1') => {
+      const {row,before} = await stage('empty slot selection',async () => {
+        const row = await saves(slot);
+        requireMatch(await row.getAttribute('aria-expanded',{timeout}) === null);
+        const before = await frame.evaluate(() =>
+          window.EJS_emulator.Module.dolphinRegions?.()?.state === 'preparing');
+        return {row,before};
+      });
+      await stage('empty slot save',async () => {
+        await row.click({timeout});
+        const message = text => menu().getByText(text+' Slot '+slot+'.',{exact:true});
+        const ok = message('Saved to');
+        await ok.or(message("Couldn't save to")).waitFor({timeout});
+        requireMatch(await ok.isVisible());
+      });
+      return stage('saved slot refresh',async () => {
+        // The acknowledgement and the updated slot list can arrive on
+        // different renders. Require both before leaving the pause menu.
+        await menu().locator('[data-row="'+slot+'"][aria-expanded]').waitFor({timeout});
+        const after = await frame.evaluate(() =>
+          window.EJS_emulator.Module.dolphinRegions?.()?.state === 'preparing');
+        return {preparingBefore:before,preparingAfter:after};
+      });
+    },
+    restore:(slot = '1') => stage('paused slot restore',async () => {
+      const row = await saves(slot);
+      requireMatch(await row.getAttribute('aria-expanded',{timeout}) === 'false');
+      await row.click({timeout});
+      const watcher = await frame.evaluateHandle(watchRestore);
+      let result;
+      try {
+        await button(menu().locator('[data-actions="'+slot+'"]'),'Load').click({timeout});
+        await paused(false);
+      } finally {
+        try { result = await watcher.evaluate(finish => finish()); }
+        finally { await watcher.dispose(); }
+      }
+      requireMatch(result?.pausedAtAck && result.silentAtAck);
+      return result;
+    }),
+    quit:({save = true} = {}) => stage('quit',async () => {
+      await pause();
+      await menu().locator('[data-item="quit"]').click({timeout});
+      const dialog = page.getByRole('dialog',{name:'Leave this game?',exact:true});
+      await button(dialog,save ? 'Save & quit' : 'Leave without saving').click({timeout});
+      await page.waitForURL(url => at(url,demo.origin,path),{timeout});
+      requireMatch(frame.isDetached());
+      frame = null;
+    }),
+    recover:(nextPage = page) => stage('checkpoint recovery',async () => {
+      requireMatch(!frame && nextPage.context() === page.context());
+      if (nextPage !== page) {
+        await login(nextPage);
+        await nextPage.goto(demo.origin+path,{waitUntil:'domcontentloaded',timeout});
+        page = nextPage;
+      }
+      frame = await launch(page,demo,path,true,timeout,diagnostics,options.beforeStart);
+      return frame;
+    })
+  };
+}

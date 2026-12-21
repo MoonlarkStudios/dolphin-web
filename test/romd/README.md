@@ -1,0 +1,115 @@
+# Packaged ROMD checks
+
+Run these from a Linux Dolphin Web checkout with the Playwright dependencies
+installed. Use an isolated ROMD source session with the matching player pin,
+dedicated verified demo receipts and authorized media. Keep all receipts,
+profiles and logs private. This harness uses the ordinary local consumer
+login and a dedicated browser profile. It never accepts a remote origin,
+loads a raw state or changes the host's selected runtime.
+
+Build the ROMD `romd-player` image from the pinned archive. Run disposable
+containers on different loopback ports with the source portal origin as
+`ROMD_PLAYER_ALLOWED_PARENTS`. Keep the defaults on one. On another set
+`ROMD_PLAYER_DOLPHIN_RUST_ENABLED=false`. For a third set
+`ROMD_PLAYER_GAMECUBE_ENABLED=false`. Record the image revision and digest.
+Set `ROMD_ROOT` to the absolute source checkout and `QUAL_TITLE` to one
+verified local GameCube title ID. Use `QUAL_FINGERPRINT` to disambiguate
+receipts if necessary. Do not put their values in a public report.
+
+```sh
+umask 077
+export DOLPHIN_LINUX_GPU=1
+export ROMD_IMAGE_PORT="$default_port"
+node test/romd/candidate.mjs default smoke
+export ROMD_TEST_PROFILE="$new_profile_name"
+node test/romd/candidate.mjs default save
+ROMD_IMAGE_PORT="$cpp_port" node test/romd/candidate.mjs cpp resume
+node test/romd/candidate.mjs default resume
+```
+
+The profile name accepts 1–64 letters, digits or hyphens. Use a unique
+name for each title. Save refuses existing profiles and occupied slot 1.
+Resume requires the same profile. Both load slot 1 twice, check paused
+and silent restore acknowledgement, confirm advancing output and chaining,
+then use Save & Quit. The portal and player keep their original origins.
+A browser-local resolver rule directs the configured player port to the
+specified nginx port. Check the returned server, config and manifest before
+launch. Keep the separate full HTTPS packaged rehearsal mandatory.
+
+## Playback
+
+Start each comparison at the same slot. Keep the disk profile above and
+run default, cpp, cpp, default with the matching port each time. Save each
+command's JSON lines separately. Stop other workloads on the measured CPU
+and GPU before making performance claims.
+
+```sh
+node test/romd/candidate.mjs default quality
+ROMD_SECONDS=900 node test/romd/candidate.mjs default quality
+node test/romd/candidate.mjs default display
+```
+
+Quality accepts 30, 900, 1800 or 3600 seconds. It uses the shared endurance
+sampler for scheduled Web Audio intervals, guest ticks, visible canvas
+changes, allocator and Linux process memory, simulated A and alternating
+stick input through to the guest controller. Every 30 seconds must have
+guest progress, working input, visible motion and active audio. These
+checks can reject a stationary scene. Inspect the chosen checkpoint over
+the whole session. A pass alone says nothing about audible glitches,
+physical controllers or latency. Inspect the reported gaps and trends.
+A once-per-second image comparison cannot measure frame pacing.
+
+Display is a separate 30-second diagnostic. A temporary route verifies
+the presenter source against the manifest and enables its existing worker
+messages. The worker timestamps fresh, repeated and unknown submissions.
+Fresh intervals include the two window boundaries. P99.9 is sensitive to
+individual events in a short window. These timestamps do not measure
+monitor scanout. Neither this diagnostic nor the audio observer establishes
+uninstrumented CPU savings.
+
+On Linux the existing hardware controller can additionally constrain a
+quality run. Use distinct physical cores, one logical CPU per core.
+Check topology first. The following mask is an example for this test host.
+
+```sh
+ROMD_CPUS=8-9 ROMD_HARDWARE=constrained taskset -c 8-9 node test/romd/candidate.mjs default quality
+```
+
+The profiles in [settings](../qualification/hardware/settings.mjs)
+describe a serial Wasm throughput target under scheduling contention.
+Neither frequency nor system-wide settings change. The harness checks
+browser descendants, thread masks, observed workers, sibling activity,
+quotas, residual load, pre/post calibration within five percentage points
+and contender shutdown. A calibration failure invalidates the profile.
+Mesa disk caching is disabled for this browser only to preserve affinity.
+The contenders have a 30-minute safety stop. Limit contention runs to 15
+minutes. Report the observed rates and flags. No simulated result
+establishes equivalence to a particular device.
+
+## Independent diagnostics
+
+Unset `ROMD_TEST_PROFILE` and the hardware and duration variables. These
+checks use temporary profiles.
+
+```sh
+node test/romd/candidate.mjs default execution
+node test/romd/candidate.mjs default fallback
+ROMD_IMAGE_PORT="$disabled_port" node test/romd/candidate.mjs disabled unavailable
+DOLPHIN_LINUX_GPU=0 node test/romd/candidate.mjs default unavailable
+```
+
+Execution verifies two original modules and instruments only their
+responses. It checks hot PowerPC completions and rewritten function
+entries independently. The other counters distinguish cold paths,
+interpreter use and original fallback. Atomic markers perturb generated
+code. Fallback blocks only the batch worker and requires C++ gameplay
+with one reported compiler failure. Unavailable requires either the
+disabled player or a browser actually missing WebGPU or an adapter. It
+rejects grant and runtime requests. Linux GPU mode uses the flags in
+[chromium.mjs](../chromium.mjs), including WebGPU overrides. Qualify
+ordinary browser settings on real clients separately.
+
+Only trust a zero exit and the final passed record. An intermediate
+summary can precede a calibration or shutdown failure. Keep raw output
+private. Report aggregate findings with no paths, account or library
+identities, profiles, media, credentials or save contents.

@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// End-to-end player smoke. Only authorized demo titles, an isolated local
+// source session, and a dedicated Chromium profile under test-results.
+import {createHash} from 'node:crypto';
+import {readFileSync,realpathSync,lstatSync,mkdirSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import {chromium} from 'playwright';
+import {chromiumOptions,requireHardware} from '../chromium.mjs';
+import {openRomd,checkUnavailable} from './session.mjs';
+import {observePlayback,playback,windowCount} from './playback.mjs';
+import {failureSignal} from '../endurance.mjs';
+import {installExecutionMarkers,readExecutionMarkers} from './execution.mjs';
+import {installProbe} from './probe.mjs';
+import {profiles,withHardware} from '../qualification/hardware/index.mjs';
+
+function requireCheck(ok) {
+  if (!ok) throw Error('Unexpected qualification result');
+}
+const json = path => JSON.parse(readFileSync(path,'utf8'));
+const [mode,action] = process.argv.slice(2);
+const display = action === 'display';
+const quality = action === 'quality' || display;
+const fallback = action === 'fallback';
+const unavailable = action === 'unavailable';
+const recover = action === 'resume' || quality;
+const diagnostic = action === 'execution';
+const env = process.env;
+let step = 'setup';
+let context;
+
+async function checkDownload(page,frame,version,rust,compiler) {
+  step = 'diagnostic download';
+  const panel = frame.locator('details.romd-diagnostics');
+  await page.mouse.move(1230,666);
+  await panel.locator('summary').click({timeout:10000});
+  const [download] = await Promise.all([page.waitForEvent('download',{timeout:10000}),
+    panel.getByRole('button',{name:'Download diagnostics'}).click({timeout:10000})]);
+  requireCheck(download.suggestedFilename() === 'romd-gamecube-diagnostics.json');
+  const report = json(await download.path());
+  requireCheck(report.packageVersion === version && report.rustEnabled === rust &&
+    report.compiler.queuedFragments.rewritten === compiler.rewritten &&
+    report.compiler.queuedFragments.direct === compiler.direct &&
+    report.regions.state === 'ready' && report.regions.chainingObserved);
+  await download.delete();
+  await panel.locator('summary').click({timeout:10000});
+}
+
+async function lifecycle(page,session,sample) {
+  const {frame} = session;
+  step = 'pause and resume';
+  await session.pause();
+  await session.resume();
+  if (action === 'save') {
+    step = 'save';
+    await session.save();
+    await session.resume();
+  }
+  if (action === 'save' || action === 'resume') {
+    step = 'slot restore';
+    await session.restore();
+    await session.restore();
+  }
+  step = 'guest progress';
+  const a = await sample();
+  await page.waitForTimeout(3000);
+  const b = await sample();
+  requireCheck(b.frame > a.frame && b.chains > a.chains && b.presenting &&
+    (action === 'smoke' || fallback || b.restored));
+  step = 'quit';
+  await session.quit({save:action === 'save' || action === 'resume'});
+  console.log(JSON.stringify({event:'shutdown',mode,action,fields:b.frame-a.frame,
+    audio:b.audio,restored:b.restored,download:true,detached:frame.isDetached()}));
+}
+
+async function run() {
+  requireCheck(process.argv.length === 4 && (unavailable ? ['default','disabled'].includes(mode) :
+    ['default','cpp'].includes(mode) && (['smoke','save','resume'].includes(action) || quality ||
+    ((diagnostic || fallback) && mode === 'default'))));
+  const root = realpathSync(env.ROMD_ROOT);
+  const {urls} = json(join(root,'.data/dev/session.json'));
+  const player = new URL(urls.player);
+  requireCheck(player.hostname === 'localhost' && player.protocol === 'http:' &&
+    player.origin === urls.player && Number(player.port) >= 1024);
+  const port = Number(env.ROMD_IMAGE_PORT);
+  requireCheck(Number.isInteger(port) && port >= 1024 && port <= 65535);
+  const {dolphin} = json(join(root,'web/tools/emulatorjs/pin.json'));
+  const path = '/dolphin/' + dolphin.version + '/';
+  mkdirSync('test-results',{recursive:true,mode:0o700});
+  const base = realpathSync('test-results');
+  const profile = env.ROMD_TEST_PROFILE;
+  requireCheck(!profile || /^[a-zA-Z0-9-]{1,64}$/.test(profile));
+  requireCheck(Boolean(profile) === (recover || action === 'save'));
+  const directory = profile ? resolve(base,'romd-'+profile) : '';
+  if (recover) requireCheck(realpathSync(directory) === directory);
+  if (action === 'save') {
+    requireCheck(!lstatSync(directory,{throwIfNoEntry:false}));
+    mkdirSync(directory,{mode:0o700});
+  }
+  const options = chromiumOptions();
+  // Mesa's disk cache can widen its thread affinity during GPU startup.
+  // Use the same process-local setting as the qualification harness.
+  if (env.ROMD_HARDWARE) options.env = {...env,MESA_SHADER_CACHE_DISABLE:'true'};
+  // Keep normal Chromium defaults on a machine lacking a usable adapter.
+  if (unavailable && mode === 'default') requireCheck(env.DOLPHIN_LINUX_GPU !== '1');
+  // The API's configured player URL, Origin and CSP all remain unchanged.
+  // Map just its TCP destination to a disposable loopback nginx container.
+  options.args = options.args.map(a => a.startsWith('--host-resolver-rules=') ?
+    '--host-resolver-rules=MAP '+player.host+' 127.0.0.1:'+port : a);
+  step = 'chromium';
+  context = await chromium.launchPersistentContext(directory,{...options,
+    viewport:{width:1280,height:720},acceptDownloads:true});
+  step = 'hardware';
+  if (mode !== 'default' || !unavailable) await requireHardware(context.browser(),true);
+  const page = context.pages()[0];
+  const exercise = () => launch(page,root,player,path,dolphin);
+  if (env.ROMD_HARDWARE || env.ROMD_CPUS) {
+    requireCheck(action === 'quality' && env.ROMD_HARDWARE && env.ROMD_CPUS);
+    // Contender subprocesses have an independent 30-minute safety stop.
+    requireCheck(profiles[env.ROMD_HARDWARE]?.target === 100 || windowCount(env.ROMD_SECONDS) <= 30);
+    const {hardware} = await withHardware(context.browser(),env.ROMD_HARDWARE,env.ROMD_CPUS,async () => {
+      await exercise();
+      await page.goto('about:blank');
+      step = 'calibration';
+    });
+    console.log(JSON.stringify({event:'hardware',hardware}));
+    requireCheck(hardware.onTarget && hardware.repeatable && hardware.noQuota &&
+      hardware.isolation.affinityVerified && hardware.isolation.lowResidual &&
+      hardware.isolation.lowSiblingActivity && hardware.isolation.pressureObserved !== false &&
+      hardware.contendersStopped);
+  } else await exercise();
+  console.log(JSON.stringify({status:'passed',mode,action}));
+}
+
+async function launch(page,root,player,path,dolphin) {
+  step = 'pinned image';
+  const config = await page.goto(player.origin+'/player-config.json');
+  step = 'nginx configuration';
+  const settings = await config.json();
+  requireCheck(config.status() === 200 && config.headers().server?.startsWith('nginx/') &&
+    settings.cores.includes('dolphin') === (mode !== 'disabled') &&
+    settings.dolphinRustEnabled === (mode === 'disabled' ? undefined : mode === 'default'));
+  const fixture = {root,diagnostics:false,recover,fingerprint:env.QUAL_FINGERPRINT,
+    titleId:env.QUAL_TITLE,timeoutMs:120000};
+  if (unavailable) {
+    let transferred = false;
+    await page.route('**/*',route => {
+      const r = route.request();
+      const url = new URL(r.url());
+      if ((url.origin === player.origin && url.pathname.startsWith(path)) ||
+          /^\/api\/releases\/[^/]+\/manifest$/.test(url.pathname)) {
+        transferred = true;
+        return route.abort();
+      }
+      return route.continue();
+    });
+    await checkUnavailable(page,fixture,mode === 'disabled');
+    requireCheck(!transferred);
+    console.log(JSON.stringify({event:'unavailable',mode,transferred}));
+    return;
+  }
+  step = 'manifest identity';
+  const response = await page.goto(player.origin+path+'manifest.json');
+  requireCheck(response.status() === 200 &&
+    createHash('sha256').update(await response.body()).digest('hex') === dolphin.manifestSha256);
+  if (diagnostic) {
+    step = 'instrumentation';
+    await installExecutionMarkers(page,player.origin,dolphin.version,(await response.json()).files);
+  }
+  let verifyDisplay;
+  if (display) {
+    step = 'presentation probe';
+    verifyDisplay = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
+      'data/cores/dolphin-webgpu/',['host.js'],(_,source) => {
+        const parts = source.split('diagnostics = false, WorkerClass');
+        requireCheck(parts.length === 2);
+        return parts.join('diagnostics = true, WorkerClass');
+      });
+  }
+  const count = quality && windowCount(env.ROMD_SECONDS);
+  if (quality) await observePlayback(page,display);
+  let aborted = 0;
+  if (fallback) {
+    await page.route(player.origin+path+'data/cores/dolphin-webgpu/compiler/region-worker.wasm',
+      route => {
+        ++aborted;
+        return route.abort();
+      });
+  }
+  const loaded = new Set();
+  page.on('response',r => {
+    const url = new URL(r.url());
+    if (url.origin === player.origin && url.pathname.startsWith(path) && r.ok())
+      loaded.add(url.pathname.slice(path.length));
+  });
+  const started = performance.now();
+  step = 'launch';
+  const session = await openRomd(page,fixture);
+  const launchMs = Math.round(performance.now()-started);
+  const {frame} = session;
+  step = 'region preparation';
+  await frame.waitForFunction(() => {
+    const r = window.EJS_emulator.Module.dolphinRegions?.();
+    return r && r.state !== 'preparing' && (r.state !== 'ready' || r.chained > 0);
+  },null,{polling:200,timeout:120000});
+  const sample = () => frame.evaluate(() => {
+    const c = window.EJS_emulator.Module;
+    if (!c._DolphinWeb_SyncField()) throw Error('No field fence');
+    const r = c.dolphinRegions();
+    return {state:r.state,chains:r.chained,ms:r.ms,modules:r.modules,warmed:r.warmed,
+      rejected:r.declined+r.invalid+r.stale,compiler:c.dolphinCompiler(),frame:c._GetFrame()>>>0,
+      audio:c.AL?.currentCtx?.audioCtx?.state,presenting:c.presentation.stats.active,
+      restored:c.presentation.stats.epoch > 0 &&
+        c.presentation.stats.epoch === c.presentation.stats.appliedEpoch};
+  });
+  const first = await sample();
+  const prefix = 'data/cores/dolphin-webgpu/';
+  const rust = mode === 'default';
+  if (diagnostic) {
+    step = 'execution proof';
+    const initial = await readExecutionMarkers(frame);
+    await page.waitForTimeout(15000);
+    const final = await readExecutionMarkers(frame);
+    console.log(JSON.stringify({version:dolphin.version,action,initial,final}));
+    requireCheck(first.state === 'ready' && !first.compiler.fallbacks && first.compiler.direct > 0 &&
+      final.hot > initial.hot && final.rewritten > initial.rewritten);
+    await session.quit({save:false});
+    return;
+  }
+  console.log(JSON.stringify({version:dolphin.version,mode,action,launchMs,first,
+    compilerFetch:loaded.has(prefix+'compiler/region-worker.wasm'),
+    directFetch:loaded.has(prefix+'compiler/paired-worker.wasm')}));
+  requireCheck(first.state === 'ready' && first.rejected === 0 && first.chains > 0 &&
+    first.presenting && first.compiler.policy && first.compiler.requested === rust &&
+    first.compiler.fallbacks === Number(fallback) && aborted === Number(fallback) &&
+    (first.compiler.rewritten > 0) === (rust && !fallback) &&
+    loaded.has(prefix+'compiler/region-worker.wasm') === (rust && !fallback) &&
+    ((rust && !fallback) || !first.compiler.direct) &&
+    (!first.compiler.direct || loaded.has(prefix+'compiler/paired-worker.wasm')) &&
+    (rust || !loaded.has(prefix+'compiler/paired-worker.wasm')));
+  if (quality) {
+    verifyDisplay?.();
+    step = 'playback';
+    await playback(session,count,display,row => console.log(JSON.stringify(row)));
+    await session.quit({save:false});
+    return;
+  }
+  await checkDownload(page,frame,dolphin.version,rust,first.compiler);
+  await lifecycle(page,session,sample);
+}
+
+try {
+  await run();
+} catch (error) {
+  const detail = /^ROMD qualification failed at [a-zA-Z -]+$/.test(error.message) ? error.message : step;
+  if (step === 'playback') {
+    const {kind,operation} = failureSignal(error);
+    console.error(JSON.stringify({kind,operation}));
+  }
+  console.error('Player smoke failed at '+detail);
+  process.exitCode = 1;
+} finally {
+  await context?.close();
+}

@@ -1,6 +1,6 @@
 // Worker timestamp of the actual canvas submission. Distinct XFB tags are
 // a different signal from image changes sampled by the browser.
-export function frameCoverage({from, to, frames}) {
+export function frameCoverage({from, to, frames}, {extended = false} = {}) {
   const counts = {new:0, repeat:0, older:0, unknown:0};
   if (!Number.isFinite(to - from) || to <= from) throw Error('Missing presentation window');
   const gaps = [];
@@ -20,13 +20,15 @@ export function frameCoverage({from, to, frames}) {
   gaps.push(to - lastNew);
   gaps.sort((a,b) => a-b);
   const round = n => Math.round(n * 100) / 100;
+  const percentile = p => round(gaps[Math.ceil(p * gaps.length) - 1]);
   return {...counts, newHz:round(counts.new * 1000 / (to - from)),
-    p95Ms:round(gaps[Math.ceil(.95 * gaps.length) - 1]), p99Ms:round(gaps[Math.ceil(.99 * gaps.length) - 1]),
+    ...(extended && {p50Ms:percentile(.5), p999Ms:percentile(.999)}),
+    p95Ms:percentile(.95), p99Ms:percentile(.99),
     longestMs:round(gaps.at(-1)), over50Ms:gaps.filter(n => n > 50).length};
 }
 
-export function summarizePresentation(sample) {
-  const result = frameCoverage(sample);
+export function summarizePresentation(sample, options) {
+  const result = frameCoverage(sample, options);
   if (!result.new) throw Error('Missing or out-of-order tagged frames');
   return result;
 }
