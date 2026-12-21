@@ -26,3 +26,5 @@ done
 node tests/region-policy.mjs
 node tests/region-worker.mjs
 node tests/paired-worker.mjs
+node ../test/production-direct.mjs
+node ../test/production-batch.mjs

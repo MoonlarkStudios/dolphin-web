@@ -33,6 +33,13 @@ export function beginMountedRegions(core, playing) {
   }) : undefined;
   const session = beginRegionPlan(core, () => false, signal => planMountedDisc(core, signal), {
     createAssembler:createMountedAssembler,
+    loadCompiler:core.dolphinRustEnabled === false ? undefined : async (key,signal) => {
+      const [{loadCompiler},{regionHash}] = await Promise.all([
+        import('./compiler/index.js'),import('./devices/aot-plan.js')
+      ]);
+      const create = await loadCompiler(key,signal);
+      return (core,options) => create(core,{...options,regionHash});
+    },
     beforeTranslate:pacing && (signal => pacing.beforeTranslate(signal, replay?.stats.firstAppliedAt))
   });
   // The first successful restore may predate the asynchronous planner import.
