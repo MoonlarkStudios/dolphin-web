@@ -526,6 +526,57 @@ definitions, 477 were replaced on successful completion. This counts
 Wasm stores before Chromium optimization. It cannot establish which
 stores survived machine-code generation or how often a helper ran.
 
+### Locally defined factors
+
+The December 22 extension to `--scalar` checks what the Wasm generator
+still does when the PowerPC sequence establishes operand precision.
+The [Rust planner](region-optimizer/src/scalar_span.rs) records the
+last definition of the C factor before the current operation. It
+distinguishes loads from arithmetic and counts the subset with both
+A and C defined in the span. A multiply overwriting its own input
+must first read the old definition. A store defines no FPR. Every
+independent entry or unsupported operation resets the analysis.
+
+For spans with a local C factor, require a witness for every product.
+Match both FP helper references by block, guest position and word.
+Check the paired result stores in the successful arm. Decode the
+constant-true MSR branch's fast arm at instruction boundaries. Require
+one exact `EmitForce25BitNonDenormal` sequence from local 40 followed
+by the multiply, or from local 44 followed by the fused path's local
+assignment. This tests the installed Wasm, before browser optimization.
+The analysis found 990 such spans with 3,046 products in the five
+original samples. All retained eligible spans passed. Modules for
+422 more eligible spans were unavailable.
+
+The first five numeric columns project millions of product executions
+from historical block starts, assuming completion. The first includes
+missing modules. The remaining columns require the full witness.
+Load means the last local definition of C was an `lfs`. Both means
+both factors were local. Triple requires a fused operation and a
+local addend as well. CPU columns charge entire sampled owners once
+per column. They include unrelated instructions and alternate paths.
+
+| Scene | Local C | Verified C | Load | Both | Triple | CPU with local C | CPU with both |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 29.77 | 28.41 | 12.48 | 14.97 | 4.62 | 15.47% | 13.28% |
+| B | 59.64 | 58.76 | 29.66 | 35.35 | 14.93 | 13.74% | 11.89% |
+| C | 24.66 | 23.80 | 14.74 | 14.39 | 0.04 | 7.82% | 5.78% |
+| D | 21.25 | 20.13 | 11.85 | 12.31 | 3.32 | 6.77% | 3.77% |
+| E | 20.34 | 18.83 | 12.78 | 13.62 | 0.00 | 7.48% | 5.71% |
+| D repeat | 21.33 | 20.65 | 12.39 | 12.78 | 3.65 | 6.94% | 4.44% |
+| E repeat | 20.52 | 19.53 | 13.12 | 14.00 | 0.00 | 8.00% | 6.10% |
+
+Use B to study keeping both inputs and intermediate results local.
+Use E to check whether a proposed path depends on fused triples.
+The [direct prefix](scalar-prefix.md) already avoids redundant
+rounding for checked singles in its restricted domain. Extending
+that domain needs proofs of finite values on successful edges,
+including after slow paths. Two finite promoted binary32 factors
+have an exact binary64 product. A later addition can still require
+midpoint correction. Preserve signed zero, NaNs, exceptions,
+FI/FR and the original failing instruction's state. Projected counts
+alone give no estimate of the CPU that this would save.
+
 ### Chromium store comparison
 
 For each scene, select the narrower span with the largest product of
@@ -776,6 +827,7 @@ for scene in A B C D E; do
     "$native" "$cumulative" "$original" "$blockCounters" "$scene"
 done
 for scene in D E; do
+  node "$paths" --scalar "$native" "$repeat" "$original" "$blockCounters" "$scene"
   node "$paths" --inline "test-results/inline-repeat-$scene" \
     "$native" "$repeat" "$original" "$blockCounters" "$scene"
 done

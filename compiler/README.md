@@ -29,6 +29,17 @@ with both word reversal templates active. Each comparison regressed
 in nine of ten matched orders. Keep the optimization disabled.
 
 **Latest repeated engineering result, December 22.** The
+[signed MEM1 experiment](bias.md) moved a sign-bit adjustment from
+each word address to the heap constant. On top of the SIMD reversals
+it saved a median 0.37% of emulation-thread CPU in 20 matched orders
+and increased preparation by 877 ms. The combined median was
+**3.750× native**, versus **3.761×** for SIMD alone and **3.814×**
+for the cumulative control in the same campaign. Keep the standalone
+pass disabled. A [precision analysis](native-paths.md#locally-defined-factors)
+identifies where the direct compiler could remove rounding and
+intermediate register traffic together.
+
+**Earlier repeated engineering result, December 22.** The
 [word reversal comparison](endian.md) measured **3.714× native**
 with both SIMD rewrites against **3.772×** for the unchanged cumulative
 control. Median paired CPU fell 1.50%. Preparation increased by
