@@ -1,8 +1,17 @@
 # wasm-dolphin/src/upstream-discio-worker.js
 # SHA256 c0e33bb973494e1dffa22f1f8a01d8be81e0f82e35ec78546eb10c2b5547c5ac
 # Reuse the command decoder and send completed swaps to the display adapter.
+# Allocate the pipeline trace only when explicitly enabled by the upstream harness.
+# Keep viewport metadata and shader dumps behind their upstream diagnostic flags.
 --- a/upstream-discio-worker.js
 +++ b/upstream-discio-worker.js
+@@ -771,5 +771,5 @@
+ // Patch 0219: the miss counters asked for (the drop sampler's start)
+ let harnessLoadStats = false;
+-const harnessPipelineLog = createPipelineLog();
++let harnessPipelineLog = null;
+ let harnessSwapRead = null;
+ let harnessPresentRead = 0;
 @@ -1498,5 +1498,5 @@
 
  // Timed for replayBusy (its synchronous part: src/occupancy-stats.js).
@@ -16,34 +25,41 @@
 +    wgpuStalePresent.newBackbuffer();
      wgpuLastBackbufferSourceTextureId = 0;
      wgpuReplayClassifier.recordLoadBoundary(loadRingBoundary);
-@@ -3066,4 +3067,5 @@
+@@ -2460,5 +2461,6 @@
+       }
+       if (payload.pipeline) {
++        harnessPipelineLog ??= createPipelineLog();
+         harnessPipeline = true;
+         moduleInstance?._DolphinWeb_HarnessSwapsEnable?.(1);
+       }
+@@ -3066,4 +3068,5 @@
    wgpuInputBackbufferReadbackPending = false;
    wgpuInputVisualBaselineReady = false;
 +  wgpuStalePresent.newBackbuffer();
    wgpuLastBackbufferSourceTextureId = 0;
    wgpuAtomicPassReplay = Boolean(requestedWgpuAtomicPassReplay);
-@@ -11866,5 +11868,5 @@
+@@ -11866,5 +11869,5 @@
          if (kk === 1) byB[bb] = rr;
        }
 -      vpDiagBgTexByBinding.set(id, byB);
 +      (vpDiagBgTexByBinding ??= new Map()).set(id, byB);
      }
    }
-@@ -12390,5 +12392,5 @@
+@@ -12390,5 +12393,5 @@
  // cannot, since every entry carries it.
  const vpDiagRtDraws = new Map();   // texId -> cumulative draws into it
 -const vpDiagBgTexByBinding = new Map();  // bgId -> {binding: texId}
 +let vpDiagBgTexByBinding;  // bgId -> {binding: texId}, only for viewport diagnostics
  const vpDiagFsTexBinding = new Map();    // fsId -> texture binding it samples
  const vpDiagFsSource = new Map();        // fsId -> translated WGSL
-@@ -12605,5 +12607,5 @@
+@@ -12605,5 +12608,5 @@
    const layTex = vpDiagPipeVtx.get(pipelineId);
    const wantB = layTex ? vpDiagFsTexBinding.get(layTex.fsId) : undefined;
 -  const byB = vpDiagBgTexByBinding.get(self._wgCurBg1);
 +  const byB = vpDiagBgTexByBinding?.get(self._wgCurBg1);
    const texId = (byB && wantB !== undefined && byB[wantB] !== undefined)
      ? byB[wantB]
-@@ -13687,5 +13689,6 @@
+@@ -13687,5 +13690,6 @@
    // Same queue: the copy runs before any later pass renders into f.tex.
    wgpuVsync.shown(f);
 -  wgpuNewFrames.shown(f.tag, f.tagEpoch);
@@ -51,20 +67,20 @@
 +  reportPresentation(kind);
    // v3: streamed at queue time (streamWgpuVsyncFrame), not here.
    recordPresentedFrame(f.coreFrame, f.shownVi, f.tag, f.tagEpoch);
-@@ -14207,4 +14210,5 @@
+@@ -14207,4 +14211,5 @@
        if (passFbId === 0) {
          lastBackbufferSourceTextureId = currentBackbufferSourceTextureId;
 +        wgpuStalePresent.newBackbuffer();
          wgpuLastBackbufferSourceTextureId = currentBackbufferSourceTextureId;
        }
-@@ -15217,5 +15221,5 @@
+@@ -15217,5 +15222,5 @@
              // textures textured draws later SAMPLE — if they are empty
              // post-copy-to-vram, every consumer is black (§15a).
 -            if (!depthId && ct.format === "rgba8unorm" &&
 +            if (wgpuDeepReplayDiagnostics && !depthId && ct.format === "rgba8unorm" &&
                  ct.tex.width <= 1024) {
                self._wgCopyTargets = self._wgCopyTargets || new Set();
-@@ -16560,6 +16564,5 @@
+@@ -16560,6 +16565,5 @@
              // (v3); shown and counted at the next rAF. A present with no
              // backbuffer pass since the previous one queues nothing.
 -            queueWgpuVsyncFrame(api?.getFrame?.() ?? 0, wgpuExactCapture.currentBoot(), !hardwareInputMarkerApplied,
@@ -72,7 +88,7 @@
 +            presentLibretro(presentFrameTag, presentFrameTagEpoch);
            } else {
              if (streamCapture.active && !hardwareInputMarkerApplied) streamCapture.offerCanvas(renderCanvas, api?.getFrame?.() ?? 0);
-@@ -16635,5 +16638,9 @@
+@@ -16635,5 +16639,9 @@
              }
              m.delete(id);
 -            if (tag === 3) webGpuObjects.bindGroupSamplingMasks.delete(id);
@@ -83,3 +99,114 @@
 +            if (tag === 3) retireBindGroupMetadata(id);
            }
            break;
+@@ -17129,5 +17137,5 @@
+   // can be checked against the bytes that were actually uploaded, rather than
+   // assuming a leading float32x3.
+-  vpDiagPipeVtx.set(pipelineId, {
++  if (!vpDiagDone) vpDiagPipeVtx.set(pipelineId, {
+     stride,
+     fsId,
+@@ -17319,9 +17327,9 @@
+   // BEFORE the reverse-Z flip. Log what the descriptor actually carries, so
+   // "flipped to greater-equal" is observed rather than assumed.
+-  if (d.depthStencil && !self._wgCmpLogged) {
++  if (!vpDiagDone && d.depthStencil && !self._wgCmpLogged) {
+     self._wgCmpLogged = (self._wgCmpLogged || 0) + 1;
+     if (self._wgCmpLogged <= 0) { /* unreachable, keeps shape */ }
+   }
+-  if (d.depthStencil) {
++  if (!vpDiagDone && d.depthStencil) {
+     const key = `final depthCompare=${d.depthStencil.depthCompare} ` +
+       `write=${d.depthStencil.depthWriteEnabled}`;
+@@ -17379,5 +17387,5 @@
+ // real shader set survives GLSL→Naga→WGSL→browser end-to-end.
+ function replayCreateShader(id, blobPtr, blobLen, stage) {
+-  if (!self._webGpuShaderSeen) {
++  if (wgpuDeepReplayDiagnostics && !self._webGpuShaderSeen) {
+     self._webGpuShaderSeen = true;
+     console.log(
+@@ -17401,6 +17409,6 @@
+     local.set(shared);
+     wgsl = webGpuTextDecoder.decode(local);
+-    vpDiagShaderStage[stage] = (vpDiagShaderStage[stage] || 0) + 1;
+-    if (stage === 2 && /discard/.test(wgsl)) {
++    if (!vpDiagDone) vpDiagShaderStage[stage] = (vpDiagShaderStage[stage] || 0) + 1;
++    if (!vpDiagDone && stage === 2 && /discard/.test(wgsl)) {
+       if (++vpDiagShaderWithDiscard === 1) {
+         const i = wgsl.indexOf("discard");
+@@ -17411,10 +17419,10 @@
+     // Keep vertex sources too: vertexColour0.a is computed here, and the
+     // constants feeding it measured correct.
+-    if ((stage === 2 || stage === 0) && wgsl.length < 60000) vpDiagFsSource.set(id, wgsl);
+-    if (stage === 2) {
++    if (!vpDiagDone && (stage === 2 || stage === 0) && wgsl.length < 60000) vpDiagFsSource.set(id, wgsl);
++    if (!vpDiagDone && stage === 2) {
+       const mb0 = /@group\(1\)\s*@binding\((\d+)\)\s*var[^;]*texture_2d_array/.exec(wgsl);
+       if (mb0) vpDiagFsTexBinding.set(id, Number(mb0[1]));
+     }
+-    if (stage === 2 && !self._vpDiagFsBindingsLogged) {
++    if (!vpDiagDone && stage === 2 && !self._vpDiagFsBindingsLogged) {
+       self._vpDiagFsBindingsLogged = true;
+       const calls = wgsl.match(/textureSample[A-Za-z]*\([^;]*?\);/g) || [];
+@@ -17443,5 +17451,5 @@
+   // shader id ↔ [webgpu-DIAG-attr]'s pcfg vs=<id> attrs to find the
+   // vertex-attribute interface mismatch.
+-  if (stage === 0 && (self._wgWgslN = (self._wgWgslN || 0) + 1) <= 24) {
++  if (wgpuDeepReplayDiagnostics && stage === 0 && (self._wgWgslN = (self._wgWgslN || 0) + 1) <= 24) {
+     const mi = wgsl.indexOf("fn main(");
+     let sig = "(no main)";
+@@ -17455,5 +17463,5 @@
+   // to trace how @builtin(position) is computed from the position attr
+   // + VSBlock (clip-space / projection / Y-Z-W convention).
+-  if (stage === 0 && wgsl.length > 5000 && wgsl.indexOf("@location(0)") >= 0 &&
++  if (wgpuDeepReplayDiagnostics && stage === 0 && wgsl.length > 5000 && wgsl.indexOf("@location(0)") >= 0 &&
+       !self._wgVsFull) {
+     self._wgVsFull = true;
+@@ -17466,5 +17474,5 @@
+   // texture sampling, TEV combiner, alpha test, ocol0 output to find
+   // why textured draws output black.
+-  if (stage === 2 && wgsl.length > 4000 && !self._wgFsFull) {
++  if (wgpuDeepReplayDiagnostics && stage === 2 && wgsl.length > 4000 && !self._wgFsFull) {
+     self._wgFsFull = true;
+     for (let o = 0; o < wgsl.length; o += 1600) {
+@@ -17475,5 +17483,5 @@
+   // §28: stash pixel-shader WGSL by id (capped) so the EFB-draw tally
+   // can dump the specific black-backdrop FS on demand.
+-  if (stage === 2) {
++  if (wgpuDeepReplayDiagnostics && stage === 2) {
+     self._wgFsSrc = self._wgFsSrc || {};
+     if (self._wgFsSrc[id] === undefined &&
+@@ -17486,5 +17494,5 @@
+   // output. Dump the backdrop VS alongside its FS to see how color0 is
+   // synthesised (per-vertex attr vs lighting/material UBO constants).
+-  if (stage === 0) {
++  if (wgpuDeepReplayDiagnostics && stage === 0) {
+     self._wgVsSrc = self._wgVsSrc || {};
+     if (self._wgVsSrc[id] === undefined &&
+@@ -17500,5 +17508,5 @@
+   // copy VS (vertex_index fullscreen-tri + src_offset/src_size from the
+   // PSBlock UBO) and the copy FS (SampleEFB → ocol0) for the real cause.
+-  if (wgsl.length < 4000 &&
++  if (wgpuDeepReplayDiagnostics && wgsl.length < 4000 &&
+       (self._wgUtilN = (self._wgUtilN || 0) + 1) <= 8) {
+     for (let o = 0; o < wgsl.length; o += 1600) {
+@@ -17532,5 +17540,5 @@
+     if (!harnessWgslCorpus.has(hash)) harnessWgslCorpus.set(hash, { stage, wgsl });
+   }
+-  if (webGpuObjects.shaders.size <= 4) {
++  if (wgpuDeepReplayDiagnostics && webGpuObjects.shaders.size <= 4) {
+     console.log(
+       `[webgpu-cmd-shader] GPUShaderModule created id=${id} stage=${stage} ` +
+@@ -17549,5 +17557,5 @@
+       if (errs.length === 0) {
+         webGpuObjects.shaderOk += 1;
+-        if (webGpuObjects.shaderOk <= 4) {
++        if (wgpuDeepReplayDiagnostics && webGpuObjects.shaderOk <= 4) {
+           console.log(
+             `[webgpu-cmd-shader] module id=${id} stage=${stage} compiled OK ` +
+@@ -17564,4 +17572,5 @@
+             `L${e0.lineNum}:${e0.linePos} ${String(e0.message).slice(0, 220)}`
+           );
++          if (!wgpuDeepReplayDiagnostics) return;
+           // Day-31: dump the offending WGSL so we can see the
+           // cyclic-function pattern Naga emitted. Cap to keep the log
