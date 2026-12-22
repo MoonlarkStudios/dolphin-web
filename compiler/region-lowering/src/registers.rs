@@ -36,7 +36,10 @@ struct Read {
 pub(crate) struct Registers {
     pending: [Option<Read>; COUNT],
     depth: usize,
-    previous: [Option<Op>; 5],
+    // Both patterns need at most five predecessors. Use a power-of-two
+    // ring so that ordinary instructions only write one slot.
+    previous: [Option<Op>; 8],
+    cursor: usize,
 }
 
 impl Registers {
@@ -83,9 +86,13 @@ impl Registers {
             0x00 | 0x0c..=0x0f | 0x12 => self.pending.fill(None),
             _ => {}
         }
-        self.previous.rotate_left(1);
-        self.previous[4] = Some(op);
+        self.previous[self.cursor] = Some(op);
+        self.cursor = (self.cursor + 1) % self.previous.len();
         Some(())
+    }
+
+    fn prior(&self, distance: usize) -> Option<Op> {
+        self.previous[self.cursor.wrapping_sub(distance) % self.previous.len()]
     }
 
     fn assign(&mut self, r: usize, op: Op, edits: &mut Edits<'_>, summary: &mut Summary) {
@@ -97,8 +104,8 @@ impl Registers {
             summary.removed_loads += 1;
         }
         // A tee also pushes its value, so its own load is never removable.
-        if let [.., Some(base), Some(load)] = self.previous
-            && op.opcode == SET
+        if op.opcode == SET
+            && let (Some(base), Some(load)) = (self.prior(2), self.prior(1))
             && base.opcode == GET
             && base.argument == 0
             && load.opcode == LOAD
@@ -116,7 +123,9 @@ impl Registers {
     // destination is cached the suffix sets a local and drops the pointer.
     // Retain just the arithmetic. A zero operand is an identity for i32.add.
     fn fold_add(&self, drop: Op, edits: &mut Edits<'_>) -> bool {
-        let [Some(base), Some(left), Some(right), Some(add), Some(set)] = self.previous else {
+        let [Some(base), Some(left), Some(right), Some(add), Some(set)] =
+            [5, 4, 3, 2, 1].map(|i| self.prior(i))
+        else {
             return false;
         };
         if base.opcode != GET

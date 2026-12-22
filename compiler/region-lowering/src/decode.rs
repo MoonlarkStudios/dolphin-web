@@ -57,6 +57,9 @@ pub(crate) fn instructions(code: &[u8]) -> Option<Instructions<'_>> {
 impl Iterator for Instructions<'_> {
     type Item = Result<Op, ()>;
 
+    // In the Wasm worker an out-of-line step spills the entire Op to
+    // linear memory. Keep the result and reader cursor in the scan loop.
+    #[cfg_attr(target_arch = "wasm32", inline(always))]
     fn next(&mut self) -> Option<Self::Item> {
         if self.depth == 0 {
             return None;
@@ -70,6 +73,7 @@ impl Iterator for Instructions<'_> {
 }
 
 impl Instructions<'_> {
+    #[cfg_attr(target_arch = "wasm32", inline(always))]
     fn read(&mut self) -> Option<Op> {
         let input = &mut self.input;
         let start = input.at;
@@ -169,6 +173,7 @@ impl Reader<'_> {
 
     // Relocations use padded five-byte encodings. Unused bits in the last
     // byte must still be zero for u32, or copies of the sign bit for i32/i64.
+    #[cfg_attr(target_arch = "wasm32", inline(always))]
     fn unsigned(&mut self) -> Option<u32> {
         let mut value = 0;
         for shift in (0..32).step_by(7) {
@@ -184,6 +189,7 @@ impl Reader<'_> {
         None
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(always))]
     fn signed(&mut self, bits: u32) -> Option<u64> {
         let mut value = 0;
         for shift in (0..bits).step_by(7) {
@@ -206,6 +212,7 @@ impl Reader<'_> {
         None
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(always))]
     fn memory(&mut self, max_alignment: u32) -> Option<u32> {
         if self.unsigned()? > max_alignment {
             return None;
