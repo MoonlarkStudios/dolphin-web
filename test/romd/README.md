@@ -225,6 +225,27 @@ straddling acknowledgement can count before listener gain returns.
 These measurements cannot establish physical display timing, the first
 audible sample or speaker output.
 
+For a separate Rust-only test, run `default resume-batch` and
+`default resume-sliced` in both orders. These actions also verify and
+intercept the compiler wrapper. Both keep the translation pacer off
+and record the same stages. The sliced arm yields to the page after
+two milliseconds at a complete fragment boundary, then checks cancellation.
+Neither arm interrupts a Rust call, changes direct proof checks or
+allows partially rewritten inputs into assembly. A single fragment
+can overrun the budget.
+
+Require the same profile, image, installed modules, fragments, rewrites
+and direct counts. Reject compiler and assembler fallback. The sliced
+arm runs throughout preparation and must start at least one yield
+in the first five seconds after Resume. Compare `stages.batch`
+(synchronous rewrite work), `wait` (yields), `directAttempts`
+(including the check when direct translation is absent),
+`changedAssembly` (changed batches only, including response waits)
+and `validation`. Each stage records elapsed time, overlap and starts
+within the first five seconds and the longest single interval.
+These are page clock durations. They cannot
+establish compiler CPU time or physical audio continuity.
+
 ### Constrained playback
 
 On Linux the hardware controller can constrain a quality run or either

@@ -8,6 +8,7 @@ import './romd/session.test.mjs';
 import './romd/diagnostics.test.mjs';
 import './romd/playback.test.mjs';
 import './romd/pacing.test.mjs';
+import './romd/batch-slicing.test.mjs';
 import './romd/execution.test.mjs';
 import './romd/transition-vi.test.mjs';
 import './romd/transition.test.mjs';

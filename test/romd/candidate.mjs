@@ -12,6 +12,7 @@ import {failureSignal} from '../endurance.mjs';
 import {installExecutionMarkers,readExecutionMarkers} from './execution.mjs';
 import {installProbe} from './probe.mjs';
 import {installPacing,pacingExposure,verifyPacingSample} from './pacing.mjs';
+import {batchSource,verifyBatchStages} from './batch-slicing.mjs';
 import {verifiedReport} from './diagnostics.mjs';
 import {profiles,withHardware} from '../qualification/hardware/index.mjs';
 
@@ -27,7 +28,9 @@ const fallback = action === 'fallback';
 const unavailable = action === 'unavailable';
 const refuseWebGL = action === 'webgl-unavailable';
 const diagnostic = action === 'execution';
-const pacing = action === 'resume-paced' || action === 'resume-unpaced';
+const slicing = action === 'resume-batch' || action === 'resume-sliced';
+const sliced = action === 'resume-sliced';
+const pacing = action === 'resume-paced' || action === 'resume-unpaced' || slicing;
 const paced = action === 'resume-paced';
 const startup = action === 'resume-audio' || action === 'resume-audio-warm' || pacing;
 const recover = action === 'resume' || action === 'reloads' || quality || startup;
@@ -130,6 +133,7 @@ async function lifecycle(page,session,sample,action) {
 }
 
 async function run() {
+  if (slicing) requireCheck(mode === 'default');
   requireCheck(process.argv.length === 4 && (unavailable ? ['default','disabled'].includes(mode) :
     ['default','cpp'].includes(mode) && (['smoke','save','resume','reloads','switch'].includes(action) || quality || startup ||
     ((diagnostic || fallback || refuseWebGL) && mode === 'default'))));
@@ -243,13 +247,15 @@ async function launch(page,root,player,path,dolphin,visit) {
   const count = quality && windowCount(env.ROMD_SECONDS);
   if (transition) requireCheck(count === 4);
   let profiler, finishLookup, identify, verifyWarmup;
-  let verifyAck;
+  let verifyAck,verifyBatch;
   if (pacing) {
     step = 'translation pacing probe';
     // Use the existing presentation messages for first output instead of
     // asking openRomd to fence the CPU inside the passive interval.
     fixture.diagnostics = true;
     verifyAck = await installPacing(page,player.origin,dolphin.version,(await response.json()).files,paced);
+    if (slicing) verifyBatch = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
+      'data/cores/dolphin-webgpu/compiler/',['index.js'],(_,source) => batchSource(source,sliced));
   } else if (startup) {
     step = 'first restore acknowledgement';
     await page.addInitScript({content:'window.captureResume = ' + beginResumeAudio.toString()});
@@ -321,16 +327,17 @@ async function launch(page,root,player,path,dolphin,visit) {
     const r = window.EJS_emulator.Module.dolphinRegions?.();
     return r && r.state !== 'preparing' && (r.state !== 'ready' || r.chained > 0);
   },null,{polling:200,timeout:120000});
-  const sample = () => frame.evaluate(() => {
+  const sample = () => frame.evaluate(includeAssembly => {
     const c = window.EJS_emulator.Module;
     if (!c._DolphinWeb_SyncField()) throw Error('No field fence');
     const r = c.dolphinRegions();
     return {state:r.state,chains:r.chained,ms:r.ms,modules:r.modules,warmed:r.warmed,
+      ...(includeAssembly && {assemblyFallback:r.assemblyFallback}),
       rejected:r.declined+r.invalid+r.stale,compiler:c.dolphinCompiler(),frame:c._GetFrame()>>>0,
       audio:c.AL?.currentCtx?.audioCtx?.state,presenting:c.presentation.stats.active,
       restored:c.presentation.stats.epoch > 0 &&
         c.presentation.stats.epoch === c.presentation.stats.appliedEpoch};
-  });
+  },slicing);
   const first = await sample();
   page.off('response',observed);
   if (compile || (startup && !pacing)) {
@@ -377,10 +384,14 @@ async function launch(page,root,player,path,dolphin,visit) {
         const core = window.EJS_emulator.Module;
         return {requested:core.dolphinPaceTranslation,metrics:core.dolphinRegions().translationPacing};
       });
+      verifyBatch?.();
+      const stages = slicing ? await frame.evaluate(() =>
+        window.batchReport(window.EJS_emulator.Module.presentation.stats.firstAppliedAt)) : undefined;
       await session.quit({save:false});
       const exposure = pacingExposure(paced,observation);
-      console.log(JSON.stringify({event:'resume',...diagnosticLabel,anchor:'applied',exposure,...passive}));
+      console.log(JSON.stringify({event:'resume',...diagnosticLabel,anchor:'applied',exposure,stages,...passive}));
       requireCheck(exposure.exposed === paced);
+      if (slicing) verifyBatchStages(first,stages,sliced);
       return;
     }
     await session.quit({save:false});
