@@ -3,18 +3,31 @@ import {readFileSync} from 'node:fs';
 import {checkStagedTimer} from '../scripts/browser-engine.mjs';
 import {emulatorDemoRoutes} from '../scripts/serve-emulatorjs.mjs';
 import {serveFiles} from '../scripts/serve.mjs';
+import {trafficRoutes} from './gpr-traffic/routes.mjs';
+import {rustRoutes} from './rust-regions/routes.mjs';
+import {chainRoutes} from './rust-regions/chain-stub.mjs';
+import {outlineRoutes} from './rust-regions/fp-routes.mjs';
+import {studyRoutes} from './rust-regions/fallback-metrics.mjs';
+import {exposeReplayAdapter} from './rust-regions/replay-identity.mjs';
 
 // The planner creates a module worker, so serve its imports from loopback.
 // No test archive or engine is exposed by either demo server.
-export function serveWorkerRegions() {
+export function serveWorkerRegions(gpr = false, rust, pass, recordAdapter = false) {
   checkStagedTimer(undefined, true);
   const routes = emulatorDemoRoutes();
   const host = 'libretro-build/host-regions/';
   for (const file of JSON.parse(readFileSync(host + 'files.json'))) {
-    if (/^(?:region-policy\.wasm|region(?:s|-session|-queue)\.js|devices\/[a-z0-9-]+\.js)$/.test(file))
+    if (/^(?:region-policy\.wasm|region(?:s|-session|-queue|-warmup|-compiler)\.js|devices\/[a-z0-9-]+\.js)$/.test(file))
       routes.set('/player/' + file, host + file);
   }
-  return serveFiles(routes, 0, {blobScripts:true});
+  if (gpr && rust) throw Error('Choose one region probe');
+  let transform = rust ? rustRoutes(routes, rust, pass) : gpr ? trafficRoutes(routes) : undefined;
+  if (process.env.BENCH_CALL_CHAIN !== undefined)
+    transform = chainRoutes(routes, process.env.BENCH_CALL_CHAIN, transform);
+  if (process.env.BENCH_FP_OUTLINE) transform = outlineRoutes(routes, transform, process.env.BENCH_FP_OUTLINE);
+  if (process.env.BENCH_FALLBACK_STUDY === '1') transform = studyRoutes(transform);
+  const apply = (route,bytes) => exposeReplayAdapter(route,transform ? transform(route,bytes) : bytes);
+  return serveFiles(routes, 0, {blobScripts:true, transform:recordAdapter ? apply : transform});
 }
 
 // Preparation begins once the frontend has completed boot. The script

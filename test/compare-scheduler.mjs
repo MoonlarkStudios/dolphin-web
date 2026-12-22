@@ -4,7 +4,7 @@ import {validateRepeatContext} from './guest-repeats.mjs';
 
 // Accept the kernel's canonical list syntax so we can compare the actual
 // guest task's affinity verbatim. Limit ranges before expanding them.
-function parseCpus(value, size) {
+export function parseCpus(value, size) {
   const cpus = new Set();
   let previous = -2;
   if (typeof value !== 'string') throw Error('Missing scheduler affinity');

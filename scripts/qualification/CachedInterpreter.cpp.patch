@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Layer over test/rust-regions/CachedInterpreter.cpp.patch in scratch only.
+# Keep its ANA1 serializer, remove the probe interface and bound the draft.
+--- a/CachedInterpreter.cpp
++++ b/CachedInterpreter.cpp
+@@ -15945,14 +15945,12 @@
+ }
+ #endif
+
+-#if !defined(DOLPHIN_GUEST_PROFILE) || !defined(DOLPHIN_GUEST_REGION_CONTINUE)
+-#error The analysis overlay requires the continuation compiler test probe
+-#endif
+-
+-// ANA1 is a same-thread observation of a successful, hash-bound translation.
+-// Only the local draft sees any records until the second source hash passes.
+-thread_local std::vector<u32> t_aot_analysis;
+-constexpr u32 ANALYSIS_MAX_BLOCKS = 64;
++#if !defined(DOLPHIN_WEB_REGION_RUNTIME) || DOLPHIN_WEB_LAB_ANALYSIS != 1 || defined(DOLPHIN_GUEST_PROFILE)
++#error The LAB1 trailer requires the dedicated qualification player
++#endif
++
++// Keep the original translator and return the analysis in its existing buffer.
++constexpr u32 ANALYSIS_MAX_BLOCKS = 1;
+ static_assert(JIT_ORACLE_MAX_WORDS + 8 == 264);
+
+ // Keep the original analyzer buffer alive until the block's exit is known.
+@@ -15967,7 +15965,7 @@
+ bool AppendAnalysisBlock(std::vector<u32>& words, const FragmentBlock& block,
+                          const BlockAnalysis& analysis, u32 limit)
+ {
+-  if (analysis.count == 0 || analysis.count > analysis.buffer.size())
++  if (analysis.count == 0 || analysis.count > JIT_ORACLE_MAX_WORDS)
+     return false;
+   const u32 guards = u32{block.exits} | (u32{block.call} << 1) | (u32{block.returns} << 2) |
+                      (u32{block.fpu} << 3) | (u32{block.msr_guard} << 4) |
+@@ -15977,7 +15975,7 @@
+   for (u32 i = 0; i < analysis.count; ++i)
+   {
+     const PPCAnalyst::CodeOp& op = analysis.buffer[i];
+-    if (op.address < block.start || op.address >= limit || (op.address & 3) != 0)
++    if (op.address != block.start + 4 * i || op.address >= limit)
+       return false;
+     const u32 flags = u32{op.skip} | (u32{op.canEndBlock} << 1) |
+                       (u32{op.canCauseException} << 2) | (u32{op.branchUsesCtr} << 3) |
+@@ -16084,6 +16082,9 @@
+   }
+   if (prefix == 0)
+     return false;
++  // A later reanalysis of a prefix must not turn a cut into a complete block.
++  if (prefix == block.m_num_instructions && buffer[prefix - 1].canEndBlock)
++    analysis.count = prefix;
+   const u32 resume_pc = prefix == block.m_num_instructions ? next_pc : buffer[prefix].address;
+   if (prefix < block.m_num_instructions)
+   {
+@@ -16126,7 +16127,6 @@
+   for (auto& reloc : out->relocs)
+     reloc.offset -= WASM_BLOCK_LOCALS.size();
+   out->cycles = fragment.cycles;
+-  analysis.count = prefix;
+   analysis.resume_pc = resume_pc;
+   if (!ends_with_branch)
+   {
+@@ -16261,9 +16261,11 @@
+         work.push_back(resume);
+       continue;
+     }
+-    // The test translator permits an out-of-range entry. Never bind that
+-    // block to an unrelated source hash or publish a truncated fragment.
+-    if (analysis && (!inside(pc) || (limit & 3) != 0 || blocks.size() >= ANALYSIS_MAX_BLOCKS ||
++    // Do not publish a single block just because the translation budget
++    // stopped before a second reachable in-range entry.
++    if (analysis && (blocks.size() >= ANALYSIS_MAX_BLOCKS ||
++                     std::any_of(fb.successors.begin(), fb.successors.end(),
++                                 [&](u32 next) { return next != pc && inside(next); }) ||
+                      !AppendAnalysisBlock(*analysis, fb, accepted, limit)))
+     {
+       analysis->clear();
+@@ -16790,7 +16792,6 @@
+ extern "C" DOLPHIN_WEB_PROBE_API const u32* DolphinWeb_AotTranslateForTest(
+     u32 entry_pc, u32 disable_mask, const u32* ranges, u32 range_count, u32 max_blocks)
+ {
+-  t_aot_analysis.clear();
+   auto& system = Core::System::GetInstance();
+   RegionFragment fragment;
+   const u32 saved_mask = s_dolphin_web_disable_mask.exchange(disable_mask);
+@@ -16892,18 +16893,11 @@
+ }
+ }  // namespace
+
+-// Borrow the packed u32 records until the next translation on this thread.
+-extern "C" DOLPHIN_WEB_PROBE_API const u32* DolphinWeb_AotAnalysisForTest()
+-{
+-  return t_aot_analysis.empty() ? nullptr : t_aot_analysis.data();
+-}
+-
+ extern "C" EMSCRIPTEN_KEEPALIVE const u32* DolphinWeb_AotTranslate(u32 entry_pc, u32 mask,
+                                                                    const u32* ranges,
+                                                                    u32 range_count, u32 max_blocks,
+                                                                    u32 hash_lo, u32 hash_hi)
+ {
+-  t_aot_analysis.clear();
+   auto& memory = Core::System::GetInstance().GetMemory();
+   if (!memory.GetRAM())
+     return AotStatus(4, entry_pc);
+@@ -16933,7 +16927,9 @@
+
+   // ANA1, total words, entry, raw mask, layout, source hash, block count.
+   std::vector<u32> analysis;
+-  if (expected != 0 && range_count != 0)
++  if (expected != 0 && range_count == 1 && range_span[0] == entry_pc &&
++      entry_pc >= 0x80000000u && range_span[1] <= 0x81800000u && range_span[1] > entry_pc &&
++      ((entry_pc | range_span[1]) & 3) == 0 && range_span[1] - entry_pc <= 4 * JIT_ORACLE_MAX_WORDS)
+     analysis = {0x31414e41u, 0, entry_pc, mask, 0, hash_lo, hash_hi, 0};
+   RegionFragment fragment;
+   t_disable_mask_override = true;
+@@ -16964,12 +16960,17 @@
+   const std::size_t words = out.size();
+   out.resize(words + (fragment.code.size() + 3) / 4);
+   std::memcpy(out.data() + words, fragment.code.data(), fragment.code.size());
++  // Every successful translation ends in LAB1 and a word count. The
++  // normal code length excludes the padding, trailer and optional ANA1.
++  if (fragment.entries.size() != 1 || fragment.entries.front() != entry_pc)
++    analysis.clear();
++  out.insert(out.end(), {0x3142414cu, static_cast<u32>(analysis.size())});
+   if (!analysis.empty())
+   {
+     analysis[1] = static_cast<u32>(analysis.size());
+     analysis[4] = out[5];
+     analysis[7] = out[3];
+-    t_aot_analysis = std::move(analysis);
++    out.insert(out.end(), analysis.begin(), analysis.end());
+   }
+   return out.data();
+ }

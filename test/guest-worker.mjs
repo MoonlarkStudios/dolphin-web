@@ -38,16 +38,26 @@ function workerCommands(cdp) {
   };
 }
 
-export async function beginGuestCpu(browser, pageSession, symbols, target) {
+export async function beginGuestCpu(browser, pageSession, symbols, target, playerOrigin) {
   if (!supportsGuestCpu(target)) throw Error('Unsupported guest CPU target');
   const {targetInfo:page} = await pageSession.send('Target.getTargetInfo');
+  // A local ROMD player can share the portal's renderer. In that case
+  // CDP identifies the portal, but the pthread blobs belong to the frame.
+  const origin = new URL(page.url).origin;
+  if (playerOrigin !== undefined) {
+    const local = s => /^http:\/\/localhost:\d+$/.test(s) && new URL(s).origin === s &&
+      Number(new URL(s).port) >= 1024;
+    if (target !== 'emulatorjs-worker' || !local(origin) || !local(playerOrigin) ||
+        typeof page.browserContextId !== 'string' || !page.browserContextId)
+      throw Error('Unverified guest player context');
+  }
   const cdp = await browser.newBrowserCDPSession();
   const send = workerCommands(cdp);
   try {
     const {targetInfos} = await cdp.send('Target.getTargets');
     // Only the RetroArch loader creates blob URLs. A direct probe must not
     // select a standalone pthread from the same browser context or vice versa.
-    const blobPrefix = 'blob:' + new URL(page.url).origin + '/';
+    const blobPrefix = 'blob:' + (playerOrigin ?? origin) + '/';
     const entry = workerEntries.has(target) && new URL(workerEntries.get(target), page.url).href;
     const workers = targetInfos.filter(t => t.type === 'worker' && t.title === 'em-pthread' &&
       t.browserContextId === page.browserContextId && (entry ? t.url === entry : t.url.startsWith(blobPrefix)));

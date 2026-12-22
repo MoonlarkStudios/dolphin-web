@@ -2,6 +2,18 @@
 
 Choose **WebGPU · Direct** in the [EmulatorJS demo](emulatorjs/README.md) to present from the worker. **WebGPU · Readback** sends the images back to RetroArch for display through WebGL 2. Software remains the default for compatibility. The standalone WebGPU player provides a reference for the same game, checkpoint and controller sequence.
 
+## Compiler CPU baseline
+
+The [five-scene comparison](compiler/baseline.md) at `f4edf1b` measured
+**4.31× native emulation-thread CPU** at the median on four physical
+cores. B ran at 91.64% of real time. The other scenes were within 0.1%
+of real time. Separate sampled launches attributed 60–75% of the thread
+to named Wasm region bodies. See the [profiling procedure](test/desktop/README.md#profile-the-current-region-compiler)
+and the [first offline Rust experiment](compiler/two-blocks.md). The
+experiment counts executed register accesses on synthetic programs.
+The [register traffic study](compiler/gameplay.md) checks those patterns
+in the current worker using separate diagnostic launches.
+
 ## Phase 5S shader work after checkpoint restore
 
 The new [shader path](emulatorjs/README.md#verify-shader-preparation)
@@ -5378,10 +5390,10 @@ Each nonempty [thread summary](#tracing-slow-guest-fields) gains a `cpuProfile`.
 - `beforeEntryCpuMs` measures guest thread CPU from a stop boundary to interpreter entry. Continuous fields contribute zero here.
 - `estimatedMs` divides each field’s remaining measured guest CPU time in proportion to its active samples. Add these estimates and `beforeEntryCpuMs` to recover the summary’s `cpuMs`.
 - `samples` counts retained samples. Fields with none increment `unsampledFields` and assign their remaining CPU to `unknown`. Unresolved stacks also contribute to `unknown`.
-- `generated` ranks sampled functions by estimated CPU time within the summary. A function is identified by its V8 script and WASM function index. Multiple guest addresses can share one compiled module. Only counts and cumulative times are reported.
+- `generated` ranks anonymous Wasm functions by script and function index. `fragments` ranks named region bodies by script and function name. Only counts and cumulative estimated CPU times leave the sampler. Multiple guest addresses can share one function.
 - `fpEntryMs` and `fpLeafMs` each partition `estimatedMs.floatingPoint`. The former groups by the first recognized helper on a stack. The latter reports where the sample landed. Adding the two would count the same CPU time twice.
 
-The first enclosing cache lookup, JIT, timing or selected floating-point helper includes its callees. Otherwise the leaf determines the group. `generated` covers separate WebAssembly modules under the guest loop. `dispatch` and `runner` cover the dispatcher and block runner themselves, including inlined work. `interpreter` and `memory` count selected helper functions. Other recognized core leaves go to `other`. Inlined operations cannot be isolated. Sampling can change execution and wall-clock samples can overrepresent blocked work. Use these shares to choose experiments. They cannot predict speedups.
+The first enclosing cache lookup, JIT, timing or selected floating-point helper includes its callees. Otherwise the leaf determines the group. In separate Wasm modules under the guest loop, `estimatedMs.generated` covers unnamed functions, `fragment` covers named region bodies and `regionControl` covers their dispatch, inner and exit functions. `chain` counts selected core helpers for region transfers. `dispatch` and `runner` cover the dispatcher and block runner themselves, including inlined work. `interpreter` and `memory` count selected helper functions. Other recognized core leaves go to `other`. Inlined operations cannot be isolated. Sampling can change execution and wall-clock samples can overrepresent blocked work. Use these shares to choose experiments. They cannot predict speedups.
 
 ## Reading the results
 

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {checkBoundaries} from './guest-boundaries.mjs';
 import {checkReturns} from './guest-returns.mjs';
+import {checkTraffic} from './gpr-traffic/metrics.mjs';
 
 export function regionMode(mode, {variant, control, traceGuest, sampleCpu, pictures, recovery}) {
   if (variant?.build === 'worker-regions') {
-    if (mode !== 'on' || control !== 'sync-idle' || !traceGuest || !pictures || sampleCpu || recovery)
+    if (mode !== 'on' || control !== 'sync-idle' || !traceGuest || !pictures ||
+        (sampleCpu && (!variant.continuation || variant.gpr)) || recovery)
       throw Error('Use BENCH_REGIONS=on with the worker sync-idle picture trace');
     return mode;
   }
@@ -149,11 +151,14 @@ function checkContinuation(r) {
 }
 
 export function checkRegions(r, mode, {modes = false, transitions, boundaries, returns, rfi, unmatched,
-  continuation, archived} = {}) {
+  continuation, archived, gpr = false} = {}) {
   if (!mode && r === undefined) return;
   const on = mode !== 'off', diagnostic = mode === 'diagnostic';
   if (!r || !mode || r.diagnostic !== diagnostic)
     throw Error('Region probe mode mismatch');
+  if (gpr !== ('gpr' in r) || (gpr && (!continuation || mode !== 'on')))
+    throw Error('Unexpected GPR diagnostics');
+  if (gpr) checkTraffic(r.gpr);
   if (modes !== (r.modes !== undefined)) throw Error('Unexpected region mode counters');
   if (transitions && diagnostic) {
     if (Object.keys(r.transitions ?? {}).length !== 2) throw Error('Incomplete region transitions');

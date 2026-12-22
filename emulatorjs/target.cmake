@@ -68,3 +68,17 @@ target_compile_definitions(dolphin_emulatorjs PRIVATE DOLPHIN_WEB_REGION_RUNTIME
 target_include_directories(dolphin_emulatorjs PRIVATE "${RETRO_ROOT}/compiler/runtime")
 target_compile_options(dolphin_emulatorjs PRIVATE
   -UDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH -DDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH=1)
+
+# The lab uses the ordinary frontend ABI but a versioned translation
+# trailer. Keep its staged interpreter, response and link outputs separate.
+if(DOLPHIN_WEB_BUILD_PROBES)
+  set(lab "${out}/direct")
+  set_source_files_properties("${lab}/CachedInterpreter.cpp" PROPERTIES GENERATED TRUE)
+  add_retroarch(dolphin_lab_direct "${lab}" "${lab}/frontend.rsp"
+    "${entrypoint}" "${lab}/CachedInterpreter.cpp" ${sources})
+  target_compile_definitions(dolphin_lab_direct PRIVATE
+    DOLPHIN_WEB_REGION_RUNTIME=1 DOLPHIN_WEB_LAB_ANALYSIS=1)
+  target_include_directories(dolphin_lab_direct PRIVATE "${RETRO_ROOT}/compiler/runtime")
+  target_compile_options(dolphin_lab_direct PRIVATE
+    -UDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH -DDOLPHIN_WEB_DIRECT_WASM_BLOCK_DISPATCH=1)
+endif()

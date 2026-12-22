@@ -86,21 +86,25 @@ add_msr_probe(region-rfi DOLPHIN_GUEST_REGION_XER=1 DOLPHIN_GUEST_REGION_RFI=1)
 add_msr_probe(region-continue DOLPHIN_GUEST_REGION_XER=1 DOLPHIN_GUEST_REGION_RFI=1 DOLPHIN_GUEST_REGION_CONTINUE=1)
 target_sources(dolphin_browser_region-continue PRIVATE "${RETRO_ROOT}/test/gather-oracle.cpp")
 
-# Only the split oracle and the dedicated test worker get the split
-# translator. The staged source used for release links stays untouched.
-function(add_split_probes)
-  set(dir "libretro-build/region-split")
-  set(patch "${RETRO_ROOT}/test/region-split/CachedInterpreter.cpp.patch")
-  set(split "${RETRO_ROOT}/${dir}/CachedInterpreter.cpp")
-  add_custom_command(OUTPUT "${split}"
+# Scope the patched interpreter to the calling probe function. All other
+# targets keep the unmodified staged source.
+function(patch_probe_interpreter dir overlay)
+  set(patch "${RETRO_ROOT}/test/${overlay}/CachedInterpreter.cpp.patch")
+  set(patched "${RETRO_ROOT}/${dir}/CachedInterpreter.cpp")
+  add_custom_command(OUTPUT "${patched}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
-    COMMAND "${CMAKE_COMMAND}" -E copy "${interpreter}" "${split}"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${interpreter}" "${patched}"
     COMMAND git apply --no-index --whitespace=error-all "--directory=${dir}" "${patch}"
     DEPENDS "${interpreter}" "${patch}" WORKING_DIRECTORY "${RETRO_ROOT}" VERBATIM)
-  set(interpreter "${split}")
+  set(interpreter "${patched}" PARENT_SCOPE)
+endfunction()
+
+function(add_split_probes)
+  set(dir "libretro-build/region-split")
+  patch_probe_interpreter("${dir}" region-split)
   add_msr_probe(region-split DOLPHIN_GUEST_REGION_XER=1 DOLPHIN_GUEST_REGION_RFI=1 DOLPHIN_GUEST_REGION_CONTINUE=1)
   target_sources(dolphin_browser_region-split PRIVATE "${RETRO_ROOT}/test/gather-oracle.cpp")
-  add_retroarch(dolphin_split_worker "${RETRO_ROOT}/${dir}" "${frontend}" "${entrypoint}" "${split}" ${sources})
+  add_retroarch(dolphin_split_worker "${RETRO_ROOT}/${dir}" "${frontend}" "${entrypoint}" "${interpreter}" ${sources})
   target_compile_definitions(dolphin_split_worker PRIVATE DOLPHIN_WEB_REGION_RUNTIME=1)
   target_include_directories(dolphin_split_worker PRIVATE "${RETRO_ROOT}/compiler/runtime")
   target_compile_options(dolphin_split_worker PRIVATE
@@ -138,3 +142,25 @@ add_retroarch_probe(region-continue region-continue worker)
 add_retroarch_probe(region-service region-rfi service)
 target_compile_definitions(dolphin_guest_region-service PRIVATE DOLPHIN_GUEST_SERVICE)
 target_sources(dolphin_guest_region-service PRIVATE "${mixer_probe}")
+
+function(add_gpr_probe)
+  patch_probe_interpreter("libretro-build/region-gpr" gpr-traffic)
+  add_retroarch_probe(region-gpr region-continue worker)
+  target_compile_definitions(dolphin_guest_region-gpr PRIVATE DOLPHIN_GUEST_GPR)
+  # Exercise the same emitter and CPU window from Node without a game.
+  add_msr_probe(region-gpr DOLPHIN_GUEST_REGION_XER=1 DOLPHIN_GUEST_REGION_RFI=1
+    DOLPHIN_GUEST_REGION_CONTINUE=1 DOLPHIN_GUEST_GPR=1)
+  set_target_properties(dolphin_browser_region-gpr PROPERTIES OUTPUT_NAME dolphin-core-upstream)
+endfunction()
+add_gpr_probe()
+
+# Only the Node oracle and its optional diagnostic worker expose ANA1.
+# The player and both timing controls keep the original source.
+function(add_analysis_probe)
+  patch_probe_interpreter("libretro-build/region-analysis" rust-regions)
+  add_retroarch_probe(region-analysis region-continue worker)
+  add_msr_probe(region-analysis DOLPHIN_GUEST_REGION_XER=1 DOLPHIN_GUEST_REGION_RFI=1
+    DOLPHIN_GUEST_REGION_CONTINUE=1)
+  set_target_properties(dolphin_browser_region-analysis PROPERTIES OUTPUT_NAME dolphin-core-upstream)
+endfunction()
+add_analysis_probe()

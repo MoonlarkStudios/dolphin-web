@@ -123,6 +123,13 @@ test('the ABI check resolves minified function exports and rejects dangling bind
     assert.throws(() => inspectBindings(wasm, binding, [], true), /service binding/);
   }
   assert.doesNotThrow(() => inspectBindings(wasm, select + report, [], true));
+  const analysis = 'Module["_DolphinWeb_AotAnalysisForTest"]=wasmExports["a"];';
+  assert.doesNotThrow(() => inspectBindings(wasm, analysis, [], false, false, true));
+  assert.throws(() => inspectBindings(wasm, analysis), /analysis binding/);
+  for (const glue of ['', analysis.replace('["a"]', '["missing"]')])
+    assert.throws(() => inspectBindings(wasm, glue, [], false, false, true), /analysis binding/);
+  assert.throws(() => inspectBindings(wasm, analysis, [], false, true, true), /analysis binding/);
+  assert.throws(() => inspectBindings(wasm, select + report + analysis, [], true, false, true), /analysis binding/);
 });
 
 test('the Libretro check includes the complete v1 surface, including optional stubs', async () => {

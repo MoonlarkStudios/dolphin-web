@@ -29,10 +29,12 @@ export const dispatchVariants = new Map([
 // Keep standalone pacing independent of the binary being compared.
 export function guestVariant(name, {guest, targets, control}) {
   if (name === undefined) return dispatchVariants.get(control);
-  if (workerRegions.includes(name) && targets.length === 1 && targets[0] === 'emulatorjs-worker') {
-    if (!guest || control !== 'sync-idle' || !browserVariants.has(name))
+  const gpr = name === 'region-gpr';
+  if ((workerRegions.includes(name) || gpr) && targets.length === 1 && targets[0] === 'emulatorjs-worker') {
+    const base = browserVariants.get(gpr ? 'region-continue' : name);
+    if (!guest || control !== 'sync-idle' || !base)
       throw Error('Use this worker BENCH_VARIANT only with sync-idle guest replay');
-    return {...browserVariants.get(name), build:'worker-regions', folder:name + '/'};
+    return {...base, build:'worker-regions', folder:name + '/', ...(gpr && {gpr})};
   }
   if (browserVariants.has(name) && (!standaloneVariants.has(name) || targets.includes('direct'))) {
     if (!guest || targets.length !== 1 || targets[0] !== 'direct' || ![undefined, 'sync-idle'].includes(control))
@@ -64,10 +66,21 @@ export function loadGuestAssets(read, {linked, trace = false, sampleCpu = false,
     const archives = workerRegions.map(name => digests[name + '/dolphin-thread-wasm.data']);
     if (archives.some(hash => !hash) || new Set(archives).size !== archives.length)
       throw Error('Missing or repeated worker archive. Run npm run build:guest-hosts.');
+    if (variant.gpr) {
+      const hash = digests[folder + 'dolphin-thread-wasm.data'];
+      if (!hash || archives.includes(hash) || hash === digests['region-service/dolphin-thread-wasm.data'])
+        throw Error('Missing or repeated GPR archive. Build and package with --guest-profile --hosts --gpr.');
+    }
     if (folder === 'region-service/') {
       const service = digests[folder + 'dolphin-thread-wasm.data'];
       if (!service || archives.includes(service))
         throw Error('Missing or repeated service archive. Build and package with --guest-profile --hosts --service.');
+    }
+    if (folder === 'region-analysis/') {
+      const path = folder + 'dolphin-thread-wasm.data';
+      const hash = digests[path];
+      if (!hash || Object.entries(digests).some(([name, digest]) => name !== path && digest === hash))
+        throw Error('Missing or repeated analysis archive. Run npm run build:guest-analysis.');
     }
   }
   const assets = new Map();
@@ -191,10 +204,13 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
     joinPolicy, regions, scheduler} = {}) {
   const direct = expectedRecovery !== undefined;
   const worker = variant?.build === 'worker-regions';
+  const regionProfile = worker && variant.continuation && scheduler && cpu && !variant.gpr;
+  if (variant?.gpr && !(worker && variant.continuation && scheduler && !cpu))
+    throw Error('GPR diagnostics require the unsampled continuation worker');
   const clocked = direct || worker;
   const regionBuild = direct ? 'direct-regions' : worker ? 'worker-regions' : 'regions';
   if (Boolean(regions) !== (variant?.build === regionBuild) || (worker && (direct || regions !== 'on')) ||
-      (regions && (linked !== clocked || !marks || cpu || !['unlimited', 'sync-idle'].includes(pacing) ||
+      (regions && (linked !== clocked || !marks || (cpu && !regionProfile) || !['unlimited', 'sync-idle'].includes(pacing) ||
         (clocked && (!pictures || recovery || pacing !== 'sync-idle')))))
     throw Error('Unexpected region variant or replay configuration');
   checkRegions(regionStats, regions, variant);
@@ -270,6 +286,8 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
     intervals;
   const thread = marks && guestThreads(marks, traced, slowThresholdMs,
     {linked, direct, periodFields, cpu, scheduler, repeatContext:Boolean(scheduler && direct)});
+  if (regionProfile && !(thread.all.cpuProfile.estimatedMs.fragment > 0))
+    throw Error('No named region fragments in the gameplay CPU profile');
   if (variant?.unmatched && scheduler) {
     thread.xfb = summarizeXfb(recording, traced, thread);
     thread.vi = summarizeVi(recording, traced, thread);
@@ -284,7 +302,8 @@ export function guestMetrics({samples, fields, warmup, polls, hash, timeline, he
   }
   if (linked) totals.emitted = emissionDelta(samples[0], samples.at(-1), maxGprs);
   if (counting) totals.transitions = transitionDelta(samples[0], samples.at(-1), totals.blocks);
-  return {seconds, speedPercent:census || regionStats?.diagnostic ? null : guestSeconds * 100 / seconds,
+  const diagnostic = census || regionStats?.diagnostic || regionProfile || variant?.gpr;
+  return {seconds, speedPercent:diagnostic ? null : guestSeconds * 100 / seconds,
     guest:{fields, warmup, polls, hash, mask, fused, dispatch, speed, syncOnIdle, guestSeconds, ...totals,
       slowThresholdMs, ...fieldStats(intervals, slowThresholdMs), periods,
       ...(clocked && {recovery, syncBudgetUs:syncStats.budgetUs, syncStats}), ...(census && {census}),
@@ -313,7 +332,7 @@ export async function measureGuest(page, result, control, {linked, finishTrace, 
     return window.probe.stop();
   });
   const marks = finishTrace && await finishTrace();
-  const cpu = finishCpu && await finishCpu();
+  const cpu = finishCpu && await finishCpu(marks);
   const metrics = guestMetrics(JSON.parse(raw), control, {marks, linked, cpu, ...options});
   // The browser probe surrounds the native window. Its counters include
   // warmup and IPC latency, so never use them to calculate guest rates.

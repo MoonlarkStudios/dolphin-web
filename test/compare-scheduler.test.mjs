@@ -425,6 +425,33 @@ test('host trials retain both masks and compilers, reverse the stress order and 
   }
 });
 
+test('public pair execution evidence is diagnostic only, with either FIFO setting', () => {
+  const trial = {...hostTrials(schedule.affinity).find(t =>
+    t.target === 'emulatorjs-worker' && t.arm === 'continue'), refill:'normal'};
+  for (const mode of ['control','timing']) {
+    const row = hostRow(trial);
+    row.profile.continuity.refill = {policy:'normal', boosts:0, resetMs:20, firstMs:0,
+      startupGapMs:20, leadP50Ms:30, leadP95Ms:40};
+    Object.assign(row.preparation.prepared,{publicPair:{mode:'hits'},gather:{mode}});
+    Object.assign(row,{rustPairCalls:[10,3,0,1],rustHits:14,speedPercent:null});
+    const verify = value => hostComparison()(trial,value,{rustHits:true});
+    assert.equal(verify(row),undefined);
+    assert.throws(() => hostComparison()(trial,row),/separate evidence/);
+    for (const corrupt of [
+      r => r.rustHits++,r => r.rustPairCalls[0]--,r => r.rustLoads = [],
+      r => r.preparation.prepared.gather.mode = 'probe',
+      r => r.preparation.prepared.publicPair.mode = 'timing'
+    ]) {
+      const sample = structuredClone(row);
+      corrupt(sample);
+      assert.throws(() => verify(sample),/separate evidence/);
+    }
+    delete row.rustHits;
+    delete row.rustPairCalls;
+    assert.throws(() => hostComparison()(trial,row),/separate evidence/);
+  }
+});
+
 test('timed worker comparisons reject scheduler tracing even on a valid refill report', () => {
   const trial = {...hostTrials(schedule.affinity).find(t => t.target === 'emulatorjs-worker'), refill:'normal'};
   const row = hostRow(trial);

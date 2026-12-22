@@ -8,12 +8,12 @@ import {browserVariants} from '../scripts/browser-engine.mjs';
 
 // Require complete preparation for this experiment. A valid partial plan in
 // the player is not interchangeable with a fully admitted benchmark arm.
-export function checkInstalledReplay({guest, gpu, preparation, target}, mode, fresh) {
+export function checkInstalledReplay({guest, gpu, preparation, target}, mode, fresh, sampled = false) {
   const {regions:r, thread} = guest;
   const pictures = thread.pictures;
   if (guest.recovery !== false || guest.syncBudgetUs !== 0 ||
       (target === 'emulatorjs-worker' ? thread.admission !== undefined : !thread.admission) ||
-      thread.all.cpuProfile || pictures?.fresh?.fields !== fresh ||
+      Boolean(thread.all.cpuProfile) !== sampled || pictures?.fresh?.fields !== fresh ||
       pictures.duplicate?.fields !== 1440 - fresh || ['noOutput','pending'].some(k => pictures[k]?.fields !== 0) ||
       !gpu?.direct || ['readbacks','missPipe','missBg','skipDraw'].some(k => gpu[k] !== 0))
     throw Error('Incomplete direct region trace');

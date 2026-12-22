@@ -193,7 +193,7 @@ export function checkContinuity(value, direct, wallMs) {
   }
 }
 
-export async function traceAudio(page, finishTrace, direct) {
+export async function traceAudio(page, finishTrace, direct, observeGaps) {
   await page.evaluate(installAudioWindow, direct);
   let result;
   return {
@@ -202,6 +202,9 @@ export async function traceAudio(page, finishTrace, direct) {
       const marks = await finishTrace();
       const bounds = fieldWindow(marks, sample.start, sample.finish, 'audio');
       result = continuitySummary(sample, bounds, direct);
+      if (observeGaps) result.gaps = observeGaps(sample,marks,{
+        from:outputTime(sample.clocks,bounds.from),to:outputTime(sample.clocks,bounds.to)
+      },result.gameplay);
       return marks.filter(mark => !mark.name.startsWith('dolphin.audio.'));
     },
     summary:() => result

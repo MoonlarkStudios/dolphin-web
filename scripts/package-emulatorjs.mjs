@@ -6,10 +6,13 @@ import { createHash } from 'node:crypto';
 import { standaloneFiles, standaloneVariants, workerRegions } from './guest-variants.mjs';
 
 const guest = process.argv.includes('--guest-profile');
+const direct = process.argv.includes('--direct-lab');
+if (direct && process.argv.length !== 3) throw Error('Expected a dedicated lab link');
 const dispatch = process.argv.includes('--dispatch');
-const service = process.argv.includes('--service');
-if (service && !(guest && process.argv.includes('--hosts')))
-  throw Error('--service requires --guest-profile --hosts');
+const hosts = process.argv.includes('--hosts');
+const probes = ['service', 'gpr', 'analysis'].filter(name => process.argv.includes('--' + name));
+if (probes.length && !(guest && hosts))
+  throw Error('--' + probes[0] + ' requires --guest-profile --hosts');
 const standalone = [''];
 for (const {build, folder} of standaloneVariants.values()) {
   if (!process.argv.includes('--' + build)) continue;
@@ -17,10 +20,11 @@ for (const {build, folder} of standaloneVariants.values()) {
   standalone.push(folder);
 }
 if (dispatch && !guest) throw Error('--dispatch requires --guest-profile');
-const root = resolve('emulatorjs-build', guest ? 'guest' : '.');
+const root = resolve('emulatorjs-build', guest ? 'guest' : direct ? 'direct' : '.');
 const archive = 'dolphin-thread-wasm.data';
 
-async function packageCore(out, serviceProbe) {
+async function packageCore(folder) {
+  const out = resolve(root, folder);
   copyFileSync('emulatorjs/core.json', resolve(out,'core.json'));
   copyFileSync('vendor/ejs-build/build.json', resolve(out,'build.json'));
   copyFileSync(resolve(process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin', 'LICENSE'), resolve(out,'license.txt'));
@@ -29,7 +33,7 @@ async function packageCore(out, serviceProbe) {
   try {
     const staged = resolve(temp, archive);
     const buildStart = archiveCore(out, staged);
-    await inspectRetroArch(staged, out, serviceProbe, !guest);
+    await inspectRetroArch(staged, out, folder === 'region-service/', !guest, folder === 'region-analysis/');
     renameSync(staged,resolve(out,archive));
     writeFileSync(resolve(out,'report.json'), JSON.stringify({...core, buildStart}));
   } finally {
@@ -38,12 +42,12 @@ async function packageCore(out, serviceProbe) {
 }
 
 const folders = dispatch ? ['', 'direct/', 'transitions/'] : [''];
-if (process.argv.includes('--hosts')) {
+if (hosts) {
   if (!guest) throw Error('--hosts requires --guest-profile');
   folders.push(...workerRegions.map(name => name + '/'));
 }
-if (service) folders.push('region-service/');
-for (const folder of folders) await packageCore(resolve(root, folder), folder === 'region-service/');
+for (const probe of probes) folders.push('region-' + probe + '/');
+for (const folder of folders) await packageCore(folder);
 if (guest) {
   // The guest runner reads the linker's map locally. Never ship it to the browser.
   const artifacts = standalone.flatMap(folder => standaloneFiles.map(file => folder + file));

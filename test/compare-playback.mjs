@@ -5,8 +5,10 @@ import {cadenceFields, checkDisplay} from './compare-region-fe.mjs';
 
 // Select both the cadence and the order before the first browser launch.
 // E and C share a cadence but run the changes in opposite orders.
+export const playbackScenes = [['A','full'], ['B','full'], ['E','half'], ['C','half'], ['D','stress']];
+
 export function pairs(base, candidate) {
-  return [['A','full'], ['B','full'], ['E','half'], ['C','half'], ['D','stress']]
+  return playbackScenes
     .map(([scene, cadence], i) => [scene, cadence, ...(i % 2 ? [candidate,base] : [base,candidate])]);
 }
 

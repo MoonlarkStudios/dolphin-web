@@ -120,6 +120,22 @@ test('even an early checkout failure invalidates the previous guest profile', t 
   assert.equal(existsSync(join(guest, 'digests.json')), false);
 });
 
+test('the analysis worker requires both guest profile and host flags before build or packaging', t => {
+  const cwd = fixture(t);
+  mkdirSync(join(cwd, 'scripts'));
+  copyFileSync('scripts/build-emulatorjs.py', join(cwd, 'scripts/build-emulatorjs.py'));
+  for (const [tool, ...args] of [
+    ['python3', '-B', 'scripts/build-emulatorjs.py'],
+    [process.execPath, resolve('scripts/package-emulatorjs.mjs')]
+  ]) {
+    for (const flags of [[], ['--guest-profile'], ['--hosts']]) {
+      const result = spawnSync(tool, [...args, ...flags, '--analysis'], {cwd, encoding:'utf8'});
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /--analysis requires --guest-profile --hosts/);
+    }
+  }
+});
+
 async function stageRegions(t) {
   const {regionAssets} = await import('../scripts/region-assets.mjs');
   const folder = fixture(t);

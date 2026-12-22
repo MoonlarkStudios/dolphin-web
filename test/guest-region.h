@@ -108,6 +108,9 @@ static void observe(const PowerPC::PowerPCState& state, bool full, bool uses_fp)
 
 extern "C" void DolphinGuestRegionBegin(int diagnostic) {
   guest_region::diagnostic = diagnostic != 0;
+#ifdef DOLPHIN_GUEST_GPR
+  guest_gpr::begin();
+#endif
 #ifdef DOLPHIN_GUEST_REGION_RFI
   guest_rfi::begin(guest_region::diagnostic);
 #ifdef DOLPHIN_GUEST_REGION_CONTINUE
@@ -153,6 +156,9 @@ extern "C" void DolphinGuestRegionFinish() {
       installMs:$10});
   }, int(b.enabled), int(b.chain_enabled), b.installed, b.bytes, b.refused, b.hle_refused,
      b.dropped, b.live, b.mapped, b.queued, b.install_ms);
+#ifdef DOLPHIN_GUEST_GPR
+  guest_gpr::report();
+#endif
   if (!guest_region::diagnostic) return;
 #ifdef DOLPHIN_GUEST_REGION_RFI
   guest_rfi::report(false);
@@ -193,3 +199,13 @@ extern "C" void DolphinGuestRegionFinish() {
     Object.assign(globalThis.dolphinRegions, {le:$0, fe0:$1, fe1:$2, lsqeOff:$3});
   }, guard(0), guard(1), guard(2), guard(3));
 }
+
+#if defined(DOLPHIN_GUEST_GPR) && !defined(DOLPHIN_GUEST_RETROARCH)
+// The CPU-only oracle drives the same warmup reset and final snapshot.
+extern "C" EMSCRIPTEN_KEEPALIVE void DolphinGuestGprForTest(int start) {
+  if (start)
+    DolphinGuestRegionBegin(0);
+  else
+    DolphinGuestRegionFinish();
+}
+#endif

@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Test-only overlay on the staged continuation interpreter.
+--- a/CachedInterpreter.cpp
++++ b/CachedInterpreter.cpp
+@@ -15946,10 +15946,62 @@
+ #endif
+
+-bool BuildFragmentBlock(Core::System& system, u32 pc, u32 limit, FragmentBlock* out)
++#if !defined(DOLPHIN_GUEST_PROFILE) || !defined(DOLPHIN_GUEST_REGION_CONTINUE)
++#error The analysis overlay requires the continuation compiler test probe
++#endif
++
++// ANA1 is a same-thread observation of a successful, hash-bound translation.
++// Only the local draft sees any records until the second source hash passes.
++thread_local std::vector<u32> t_aot_analysis;
++constexpr u32 ANALYSIS_MAX_BLOCKS = 64;
++static_assert(JIT_ORACLE_MAX_WORDS + 8 == 264);
++
++// Keep the original analyzer buffer alive until the block's exit is known.
++// No CodeOp, opinfo pointer or host address enters the published packet.
++struct BlockAnalysis
++{
++  PPCAnalyst::CodeBuffer buffer = PPCAnalyst::CodeBuffer(JIT_ORACLE_MAX_WORDS + 8);
++  u32 count = 0;
++  u32 resume_pc = 0;
++};
++
++bool AppendAnalysisBlock(std::vector<u32>& words, const FragmentBlock& block,
++                         const BlockAnalysis& analysis, u32 limit)
++{
++  if (analysis.count == 0 || analysis.count > analysis.buffer.size())
++    return false;
++  const u32 guards = u32{block.exits} | (u32{block.call} << 1) | (u32{block.returns} << 2) |
++                     (u32{block.fpu} << 3) | (u32{block.msr_guard} << 4) |
++                     (u32{block.xer_guard} << 5) | (u32{block.rfi} << 6);
++  words.insert(words.end(),
++               {block.start, analysis.resume_pc, block.cycles, guards, analysis.count});
++  for (u32 i = 0; i < analysis.count; ++i)
++  {
++    const PPCAnalyst::CodeOp& op = analysis.buffer[i];
++    if (op.address < block.start || op.address >= limit || (op.address & 3) != 0)
++      return false;
++    const u32 flags = u32{op.skip} | (u32{op.canEndBlock} << 1) |
++                      (u32{op.canCauseException} << 2) | (u32{op.branchUsesCtr} << 3) |
++                      (u32{op.branchIsIdleLoop} << 4) | (u32{op.skipLRStack} << 5) |
++                      (u32{op.wantsCA} << 6) | (u32{op.outputCA} << 7) |
++                      (u32{op.wantsFPRF} << 8) | (u32{op.outputFPRF} << 9) |
++                      (u32{(op.opinfo->flags & FL_USE_FPU) != 0} << 10) |
++                      (u32{IsPpcWasmDirectInstructionCandidate(op)} << 11);
++    const u32 cr = u32{op.crIn.m_val} | (u32{op.crOut.m_val} << 8) |
++                   (u32{op.wantsCR.m_val} << 16) | (u32{op.outputCR.m_val} << 24);
++    words.insert(words.end(),
++                 {op.address, op.inst.hex, op.opinfo->num_cycles, flags, op.branchTo,
++                  op.regsIn.m_val, op.regsOut.m_val, op.gprInUse.m_val, op.gprDiscardable.m_val,
++                  op.fregsIn.m_val, op.GetFregsOut().m_val, cr});
++  }
++  return true;
++}
++
++bool BuildFragmentBlock(Core::System& system, u32 pc, u32 limit, FragmentBlock* out,
++                        BlockAnalysis& analysis)
+ {
+   auto& ppc = system.GetPPCState();
+   PPCAnalyst::PPCAnalyzer analyzer;
+   analyzer.SetBranchFollowingEnabled(false);
+-  PPCAnalyst::CodeBuffer buffer(JIT_ORACLE_MAX_WORDS + 8);
++  auto& buffer = analysis.buffer;
+   // Analyze increments the cycle total before reading the first-FPU flag.
+   // Both analyses need distinct counters for the lifetime of this block.
+@@ -16057,4 +16109,6 @@
+     reloc.offset -= WASM_BLOCK_LOCALS.size();
+   out->cycles = fragment.cycles;
++  analysis.count = prefix;
++  analysis.resume_pc = resume_pc;
+   if (!ends_with_branch)
+   {
+@@ -16134,5 +16188,5 @@
+ // Halts inside a body return 2.
+ bool BuildRegionFragment(Core::System& system, u32 entry_pc, std::span<const u32> ranges,
+-                         u32 max_blocks, RegionFragment* out)
++                         u32 max_blocks, RegionFragment* out, std::vector<u32>* analysis = nullptr)
+ {
+   // 0091: no region under the MMU (a game's INI). Its slow memory paths take
+@@ -16178,5 +16232,6 @@
+     // The entry may lie outside the ranges (a test's single block): one block.
+     const u32 limit = inside(pc) ? range_end(pc) : pc + 4 * (JIT_ORACLE_MAX_WORDS + 8);
+-    if (!BuildFragmentBlock(system, pc, limit, &fb))
++    BlockAnalysis accepted;
++    if (!BuildFragmentBlock(system, pc, limit, &fb, accepted))
+     {
+       if (pc == entry_pc)
+@@ -16188,4 +16243,12 @@
+         work.push_back(resume);
+       continue;
++    }
++    // The test translator permits an out-of-range entry. Never bind that
++    // block to an unrelated source hash or publish a truncated fragment.
++    if (analysis && (!inside(pc) || (limit & 3) != 0 || blocks.size() >= ANALYSIS_MAX_BLOCKS ||
++                     !AppendAnalysisBlock(*analysis, fb, accepted, limit)))
++    {
++      analysis->clear();
++      analysis = nullptr;
+     }
+     for (const u32 next : fb.successors)
+@@ -16710,4 +16773,5 @@
+     u32 entry_pc, u32 disable_mask, const u32* ranges, u32 range_count, u32 max_blocks)
+ {
++  t_aot_analysis.clear();
+   auto& system = Core::System::GetInstance();
+   RegionFragment fragment;
+@@ -16811,4 +16875,10 @@
+ }  // namespace
+
++// Borrow the packed u32 records until the next translation on this thread.
++extern "C" DOLPHIN_WEB_PROBE_API const u32* DolphinWeb_AotAnalysisForTest()
++{
++  return t_aot_analysis.empty() ? nullptr : t_aot_analysis.data();
++}
++
+ extern "C" EMSCRIPTEN_KEEPALIVE const u32* DolphinWeb_AotTranslate(u32 entry_pc, u32 mask,
+                                                                    const u32* ranges,
+@@ -16816,4 +16886,5 @@
+                                                                    u32 hash_lo, u32 hash_hi)
+ {
++  t_aot_analysis.clear();
+   auto& memory = Core::System::GetInstance().GetMemory();
+   if (!memory.GetRAM())
+@@ -16843,4 +16914,8 @@
+     return AotStatus(1, entry_pc);
+
++  // ANA1, total words, entry, raw mask, layout, source hash, block count.
++  std::vector<u32> analysis;
++  if (expected != 0 && range_count != 0)
++    analysis = {0x31414e41u, 0, entry_pc, mask, 0, hash_lo, hash_hi, 0};
+   RegionFragment fragment;
+   t_disable_mask_override = true;
+@@ -16849,5 +16924,6 @@
+   PPCAnalyst::g_instruction_reader = AotReadInstruction;
+   const bool built = BuildRegionFragment(Core::System::GetInstance(), entry_pc, range_span,
+-                                         std::max<u32>(max_blocks, 1), &fragment);
++                                         std::max<u32>(max_blocks, 1), &fragment,
++                                         analysis.empty() ? nullptr : &analysis);
+   PPCAnalyst::g_instruction_reader = nullptr;
+   t_aot_translating = false;
+@@ -16871,4 +16947,11 @@
+   out.resize(words + (fragment.code.size() + 3) / 4);
+   std::memcpy(out.data() + words, fragment.code.data(), fragment.code.size());
++  if (!analysis.empty())
++  {
++    analysis[1] = static_cast<u32>(analysis.size());
++    analysis[4] = out[5];
++    analysis[7] = out[3];
++    t_aot_analysis = std::move(analysis);
++  }
+   return out.data();
+ }

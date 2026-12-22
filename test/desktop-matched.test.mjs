@@ -5,7 +5,10 @@ import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fixture} from './build-fixture.mjs';
-import {checkCores, checkPairs, pairedTrials} from './desktop/matched-hosts.mjs';
+import {checkCores, checkPairs, checkProfiles, pairedTrials} from './desktop/matched-hosts.mjs';
+import {profileTrials} from './desktop/region-profile.mjs';
+import {checkCampaign as checkTraffic, trafficTrials} from './gpr-traffic/gameplay.mjs';
+import {cpuGroups} from './guest-cpu.mjs';
 import {replayTrial} from './playback-fixture.mjs';
 
 const affinity = ['2-3','2-5'], siblings = ['2,14','3,15','4,16','5,17'];
@@ -44,10 +47,84 @@ function worker({scene, cpus}, id) {
   return row;
 }
 
-function campaign(t) {
+function sample(row) {
+  row.speedPercent = null;
+  const {all, periods} = row.guest.thread;
+  // Deliberately consume twice the ordinary worker CPU. Accidentally
+  // including this arm in the native ratio would double the result.
+  for (const window of [all, ...periods.map(p => p.all)]) {
+    window.cpuMs *= 2;
+    const ms = window.cpuMs;
+    const estimatedMs = Object.fromEntries(cpuGroups.map(k => [k, 0]));
+    Object.assign(estimatedMs, {fragment:ms * .6, chain:ms * .2, unknown:ms * .1});
+    window.cpuProfile = {samples:window.fields, unsampledFields:0, beforeEntryCpuMs:ms * .1,
+      estimatedMs, fragments:{functions:5, top1Ms:ms * .3, top10Ms:ms * .6, top100Ms:ms * .6}};
+  }
+  all.offCpuMs -= 60;
+  row.guest.thread.scheduler.otherOffCpuMinMs -= 60;
+  row.guest.thread.scheduler.otherOffCpuMaxMs -= 60;
+  return row;
+}
+
+test('GPR replay checks exact queue membership independently of counter byte overhead', t => {
+  const cpus = affinity[1], out = fixture(t);
+  const trials = trafficTrials(cpus);
+  assert.equal(trials.length, 12);
+  assert.deepEqual(trials.slice(0, 2).map(t => t.gpr), [false, true]);
+  assert.deepEqual(trials.slice(-2).map(t => t.gpr), [true, false]);
+  const inputs = digest('inputs'), build = digest('build');
+  const capture = (i, mutate) => {
+    const {file, scene, gpr} = trials[i];
+    const row = worker(trials[i], i);
+    const {prepared} = row.preparation;
+    prepared.planDigest = digest(scene);
+    if (gpr) {
+      row.variant = 'region-gpr';
+      row.speedPercent = null;
+      const stats = row.guest.regions;
+      stats.gpr = {
+        entries:[{count:30, loads:40, firstWrite:20, proven:15}, {count:10, loads:10, firstWrite:5, proven:0}],
+        edges:[{count:5, dirty:6, reloads:3, overwritten:1}, {count:5, dirty:5, reloads:2, overwritten:3}]
+      };
+      prepared.bytes += 10;
+      prepared.codeBytes += 10;
+      stats.bytes = stats.startBytes = prepared.codeBytes;
+    }
+    mutate?.(row);
+    const data = JSON.stringify({file, inputs, build, result:row});
+    writeFileSync(join(out, file), data);
+    return [file, digest(data)];
+  };
+  const reports = trials.map((_, i) => capture(i));
+  const check = (i, mutate) => {
+    const changed = [...reports];
+    if (mutate) changed[i] = capture(i, mutate);
+    writeFileSync(join(out, 'suite.json'), JSON.stringify({cpus, inputs, build, reports:changed}));
+    try { return checkTraffic(out); } finally { if (mutate) capture(i); }
+  };
+  const results = check();
+  assert.equal(results.map(r => r.scene).join(''), 'DABECD');
+  for (const row of results) {
+    assert.equal(row.provenPercent, 30);
+    assert.equal(row.reloadPercent, 10);
+    assert.equal(row.memoryReloadPercent, 4);
+    assert.equal(row.extraBytes, 10);
+    assert.equal(row.cpuMs, undefined);
+  }
+  assert.throws(() => check(1, r => r.speedPercent = 100), /clock/);
+  assert.throws(() => check(1, r => r.preparation.prepared.planDigest = digest('changed')), /membership/);
+  assert.throws(() => check(2, r => delete r.preparation.prepared.planDigest), /membership/);
+  assert.throws(() => check(1, r => r.guest.hash++), /controller/);
+  assert.throws(() => check(1, r => delete r.guest.regions.gpr), /GPR/);
+  assert.throws(() => check(0, r => r.guest.regions.gpr = {}), /GPR/);
+  assert.throws(() => check(1, r => sample(r)), /region trace/);
+});
+
+function campaign(t, profile = false) {
   const out = fixture(t);
-  const trials = pairedTrials(affinity);
-  const data = trials.map((trial, i) => (trial.target === 'desktop' ? desktop : worker)(trial, i));
+  const trials = profile ? profileTrials(affinity[1]) : pairedTrials(affinity);
+  const data = trials.map((trial, i) => trial.target === 'desktop' ? desktop(trial, i) :
+    trial.sampled ? sample(worker(trial, i)) : worker(trial, i));
   const update = (i, mutate) => {
     const row = structuredClone(data[i]);
     mutate?.(row);
@@ -57,9 +134,9 @@ function campaign(t) {
   };
   const reports = data.map((_, i) => update(i));
   const check = (changes = {}) => {
-    writeFileSync(join(out, 'suite.json'), JSON.stringify({affinity, siblings, reports,
+    writeFileSync(join(out, 'suite.json'), JSON.stringify({affinity:profile ? affinity.slice(1) : affinity, siblings, reports,
       build:digest('test'), inputs:digest('inputs'), ...changes}));
-    return checkPairs(out);
+    return profile ? checkProfiles(out) : checkPairs(out);
   };
   const corrupt = (i, mutate) => {
     const rows = [...reports];
@@ -71,6 +148,8 @@ function campaign(t) {
 
 test('only the normal mode 30 worker is paired, on separate physical cores in both orders', () => {
   checkCores('2-5', siblings);
+  assert.throws(() => checkCores('2,2,2,2', Array(4).fill('2,14')), /physical/);
+  assert.throws(() => profileTrials('2,2,2,2'), /scheduler/);
   assert.throws(() => checkCores('2-5', ['2-3','2-3','4,16','5,17']), /physical/);
   assert.throws(() => pairedTrials(['0-1','2-5']), /nested/);
   const trials = pairedTrials(affinity);
@@ -80,6 +159,36 @@ test('only the normal mode 30 worker is paired, on separate physical cores in bo
   assert.equal(new Set(trials.map(t => t.file)).size, 24);
   for (const trial of trials.filter(t => t.target !== 'desktop'))
     assert.deepEqual([trial.target,trial.arm,trial.refill], ['emulatorjs-worker','continue','normal']);
+});
+
+test('region profiles isolate the sampler from both orders of a paced comparison', t => {
+  const {check, corrupt} = campaign(t, true);
+  const results = check();
+  assert.equal(results.map(r => r.scene).join(''), 'DABECD');
+  assert.deepEqual(results.map(r => r.first), ['desktop','sample','desktop','sample','desktop','sample']);
+  for (const {cpuRatio, attribution} of results) {
+    assert.equal(cpuRatio, 2);
+    assert.equal(attribution.cpuMs, 120);
+    assert.equal(attribution.percent.beforeEntry, 10);
+    assert.equal(attribution.percent.fragment, 60);
+    assert.equal(attribution.top1, 30);
+  }
+  assert.throws(() => corrupt(1, sample));
+  assert.throws(() => corrupt(2, r => r.speedPercent = 100));
+  assert.throws(() => corrupt(2, r => r.guest.hash++));
+  assert.throws(() => corrupt(2, r => delete r.guest.thread.all.cpuProfile));
+  for (const mutate of [
+    p => p.fragments.functions = 0, p => p.fragments.top10Ms++, p => p.estimatedMs.chain++,
+    p => p.beforeEntryCpuMs++, p => p.samples--, p => p.unsampledFields++,
+    p => { p.estimatedMs.unknown++; p.estimatedMs.fragment--; }
+  ]) assert.throws(() => corrupt(2, r => mutate(r.guest.thread.all.cpuProfile)));
+  assert.throws(() => corrupt(3, r => r.guest.thread.periods[3].all.cpuProfile.samples++));
+  assert.throws(() => corrupt(3, r => {
+    const {periods, all} = r.guest.thread;
+    periods[0].all.cpuProfile.unsampledFields = all.cpuProfile.unsampledFields = 240;
+  }), /attribution/);
+  assert.throws(() => corrupt(3, r => r.guest.thread.all.cpuProfile.fragments.top1Ms = 0.1), /concentration/);
+  assert.throws(() => corrupt(3, r => r.preparation.prepared.entries++));
 });
 
 test('native and worker compare actual thread CPU per guest second and keep cadence explicit', t => {

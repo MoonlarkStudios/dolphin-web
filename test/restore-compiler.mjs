@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import {startWasmTrace} from './wasm-trace.mjs';
+
 // Chromium's top-tier events run on multiple threads. ExecuteCompilationUnits
 // encloses them, so it must never be added to these CPU totals.
 const kinds = new Map([
@@ -72,23 +74,13 @@ export function compilerWindow() {
 // Use a fresh session per restore. Flush and reduce the trace after the
 // audio prefix and before gameplay sampling. Never poll a guest worker.
 export async function traceRestoreCompiler(browser, restore, onWindow) {
-  const session = await browser.newBrowserCDPSession();
   const trace = compilerWindow();
-  session.on('Tracing.dataCollected', trace.collect);
+  const session = await startWasmTrace(browser,trace.collect);
   try {
-    const {categories} = await session.send('Tracing.getCategories');
-    if (!categories.includes('v8.wasm')) throw Error('Missing Chromium Wasm trace category');
-    await session.send('Tracing.start',
-      {categories:'-*,v8.wasm,blink.user_timing', transferMode:'ReportEvents'});
-    const complete = new Promise(resolve => session.once('Tracing.tracingComplete', resolve));
-    try {
-      await restore();
-    } finally {
-      await session.send('Tracing.end');
-    }
-    if ((await complete).dataLossOccurred) throw Error('Lost restore compiler trace events');
+    await restore();
+    await session.finish();
     return trace.finish(onWindow);
   } finally {
-    await session.detach();
+    await session.stop();
   }
 }

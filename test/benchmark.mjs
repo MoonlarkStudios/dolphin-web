@@ -1,5 +1,19 @@
 // Local comparison only. The disc and checkpoint go through file inputs.
 // No file, screenshot, game ID or save data is written to the report.
+import {createHash} from 'node:crypto';
+import {branchPasses, callPasses, pairedCallPasses} from './rust-regions/routes.mjs';
+import {preparePlacement} from './rust-regions/placement-routes.mjs';
+import {gatherDifference,gatherNames} from './rust-regions/gather.js';
+import {dispatchDifference} from './rust-regions/dispatch-exit.js';
+import {registerDifference,registerModes,runProbe} from './rust-regions/register-routes.mjs';
+import {loadArms,loadDifference} from './rust-regions/load-routes.mjs';
+import {cumulativeLoadArms,cumulativeHits} from './rust-regions/cumulative-load-routes.mjs';
+import {endianSelection,endianDifference,endianHits} from './rust-regions/endian-routes.mjs';
+import {returnDifference} from './rust-regions/return-counters.js';
+import {returnArms} from './rust-regions/return-routes.mjs';
+import {publicPairDifference} from './rust-regions/public-pair-routes.mjs';
+import {replayAdapter} from './rust-regions/replay-identity.mjs';
+import {checkChainArchive, validCallChain} from './rust-regions/chain-stub.mjs';
 import { chromium } from 'playwright';
 import { readFileSync, statSync } from 'node:fs';
 import { serve } from '../scripts/serve.mjs';
@@ -8,6 +22,9 @@ import { summarizePresentation } from './presentation.mjs';
 import { serveEmulatorJS } from '../scripts/serve-emulatorjs.mjs';
 import { measureCanvas } from './measure-canvas.mjs';
 import {observeWorkerOutput, prepareWorkerRegions, serveWorkerRegions} from './worker-regions.mjs';
+import {observePlan} from './gpr-traffic/plan.mjs';
+import {censusPasses, difference} from './rust-regions/census.js';
+import {candidates, isPipeline, stageDifference} from './rust-regions/pipeline.js';
 import { observeAudioSchedule, summarizeAudio } from './audio-schedule.mjs';
 import {observeRefill} from './refill.mjs';
 import {checkRefillTrace, observeRefillTrace} from './refill-trace.mjs';
@@ -81,9 +98,9 @@ const display = process.env.BENCH_DISPLAY === '1';
 const scheduling = process.env.BENCH_SCHEDULER === '1';
 if (process.env.BENCH_SCHEDULER !== undefined && (!scheduling || display ||
     !(variant?.returns || variant?.unmatched ? regions === 'diagnostic' :
-      regions === 'on' && ['region-fe','region-msr','region-xer','region-rfi','region-continue'].includes(variantName))))
+      regions === 'on' && ['region-fe','region-msr','region-xer','region-rfi','region-continue','region-gpr'].includes(variantName))))
   throw Error('Use BENCH_SCHEDULER=1 with FE, MSR, XER, RFI or continuation timing or return diagnostics without display sampling');
-const continuity = scheduling && regions === 'on' && ['region-rfi','region-continue'].includes(variantName);
+const continuity = scheduling && regions === 'on' && ['region-rfi','region-continue','region-gpr'].includes(variantName);
 const preViUs = preViBudget(process.env.BENCH_PRE_VI_US, {variant, scheduling});
 const refill = process.env.BENCH_REFILL;
 if (refill !== undefined && (!workerRegions || !continuity || !['normal','low'].includes(refill)))
@@ -95,7 +112,147 @@ const lateProfile = process.env.BENCH_LATE_PROFILE;
 if (lateProfile !== undefined && (lateProfile !== '1' || !refillTrace))
   throw Error('Use BENCH_LATE_PROFILE=1 only for separate refill diagnostics');
 const service = serviceMode(process.env.BENCH_SERVICE, {variant, refill, refillTrace, lateProfile});
-const archive = service ? {...variant, folder:'region-service/'} : variant;
+const gprPlan = variant?.gpr || process.env.BENCH_GPR_PLAN === '1';
+const rust = process.env.BENCH_RUST_REGIONS;
+const rustPass = process.env.BENCH_RUST_PASS;
+const chainStub = rustPass === 'chainStub';
+if (chainStub && (sampleCpu || !['control','timing','hits'].includes(rust)))
+  throw Error('Expected isolated chain stub replay');
+const selecting = ['selection', 'sourceSelection'].includes(rustPass);
+const pairedBody = ['pairedBody', 'pairedSplit', 'pairedBridge', 'pairedMerged'].includes(rustPass);
+const fallbackStudy = process.env.BENCH_FALLBACK_STUDY === '1';
+if (fallbackStudy && (!pairedBody || !['timing','control','hits'].includes(rust) || sampleCpu))
+  throw Error('Fallback study requires an isolated replay');
+const outline = process.env.BENCH_FP_OUTLINE;
+if (outline !== undefined && (!fallbackStudy || rustPass !== 'pairedSplit' ||
+    !['timing','hits'].includes(outline) || (rust !== 'control' && rust !== outline)))
+  throw Error('Invalid FP outline study');
+const wordReturn = rustPass === 'wordReturn';
+const pairedCall = pairedCallPasses.includes(rustPass);
+const callStudy = pairedCall || callPasses.includes(rustPass);
+const callChain = process.env.BENCH_CALL_CHAIN;
+const parentExits = process.env.BENCH_PARENT_EXITS;
+if (parentExits !== undefined && (parentExits !== '1' || rustPass !== 'parentInline' || rust !== 'hits'))
+  throw Error('Parent exit probes require a separate parentInline hits run');
+if (callChain !== undefined && (sampleCpu || !validCallChain(rustPass,rust,callChain)))
+  throw Error('Invalid call and chain combination');
+if (callStudy !== (process.env.BENCH_CALL_RECIPE !== undefined) ||
+    (callStudy && ((sampleCpu && rust !== 'machine') || !gprPlan || fallbackStudy ||
+      (rustPass === 'callJoint' && rust !== 'machine') ||
+      (['callOriginal','callSolo','callThrough',...branchPasses].includes(rustPass) && rust !== 'control'))))
+  throw Error('Invalid guarded call study');
+const registerSave = rustPass === 'registerSave';
+const rustBlocks = registerSave || chainStub || callStudy || selecting || pairedBody || wordReturn ||
+  ['blocks', 'blockBatch', 'blockSource', 'blockPaths'].includes(rustPass);
+const counters = ['paired','multi','transfer'].includes(rust);
+if (counters && (sampleCpu || rustPass !== undefined)) throw Error('Counters require a separate run');
+const machine = (counters || rust === 'machine') && await import('./rust-regions/machine-sample.mjs');
+if (Boolean(machine) !== (process.env.BENCH_MACHINE_DIR !== undefined))
+  throw Error('Expected private output only for the machine profile');
+const coverage = rust === 'coverage' || rust === 'source' || rust === 'machine';
+const directProfile = rust === 'machine' && (pairedBody || wordReturn || callStudy);
+if (coverage && (!sampleCpu || (rustPass !== undefined && !directProfile)))
+  throw Error('Expected a separate CPU sampling run with a supported compiler');
+if (rustPass !== undefined && (!rust || !rustBlocks && !candidates.includes(rustPass) &&
+    !(censusPasses.includes(rustPass) && rust === 'hits')))
+  throw Error('Select a Rust pass only in a Rust region comparison');
+const rustModes = directProfile ? ['machine'] : selecting ? ['hits','control'] :
+  rustBlocks ? ['timing','hits','control'] :
+    ['timing','hits','coverage','source','machine','paired','multi','transfer'];
+if (rust !== undefined && (!rustModes.includes(rust) || !gprPlan || variantName !== 'region-continue'))
+  throw Error('Use Rust timing or hits with the matched continuation worker and plan verification');
+if (gprPlan && (!workerRegions || !variant.continuation || refill !== 'normal' || refillTrace || service ||
+    (sampleCpu && !coverage)))
+  throw Error('Use the GPR worker with normal refill, scheduler evidence and no additional diagnostics');
+if (sampleCpu && workerRegions && (refill !== 'normal' || refillTrace || service))
+  throw Error('Sample the continuation worker only with BENCH_SCHEDULER=1 BENCH_REFILL=normal and no refill diagnostics');
+const placement = process.env.BENCH_PLACEMENT;
+const placementProfile = process.env.BENCH_PLACEMENT_PROFILE;
+const auditPlacement = process.env.BENCH_PLACEMENT_AUDIT === '1';
+const placementBatch = process.env.BENCH_PLACEMENT_BATCH;
+const gather = process.env.BENCH_GATHER_STORE;
+const gatherProbe = gather === 'probe' || gather === 'hits';
+const dispatch = process.env.BENCH_DISPATCH_EXIT;
+const training = process.env.BENCH_DISPATCH_TRAINING;
+const dispatchProbe = dispatch === 'train' || dispatch === 'verify';
+const registerRun = process.env.BENCH_REGISTER_RUN;
+const registerProbe = runProbe(registerRun);
+const placementProbe = process.env.BENCH_PLACEMENT_PROBE;
+const loadGroup = process.env.BENCH_LOAD_GROUP;
+const privateReturn = process.env.BENCH_PRIVATE_RETURN;
+const cumulativeLoad = process.env.BENCH_CUMULATIVE_LOAD;
+const vectors = endianSelection(process.env);
+const endian = vectors?.id;
+const ownerStudy = registerRun || placementProbe || privateReturn || loadGroup || cumulativeLoad || endian;
+const returnStudy = placementProbe === 'returns' || privateReturn !== undefined;
+const publicPair = process.env.BENCH_PUBLIC_PAIR;
+if (cumulativeLoad !== undefined && (!Object.hasOwn(cumulativeLoadArms,cumulativeLoad) ||
+    [placementProbe,loadGroup,privateReturn,registerRun,publicPair,process.env.BENCH_PLACEMENT_AUDIT,
+      process.env.BENCH_FALLBACK_STUDY].some(v => v !== undefined)))
+  throw Error('Expected one cumulative load arm');
+const joint = cumulativeLoadArms[cumulativeLoad];
+const loadProbe = placementProbe === 'loads' || joint?.load === 'probe';
+const pairProbe = publicPair === 'hits' || joint?.pair === 'hits' || vectors?.probe === true;
+if (publicPair !== undefined && (!['control','timing','hits'].includes(publicPair) ||
+    placementBatch !== '1' || !['control','timing'].includes(gather) || dispatch !== undefined ||
+    training !== undefined || registerRun !== undefined || placementProbe !== undefined ||
+    fallbackStudy || outline || callChain !== undefined))
+  throw Error('Expected public pair with weighted batch and fixed gather mode');
+if (placementProbe !== undefined && (!['loads','returns'].includes(placementProbe) || registerRun !== undefined))
+  throw Error('Expected one isolated placement probe');
+if (registerRun !== undefined && !registerModes.includes(registerRun))
+  throw Error('Unexpected register run mode');
+if (privateReturn !== undefined && (!Object.values(returnArms).includes(privateReturn) ||
+    publicPair !== undefined || placementProbe !== undefined || registerRun !== undefined))
+  throw Error('Expected one unmarked private return arm');
+if (loadGroup !== undefined && (!Object.values(loadArms).includes(loadGroup) || privateReturn !== undefined ||
+    publicPair !== undefined || placementProbe !== undefined || registerRun !== undefined))
+  throw Error('Expected one unmarked load group arm');
+if (ownerStudy && (placement !== 'weighted' ||
+    placementBatch !== (privateReturn === 'cpp' ? undefined : '1') || auditPlacement || sampleCpu ||
+    rust !== undefined || rustPass !== undefined || gather !== undefined || dispatch !== undefined ||
+    training !== undefined || fallbackStudy || outline || callChain !== undefined))
+  throw Error('Expected isolated owner study on the cumulative worker');
+if ((dispatch !== undefined || training !== undefined) &&
+    (!placementBatch || !['control','timing'].includes(gather) ||
+      !['train','verify','timing','control'].includes(dispatch) ||
+      Boolean(training) !== (dispatch !== 'train') || (dispatchProbe && gather !== 'control')))
+  throw Error('Expected isolated dispatch study on the cumulative worker');
+if (gather !== undefined && (placement !== 'weighted' || auditPlacement || sampleCpu ||
+    rust !== undefined || rustPass !== undefined || (gatherProbe ? !placementBatch :
+      !['timing','control'].includes(gather))))
+  throw Error('Expected isolated gather study with fixed weighted placement');
+if (placementBatch !== undefined && (placementBatch !== '1' || !placement))
+  throw Error('Batch placement requires an isolated placement replay');
+if (auditPlacement && !placement) throw Error('Missing placement for audit');
+// The two machine diagnostics bind to the preparation audit but must
+// run to completion on the analyzer link. Never score either one.
+const profilePlacement = placement && (rust === 'machine' || rust === 'transfer');
+const placedCall = placement && callStudy;
+if (pairedCall && (!placementBatch || placement !== 'weighted'))
+  throw Error('Paired calls require weighted batch placement');
+if (registerSave && (placement !== 'weighted' || auditPlacement || sampleCpu))
+  throw Error('Register save requires weighted placement');
+const explainPlacement = auditPlacement || Boolean(profilePlacement) || gatherProbe || dispatchProbe || registerProbe ||
+  Boolean(placementProbe) || pairProbe || ((placedCall || registerSave) && rust === 'hits');
+const invalidStudy = placedCall ?
+  placement !== 'weighted' || auditPlacement || callChain !== undefined || sampleCpu ||
+    !pairedCall && !['parentTriple','parentInline','leafJoint','leafInline'].includes(rustPass) :
+  (!registerSave && rustPass !== undefined) || (profilePlacement ? auditPlacement || sampleCpu !== (rust === 'machine') :
+    (!registerSave && rust !== undefined) || sampleCpu);
+if ((placement !== undefined || placementProfile !== undefined) &&
+    (!['control','weighted'].includes(placement) || !placementProfile || !gprPlan ||
+      variantName !== 'region-continue' || !continuity || invalidStudy ||
+      process.env.BENCH_V8_TIERS !== undefined))
+  throw Error('Expected isolated placement replay with a frozen profile');
+const tierProbe = process.env.BENCH_V8_TIERS;
+if (tierProbe !== undefined && (tierProbe !== '1' || !sampleCpu || !workerRegions || !scheduling ||
+    variantName !== 'region-continue' || gprPlan || rust !== undefined || !process.connected ||
+    targets.length !== 1 || targets[0] !== 'emulatorjs-worker'))
+  throw Error('V8 tiers require the isolated continuation worker profiler');
+const tiers = tierProbe && await import('./rust-regions/gameplay-tiers.mjs');
+const archive = rustBlocks || machine || gather || ownerStudy ? {...variant, folder:'region-analysis/'} :
+  service ? {...variant, folder:'region-service/'} : variant;
 const queue = queueMode(process.env.BENCH_QUEUE, display);
 const split = process.env.BENCH_SPLIT;
 const audioStart = process.env.BENCH_AUDIO_START;
@@ -273,12 +430,35 @@ function directAssets() {
   return {symbols, assets};
 }
 
+// Sample outside the timing window on both sides of restore and replay.
+function readRegionCompiler() {
+  const core = window.EJS_emulator.Module;
+  const ptr = core._malloc(8) >>> 0;
+  if (!ptr) throw Error('Missing compiler identity');
+  try {
+    core._DolphinWeb_AotKeyParts(ptr);
+    const [version, mask] = new Uint32Array(core.HEAPU8.buffer, ptr, 2);
+    return {version, mask, layout:core._DolphinWeb_AotLayoutHash() >>> 0};
+  } finally {
+    core._free(ptr);
+  }
+}
+
+// Sample the two channels together so they span the same gameplay window.
+function pairSnapshot(withVectors) {
+  const pairs = window.publicPairStudy.snapshot();
+  return {pairs,...(withVectors && {visits:window.endianStudy.snapshot()})};
+}
+
 async function trial(target, url, browser) {
   const linked = renderers.has(target);
   const ctx = await browser.newContext({serviceWorkers:'block', viewport:{width:1024, height:800}});
   const errors = [];
   const {assets, symbols} = target === 'direct' ? directAssets() :
     guest ? guestAssets({linked, trace:traceGuest, sampleCpu, variant:archive, regions}) : {};
+  if (chainStub || callChain || gather || ownerStudy) {
+    checkChainArchive(assets.get('/data/cores/dolphin-thread-wasm.data')?.body);
+  }
   if (control === 'replay-4') installReplayBudget(assets);
   const result = Promise.withResolvers();
   let optionalCacheAbsent = false;
@@ -371,12 +551,80 @@ async function trial(target, url, browser) {
   const write = await page.evaluate(() => window.discWrite);
   if (linked && write?.bytes !== statSync(disc).size) throw Error('Disc write not observed');
   let prepared;
+  if (gprPlan) await page.evaluate(observePlan);
+  if (placement) await page.evaluate(preparePlacement,{
+    explain:explainPlacement,batch:placementBatch === '1',apply:placement === 'weighted',
+    data:readFileSync(placementProfile,'utf8'),run:registerRun,probe:placementProbe,pair:publicPair,
+    returns:privateReturn,loads:loadGroup,cumulativeLoad,endian
+  });
+  if (callStudy) {
+    const bytes = readFileSync(process.env.BENCH_CALL_RECIPE);
+    const recipe = createHash('sha256').update(bytes).digest('hex');
+    const {owners,edges} = JSON.parse(bytes);
+    await page.evaluate(value => { window.callRecipe = value; }, {recipe,owners,edges});
+  }
   if (workerRegions) await page.evaluate(prepareWorkerRegions);
   if (inSession && regions !== 'off') {
     await page.waitForFunction(() => window.scene.regions()?.state &&
       window.scene.regions().state !== 'preparing', undefined, {timeout:180000});
     prepared = await page.evaluate(() => window.scene.regions());
-    if (prepared.state !== 'ready') throw Error('In-session region preparation ' + prepared.state);
+    if (prepared.state !== 'ready') {
+      // Report the first rejected boundary even if the optimizer handled
+      // the exception as a recoverable per-module translation failure.
+      if (pairedCall) await page.evaluate(() => window.rustBlocks?.report());
+      throw Error('In-session region preparation ' + prepared.state);
+    }
+    if (gprPlan) {
+      prepared.planDigest = await page.evaluate(n => window.readRegionPlan(n), prepared.modules);
+      prepared.regionCompiler = await page.evaluate(readRegionCompiler);
+    }
+    if (placement) {
+      prepared.placement = await page.evaluate(audit => window.placementStudy.report({audit}),explainPlacement);
+      if (auditPlacement) {
+        await page.evaluate(() => window.scene.close());
+        if (errors.length) throw Error('Placement audit failed');
+        return {browser:browser.version(),prepared};
+      }
+    }
+    if (chainStub || callChain) {
+      prepared.chainStub = await page.evaluate(() => window.chainStudy.report());
+    }
+    if (gather || joint || vectors) prepared.gather = await page.evaluate(() => window.gatherStudy.report());
+    if (publicPair || joint || vectors) prepared.publicPair = await page.evaluate(async () => ({
+      ...await window.publicPairStudy.report(),setupMs:window.pairSetupMs
+    }));
+    if (vectors) prepared.endian = await page.evaluate(() => window.endianStudy.report());
+    if (dispatch) prepared.dispatchExit = await page.evaluate(() => window.dispatchStudy.report());
+    if (placementProbe === 'loads') prepared.loadGroup = await page.evaluate(() => window.loadGroupStudy.report());
+    if (loadGroup || joint) {
+      Object.assign(prepared,await page.evaluate(async () => ({
+        loadGroup:await window.loadGroupStudy.report(),loadSetupMs:window.loadSetupMs
+      })));
+      if (!Number.isFinite(prepared.loadSetupMs) || prepared.loadSetupMs < 0 ||
+          prepared.loadGroup.mode !== (joint?.load ?? loadGroup) ||
+          (loadProbe ? !(prepared.loadGroup.markers > 0) : prepared.loadGroup.markers !== 0))
+        throw Error('Invalid load group preparation');
+    }
+    if (returnStudy) Object.assign(prepared,await page.evaluate(() => ({
+      privateReturn:window.privateReturnStudy.report(),returnSetupMs:window.returnSetupMs
+    })));
+    if (registerRun) Object.assign(prepared,await page.evaluate(async () => ({
+      registerRun:await window.registerRunStudy.report(),registerSetupMs:window.registerSetupMs
+    })));
+    if (rustBlocks && !chainStub) {
+      const {inputs, stats, paths, study, call, insertion} = await page.evaluate(() => window.rustBlocks.report());
+      if (callStudy) prepared.call = call;
+      if (registerSave && insertion) prepared.insertion = insertion;
+      if (fallbackStudy) prepared.study = {...study, ...await page.evaluate(() => window.fallbackTotals)};
+      if (outline) {
+        prepared.outline = await page.evaluate(() => window.outlined.report());
+        if (outline === 'hits' && rust === 'control') prepared.rust = prepared.outline;
+      }
+      prepared.blockInputs = inputs;
+      if (paths) prepared.blockSelection = paths;
+      if (stats) prepared.rust = stats;
+    } else if (rust && !coverage && !chainStub) prepared.rust = await page.evaluate(() => window.rustReport());
+    if (rust === 'source') prepared.rustSource = await page.evaluate(() => window.rustSourceReport());
   }
   const warm = regions && regions !== 'off' && !inSession ? await waitForRegions(page, false) : undefined;
   if (!warm) await page.waitForTimeout(3000);
@@ -388,6 +636,19 @@ async function trial(target, url, browser) {
     if (errors.length) throw Error(errors[0]);
     return sample;
   });
+  if (gprPlan) {
+    const before = prepared.regionCompiler;
+    const after = await page.evaluate(readRegionCompiler);
+    if (before.version !== after.version || before.mask !== after.mask || before.layout !== after.layout)
+      throw Error('Region compiler changed across restore or replay');
+  }
+  if (fallbackStudy || (placement && !explainPlacement && process.platform === 'linux')) {
+    const {rendererMemory} = await import('./rust-regions/fallback-metrics.mjs');
+    metrics.memory = await rendererMemory(browser);
+  }
+  if (rust === 'multi' || rust === 'transfer') await machine.saveMulti(page, prepared.rust.bodies);
+  else if (rust === 'paired') await machine.savePaired(page);
+  else if (machine) await machine.saveBodies(page, metrics.guest.thread, prepared);
   const failure = await page.evaluate(async () => {
     await window.scene.close();
     return window.sceneError;
@@ -408,19 +669,33 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const linked = renderers.has(target);
   const browserHost = target === 'direct';
   const gpuMode = browserHost || (linked && renderers.get(target) !== 'software');
-  const finishCpu = symbols && await beginGuestCpu(browser, cdp, symbols, target);
+  const stopSampling = symbols && await beginGuestCpu(browser, cdp, symbols, target);
+  // Fetch names only after sampling stops. Only the eligibility masks and
+  // their aggregate weights can appear in the replay report.
+  const finishCpu = tiers ? async marks => tiers.tierSample(await stopSampling(), page, marks) : coverage ? async () => {
+    const profile = await stopSampling();
+    if (machine) return machine.sample(profile, page);
+    const {coverageMap} = await import('./rust-regions/weights.mjs');
+    profile.coverage = coverageMap(await page.evaluate(() => window.rustCoverage()), profile.profile.nodes);
+    return profile;
+  } : stopSampling;
   const trace = traceGuest && await beginGuestTrace(browser);
   const screen = display && await traceDisplay(page, trace);
   if (refill) await page.evaluate(observeRefill, refill);
   if (refillTrace) await page.evaluate(observeRefillTrace);
   if (service) await page.evaluate(selectService, service);
-  const output = continuity && await traceAudio(page, trace, browserHost);
+  // Reconcile the existing field and OpenAL traces after capture. No
+  // additional per-field or audio-thread work during the comparison.
+  const parentAudio = callStudy && ['parentInline','parentTriple','parentFrame'].includes(rustPass);
+  const gaps = (fallbackStudy || parentAudio) && (await import('./rust-regions/gap-context.mjs')).gapContext;
+  const output = continuity && await traceAudio(page, trace, browserHost, gaps);
   const finishTrace = screen?.finish ?? output?.finish ?? trace;
   const readAudio = () => page.evaluate(() => {
     const player = document.querySelector('#view iframe').contentWindow;
     return {...player.audioStartup(), mixer:player.mixerStartup};
   });
   const audioEpoch = audioStart && (await readAudio()).epoch;
+  if (tiers) await tiers.beforeRestore();
   await page.evaluate(async () => {
     const bytes = await document.querySelector('#state').files[0].arrayBuffer();
     if (new TextDecoder().decode(new Uint8Array(bytes, 0, 6)) !== window.scene.gameId)
@@ -438,6 +713,15 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   if (profile) await page.evaluate(installProfile, profile);
   const finish = profile && await beginBrowserProfile(browser, cdp);
   if (workerRegions) await page.evaluate(observeWorkerOutput);
+  const fpBefore = outline === 'hits' && await page.evaluate(() => window.outlined.sample());
+  const hits = (rust === 'hits' || counters) && await page.evaluate(() => window.rustHits());
+  const gatherBefore = gatherProbe && await page.evaluate(() => window.gatherStudy.stableSnapshot());
+  const dispatchBefore = dispatchProbe && await page.evaluate(() => window.dispatchStudy.stableSnapshot());
+  const runBefore = registerProbe && await page.evaluate(() => window.registerRunStudy.snapshot());
+  const loadBefore = loadProbe && await page.evaluate(() => window.loadGroupStudy.snapshot());
+  const returnBefore = placementProbe === 'returns' && await page.evaluate(() => window.privateReturnStudy.snapshot());
+  const pairBefore = pairProbe && await page.evaluate(pairSnapshot,endian === 'H');
+  const exitSample = callChain === 'hits' && await page.evaluate(() => window.chainStudy.snapshot());
   const capture = scheduler => measureGuest(page, result.promise, guestControls.get(control),
     {linked:linked || browserHost, finishTrace, finishCpu, variant, pacing:control, joinPolicy, regions,
       expectedRecovery:browserHost ? recovery : undefined, pictures, syncBudgetUs, preViUs, scheduler});
@@ -454,6 +738,117 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
     }
   }
   if (workerRegions) {
+    if (placementProbe === 'returns') {
+      const after = await page.evaluate(() => window.privateReturnStudy.snapshot());
+      metrics.rustReturns = returnDifference(returnBefore,after);
+      metrics.rustHits = metrics.rustReturns[0];
+      metrics.speedPercent = null;
+    }
+    if (loadProbe) {
+      const after = await page.evaluate(() => window.loadGroupStudy.snapshot());
+      metrics.rustLoads = loadDifference(loadBefore,after);
+      metrics.rustHits = metrics.rustLoads[0]+metrics.rustLoads[6];
+      metrics.speedPercent = null;
+    }
+    if (registerProbe) {
+      const after = await page.evaluate(() => window.registerRunStudy.snapshot());
+      metrics.rustRuns = registerDifference(runBefore,after);
+      metrics.rustHits = metrics.rustRuns.reduce((n,v) => n+v,0);
+      metrics.speedPercent = null;
+    }
+    if (pairProbe) {
+      const after = await page.evaluate(pairSnapshot,endian === 'H');
+      metrics.rustPairCalls = publicPairDifference(pairBefore.pairs,after.pairs);
+      if (endian === 'H') metrics.rustEndian = endianDifference(pairBefore.visits,after.visits);
+      metrics.rustHits = vectors ? endianHits(endian,metrics.rustPairCalls,metrics.rustEndian) :
+        joint ? cumulativeHits(metrics.rustLoads,metrics.rustPairCalls) :
+        metrics.rustPairCalls.reduce((n,v) => n+v,0);
+      metrics.speedPercent = null;
+    }
+    if (gatherProbe) {
+      metrics.rustGather = gatherDifference(gatherBefore,await page.evaluate(() => window.gatherStudy.stableSnapshot()));
+      metrics.rustHits = gatherNames.reduce((n,k) => n+metrics.rustGather[k].calls,0);
+      metrics.speedPercent = null;
+    }
+    if (dispatchProbe) {
+      const after = await page.evaluate(() => window.dispatchStudy.stableSnapshot());
+      metrics.rustDispatch = dispatchDifference(dispatchBefore,after);
+      metrics.rustHits = metrics.rustDispatch.reduce((n,row) => n+row[1],0);
+      metrics.speedPercent = null;
+    }
+    if (outline === 'hits') {
+      const {fpDifference} = await import('./rust-regions/fp-pass.js');
+      const [after, roster] = await page.evaluate(() => [window.outlined.sample(),window.outlined.selected()]);
+      metrics.outlineCounts = fpDifference(fpBefore,after,roster);
+      if (rust === 'control') metrics.rustHits = metrics.outlineCounts.entries;
+      metrics.speedPercent = null;
+    }
+    if (rust === 'hits' || counters) {
+      const after = await page.evaluate(() => window.rustHits());
+      if (callChain === 'hits') {
+        const {chainDifference} = await import('./rust-regions/chain-exit.js');
+        metrics.rustChain = chainDifference(exitSample, await page.evaluate(() => window.chainStudy.snapshot()));
+      }
+      if (chainStub) {
+        const {chainDifference} = await import('./rust-regions/chain-exit.js');
+        metrics.rustChain = chainDifference(hits, after);
+        metrics.rustHits = metrics.rustChain.hit;
+      } else if (censusPasses.includes(rustPass) || rustPass === 'blockSource') {
+        metrics.rustCensus = difference(hits, after, rustPass === 'blockSource' ? 'sourceSelection' : rustPass);
+        metrics.rustHits = metrics.rustCensus.activations;
+      } else if (callStudy) {
+        if (![hits,after].every(a => Array.isArray(a) && a.length === (pairedCall || parentExits ? 7 : 4) &&
+            a.every((n,i) => Number.isSafeInteger(n) && n >= 0 && n >= hits[i])))
+          throw Error('Invalid call counter snapshot');
+        const delta = after.map((v,i) => v - hits[i]);
+        if (pairedCall) {
+          const [hot,cold,interpreted,fallback,inlineHot,inlineCold,refused] = delta;
+          metrics.rustPairs = {hot,cold,interpreted,fallback,inlineHot,inlineCold,refused};
+          metrics.rustHits = delta.reduce((n,v) => n+v,0);
+        } else if (rustPass === 'leafInline') {
+          const [hot,nested,exhausted,flat] = delta;
+          metrics.rustLeaf = {hot,nested,exhausted,flat};
+          metrics.rustHits = hot;
+        } else {
+          const [hot,second,continuation,fallback] = delta;
+          metrics.rustCall = {hot,second,continuation,fallback};
+          metrics.rustHits = hot + fallback;
+          if (parentExits) {
+            const [budget,mismatch,direct] = delta.slice(4);
+            metrics.rustParentExits = {budget,mismatch,direct};
+          }
+        }
+      } else if (registerSave) {
+        if (![hits,after].every(a => Array.isArray(a) && a.length === 2 &&
+            a.every((n,i) => Number.isSafeInteger(n) && n >= 0 && n >= hits[i])))
+          throw Error('Invalid register save counter snapshot');
+        const [hot,fallback] = after.map((v,i) => v - hits[i]);
+        metrics.rustSave = {hot,fallback};
+        metrics.rustHits = hot + fallback;
+      } else if (wordReturn) {
+        const {wordDifference} = await import('./rust-regions/word-counts.mjs');
+        metrics.rustWord = wordDifference(hits, after);
+        metrics.rustHits = metrics.rustWord.first + metrics.rustWord.second;
+      } else if (pairedBody) {
+        const {pairedDifference} = await import('./rust-regions/paired-counts.mjs');
+        if (fallbackStudy) {
+          const {exitCounts} = await import('./rust-regions/fallback-metrics.mjs');
+          metrics.privateExits = exitCounts(hits, after);
+        }
+        metrics.rustPaired = fallbackStudy ? pairedDifference(hits.slice(0,8), after.slice(0,8)) :
+          pairedDifference(hits, after);
+        metrics.rustHits = metrics.rustPaired.hot + metrics.rustPaired.cold;
+      } else if (rustPass === 'blockPaths') {
+        metrics.rustInlined = after.inline - hits.inline;
+        metrics.rustHits = after.entries - hits.entries + metrics.rustInlined;
+      } else if (isPipeline(rustPass)) {
+        metrics.rustStages = stageDifference(hits, after);
+        metrics.rustHits = Object.values(metrics.rustStages).reduce((sum, n) => sum + n, 0);
+      } else {
+        metrics.rustHits = after - hits;
+      }
+      metrics.speedPercent = null;
+    }
     metrics.profile.presentation = summarizePresentation(metrics.profile.presentation);
     metrics.profile.audio = summarizeAudio(metrics.profile.audio);
   }
@@ -495,6 +890,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
     if (direct ? after.readbacks !== 0 : !(gpu.readbacks > 0)) throw Error('Unexpected framebuffer transfers');
     if (gpu.missPipe !== 0 || gpu.missBg !== 0 || gpu.skipDraw !== 0)
       throw Error('Incomplete WebGPU replay ' + JSON.stringify(gpu));
+    if (workerRegions && gprPlan) gpu.adapterDigest = await replayAdapter(page);
     metrics.gpu = gpu;
   }
   return metrics;
@@ -505,11 +901,22 @@ async function run(target) {
   const observe = continuity ? observeContinuityWorklet : audioStart && observeWorklet;
   const transform = observe && ((route, body) => route === '/player/devices/audio-worklet-processor.js'
     ? observe(body.toString()) : body);
-  const server = await (workerRegions ? serveWorkerRegions() : renderers.has(target) ? serveEmulatorJS() :
+  const mode = placementProbe ? 'placementProbe' : privateReturn ? 'placementReturn' : registerRun ? 'placementRun' :
+    loadGroup ? 'placementLoad' : joint ? 'placementCumulativeLoad' : vectors ? 'placementEndian' :
+    gather ? 'placementGather' : registerSave || pairedCall ? 'placementDirect' : placedCall ? 'placementCall' :
+    profilePlacement ? (rust === 'machine' ? 'placementMachine' : 'placementTransfer') :
+    placement ? 'placement' : tiers ? 'tiers' : rust;
+  const exit = dispatch && {mode:dispatch,recipe:training ?
+    (await import('./rust-regions/dispatch-evidence.mjs')).selectDispatch(
+      JSON.parse(readFileSync(training)).result.rustDispatch) : []};
+  const pass = ownerStudy || (gather ? {batch:!!placementBatch,mode:gather,exit,pair:publicPair} : placedCall || registerSave ?
+    {batch:!!placementBatch,mode:rust,pass:rustPass} : placementBatch ? 'batch' : rustPass);
+  const server = await (workerRegions ? serveWorkerRegions(variant.gpr, mode, pass, gprPlan) : renderers.has(target) ? serveEmulatorJS() :
     serve(0, {direct:target === 'direct', regions:directRegions, transform}));
   let browser, timer;
   try {
-    browser = await chromium.launch(chromiumOptions());
+    const options = chromiumOptions();
+    browser = await chromium.launch(tiers ? tiers.tierOptions(options) : options);
     await requireHardware(browser, !['emulatorjs', 'software'].includes(target));
     const deadline = new Promise((_, reject) => {
       timer = setTimeout(() => reject(Error(target + ' benchmark timed out')),

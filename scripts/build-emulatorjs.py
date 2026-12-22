@@ -10,8 +10,11 @@ from tempfile import TemporaryDirectory
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--guest-profile', action='store_true', help='Build isolated guest-timed test binaries')
+parser.add_argument('--direct-lab', action='store_true', help='Link the isolated direct compiler player')
 parser.add_argument('--hosts', action='store_true', help='Compare region builds in the RetroArch worker')
 parser.add_argument('--service', action='store_true', help='Also build the worker admission audio diagnostic')
+parser.add_argument('--gpr', action='store_true', help='Also build the continuation worker GPR traffic diagnostic')
+parser.add_argument('--analysis', action='store_true', help='Also build the continuation worker instruction analysis diagnostic')
 parser.add_argument('--dispatch', action='store_true', help='Include the guest dispatch experiments')
 parser.add_argument('--fast', action='store_true', help='Include the standalone block exit experiment')
 parser.add_argument('--codegen', action='store_true', help='Include the byte swap and FP helper experiments')
@@ -20,8 +23,11 @@ parser.add_argument('--regions', action='store_true', help='Instrument the stand
 parser.add_argument('--fetch', action='store_true', help='Fetch missing pinned EmulatorJS sources and exit')
 parser.add_argument('--check', action='store_true', help='Verify the pinned checkouts and integration patches')
 options = parser.parse_args()
-if options.service and not options.hosts:
-    parser.error('--service requires --guest-profile --hosts')
+if options.direct_lab and (options.guest_profile or options.check or options.fetch):
+    parser.error('--direct-lab requires a separate build')
+for probe in ['service', 'gpr', 'analysis']:
+    if getattr(options, probe) and not (options.guest_profile and options.hosts):
+        parser.error(f'--{probe} requires --guest-profile --hosts')
 for group in ['hosts', 'dispatch', 'fast', 'codegen', 'guard', 'regions']:
     if getattr(options, group) and not options.guest_profile:
         parser.error(f'--{group} requires --guest-profile')
@@ -36,7 +42,11 @@ em = tools / 'emsdk/upstream/emscripten'
 os.environ['PATH'] = os.pathsep.join([str(em), str(tools / 'python/bin'), os.environ['PATH']])
 os.environ['EMSCRIPTEN'] = str(em)
 os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
-if options.guest_profile:
+if options.direct_lab:
+    folder = out / 'direct'
+    folder.mkdir(exist_ok=True)
+    (folder / 'link.json').unlink(missing_ok=True)
+elif options.guest_profile:
     folder = out / 'guest'
     (folder / 'digests.json').unlink(missing_ok=True)
 
@@ -77,7 +87,7 @@ if options.check:
 jobs = os.environ.get('JOBS', '6')
 if not jobs.isdecimal() or int(jobs) == 0:
     raise SystemExit('Expected a positive job count.')
-if options.guest_profile:
+if options.guest_profile or options.direct_lab:
     # Recheck the pinned source, stage the guest and enable test targets
     # even if the last configure built only the regular player.
     run('node', 'scripts/build-libretro.mjs', '--configure-probes')
@@ -107,7 +117,7 @@ run(*frontend, 'frontend', 'CC=emcc', f'OBJDIR={objects}', cwd=ra)
 
 args = (out / 'frontend.rsp').read_text().split()
 for path in ['platform/loop.c', 'dolphin.c']:
-    obj = out / (Path(path).stem + '.o')
+    obj = (folder if options.direct_lab else out) / (Path(path).stem + '.o')
     run(em / 'emcc', '-O3', '-pthread', '-Ivendor/libretro-common/include',
         '-c', root / 'emulatorjs' / path, '-o', obj)
     args.append(str(obj))
@@ -137,7 +147,7 @@ for name in ['library_rwebcam.js', 'library_platform_emscripten.js']:
 # response file is also the relink stamp for the rebuilt frontend objects.
 # Probes have a smaller export surface. An incremental production relink must
 # never read the last diagnostic build's response file.
-response = folder / 'frontend.rsp' if options.guest_profile else out / 'emulatorjs.rsp'
+response = folder / 'frontend.rsp' if options.guest_profile or options.direct_lab else out / 'emulatorjs.rsp'
 response.write_text(shlex.join(args) + '\n')
 if options.hosts:
     # Only guest worker probes link the refill switch. Compile just that
@@ -157,7 +167,15 @@ if options.hosts:
             f'OBJDIR={service}', cwd=ra)
         args[args.index(str(probes / audio))] = str(service / audio)
         (folder / 'service.rsp').write_text(shlex.join(args) + '\n')
-if options.guest_profile:
+if options.direct_lab:
+    from qualification.analysis import stage_analysis
+    stage_analysis(root, out / 'guest', folder / 'CachedInterpreter.cpp')
+    run('ninja', '-j' + jobs, 'dolphin_lab_direct', cwd=cmake)
+    linked = ['dolphin_libretro.js', 'dolphin_libretro.wasm', 'dolphin_libretro.js.symbols',
+              'CachedInterpreter.cpp']
+    files = {name: hashlib.sha256((folder / name).read_bytes()).hexdigest() for name in linked}
+    (folder / 'link.json').write_text(json.dumps({'trailer': 'LAB1', 'files': files}))
+elif options.guest_profile:
     # Separate links keep peak LTO memory bounded on smaller build hosts.
     targets = ['dolphin_guest_standalone', 'dolphin_guest_linked']
     if options.fast:
@@ -172,6 +190,10 @@ if options.guest_profile:
         targets.extend(['dolphin_guest_region-rfi', 'dolphin_guest_region-continue'])
     if options.service:
         targets.append('dolphin_guest_region-service')
+    if options.gpr:
+        targets.extend(['dolphin_guest_region-gpr', 'dolphin_browser_region-gpr'])
+    if options.analysis:
+        targets.extend(['dolphin_guest_region-analysis', 'dolphin_browser_region-analysis'])
     if options.dispatch:
         targets.extend(['dolphin_guest_direct', 'dolphin_guest_transitions'])
     for target in targets:

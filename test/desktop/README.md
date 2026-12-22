@@ -7,6 +7,10 @@ a trusted raw state from the pinned browser player. Keep the state, disc
 and raw reports private. Use an isolated machine with no competing builds
 or GPU workloads when recording timings.
 
+The [JIT64 and browser instruction study](../../compiler/machine-code.md)
+uses a separate diagnostic executable and unscored launches. Its raw
+profiles include guest instructions and generated code. Keep them private.
+
 ## Build
 
 Start with the [EmulatorJS source build](../../emulatorjs/README.md#qualify-an-upstream-change)
@@ -85,6 +89,39 @@ remains active, so this comparison cannot establish uncapped throughput.
 `repeated` counts observed duplicate presentations. C and E normally
 repeat 720 times. Native callbacks can straddle sample boundaries by one
 swap. A pending swap is excluded from the duplicate count.
+
+### Profile the current region compiler
+
+Use the same [five inputs](#compare-direct-playback) and verified native
+build as above. Build the regular player, the region planner and the
+instrumented workers from the same source tree. Choose one Linux CPU
+mask covering four distinct physical cores. Use a fresh directory for
+`OUT` under a private parent. Run from the project root.
+
+```sh
+npm run build
+npm run build:emulatorjs
+npm run build:direct-regions
+npm run build:guest-hosts
+DOLPHIN_LINUX_GPU=1 node test/desktop/matched-hosts.mjs profile "$OUT" "$INPUTS" 8-11
+node test/desktop/matched-hosts.mjs check-profile "$OUT"
+```
+
+The [runner](matched-hosts.mjs) launches native Dolphin, an unsampled
+mode 30 worker and a separate CPU-sampled worker. It alternates this
+order with its reverse across D, A, B, E, C and D again. Only the first
+two kinds of launch contribute to `cpuRatio`. The sampled worker must
+have the same input, region plan, controller replay and field clock.
+Its speed score must be absent (`null`). A capture that lacks named
+fragments or fails to account for the thread clock fails the check.
+
+The [summary](region-profile.mjs) reports `attribution.percent` and
+`top1`, `top10` and `top100` as percentages of the **entire sampled
+emulation thread**. The three ranks overlap. They describe the hottest
+named fragments within that launch. Never add them together. See the
+[baseline](../../compiler/baseline.md) for interpretation. Keep every
+report private, including partial runs. Leave the inputs, scripts and
+builds unchanged until the campaign finishes.
 
 ### Include the direct browser host
 

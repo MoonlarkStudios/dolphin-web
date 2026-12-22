@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Records block prologues and forward conditional fallthroughs for late instrumentation.
+--- a/CachedInterpreter.cpp
++++ b/CachedInterpreter.cpp
+@@ -2448,4 +2448,5 @@
+ struct WasmFragmentRelocs
+ {
++  BitSet32 loaded, dirty;
+   struct Reloc
+   {
+@@ -8874,4 +8875,6 @@
+
+ #ifdef DOLPHIN_GUEST_DEAD_LOADS
++#error This probe measures the unmodified register cache.
++#endif
+ // Restrict the proof to the actual emitted span. A compiled prefix can end
+ // before a definition in the analyzer's block. Stop before any helper or exit.
+@@ -8892,5 +8895,4 @@
+   return dead;
+ }
+-#endif
+
+ std::vector<u8> BuildWasmCachedInterpreterBlock(std::span<const PPCAnalyst::CodeOp> ops,
+@@ -9066,4 +9068,6 @@
+       EmitU32Leb(body, layout.gpr_offset + static_cast<u32>(bit) * static_cast<u32>(sizeof(u32)));
+       EmitLocalSet(body, slot);
++      if (s_wasm_fragment_relocs)
++        s_wasm_fragment_relocs->loaded[bit] = true;
+ #ifdef DOLPHIN_GUEST_JOIN
+       if (capture)
+@@ -9132,4 +9136,7 @@
+   if (s_wasm_fragment_relocs)
+   {
++    // Sticky dirty describes the unconditional final flush, even after a helper.
++    for (u32 i = 0; i < 32; ++i)
++      s_wasm_fragment_relocs->dirty[i] = s_gpr_rc.present[i] && s_gpr_rc.dirty[i];
+     s_wasm_fragment_relocs->code = body;
+     s_wasm_fragment_relocs->cycles = downcount;
+@@ -11380,4 +11387,5 @@
+
+ #ifdef DOLPHIN_GUEST_REGIONS
++#include "gpr-traffic/counters.h"
+ #include "guest-region.h"
+ #endif
+@@ -15843,4 +15851,7 @@
+ struct FragmentBlock
+ {
++  BitSet32 loaded, dirty, live_in, first_write, proven;
++  bool memory = false;
++  u32 bc_fallthrough = UINT32_MAX;
+   u32 start = 0;
+   std::vector<u8> expr;
+@@ -16050,4 +16061,20 @@
+     return false;
+   out->start = pc;
++  out->loaded = fragment.loaded;
++  out->dirty = fragment.dirty;
++  // This is the reanalyzed, emitted span. Read operands precede destinations
++  // within an instruction. Only the direct integer prefix proves an overwrite.
++  const std::span<const PPCAnalyst::CodeOp> ops{buffer.data(), prefix};
++  BitSet32 written;
++  for (const auto& op : ops)
++  {
++    if (op.skip)
++      continue;
++    out->memory = out->memory || (op.opinfo->flags & FL_LOADSTORE) != 0;
++    out->live_in |= op.regsIn & ~written;
++    written |= op.regsOut;
++  }
++  out->first_write = out->loaded & written & ~out->live_in;
++  out->proven = out->first_write & DeadGprInputs(ops);
+   for (u32 i = 0; i < prefix; ++i)
+     out->fpu = out->fpu || (buffer[i].opinfo->flags & FL_USE_FPU) != 0;
+@@ -16067,4 +16094,7 @@
+   }
+   const UGeckoInstruction inst = last.inst;
++  if (!last.skip && inst.OPCD == 16 && (inst.BO == 4 || inst.BO == 12) && !inst.AA_2 && !inst.LK_2 &&
++      last.branchTo != UINT32_MAX && last.branchTo != last.address + 4)
++    out->bc_fallthrough = last.address + 4;
+   // bc, b, bclr, bcctr (isync and rfi are opcode 19 too, but do not branch).
+   const bool branch = inst.OPCD == 16 || inst.OPCD == 18 ||
+@@ -16126,4 +16156,16 @@
+ };
+
++// Preserve the original bytes and relocations for planning. The assembler
++// copies this table before the next translation on the same thread.
++thread_local std::vector<u32> t_guest_gpr_sites;
++
++void RecordGprSite(const std::vector<u8>& code, volatile std::uint64_t& counter, bool edge)
++{
++  const u32 address = static_cast<u32>(reinterpret_cast<std::uintptr_t>(&counter));
++  t_guest_gpr_sites.insert(t_guest_gpr_sites.end(),
++                           {static_cast<u32>(code.size()), address, edge ? 1u : 0u});
++  ++t_guest_gpr_sites[0];
++}
++
+ // The blocks of a function reachable from its entry through static
+ // successors inside `ranges` (at most max_blocks), as one fragment:
+@@ -16136,4 +16178,5 @@
+                          u32 max_blocks, RegionFragment* out)
+ {
++  t_guest_gpr_sites.assign(1, 0);
+   // 0091: no region under the MMU (a game's INI). Its slow memory paths take
+   // a DSI and go on with 0, and a region does not stop there; the block JIT
+@@ -16408,4 +16451,6 @@
+       EmitLocalSet(code, WASM_FRAME_MSR_LOCAL);
+     }
++    RecordGprSite(code, guest_gpr::entry(b.memory, b.loaded.Count(), b.first_write.Count(),
++                                         b.proven.Count()), false);
+     const u32 at = static_cast<u32>(code.size());
+     code.insert(code.end(), b.expr.begin(), b.expr.end());
+@@ -16648,4 +16693,12 @@
+           code.insert(code.end(), {0x45, 0x71});  // i32.eqz; i32.and
+         }
++        const auto& next = blocks[j];
++        if (b.bc_fallthrough == next.start)
++        {
++          // The complete PC and FP predicate is on the stack before br_if.
++          RecordGprSite(code, guest_gpr::edge(b.memory || next.memory, b.dirty.Count(),
++                                              (b.dirty & next.loaded & next.live_in).Count(),
++                                              (b.dirty & next.proven).Count()), true);
++        }
+         code.push_back(0x0d);  // br_if $bj
+         EmitU32Leb(code, j - k - 1);
+@@ -16696,4 +16749,10 @@
+ }  // namespace
+
++// Count followed by (byte offset in fragment.code, counter address, edge flag).
++extern "C" EMSCRIPTEN_KEEPALIVE const u32* DolphinGuestGprSites()
++{
++  return t_guest_gpr_sites.data();
++}
++
+ extern "C" EMSCRIPTEN_KEEPALIVE const char* DolphinWeb_JitHelperName(u32 index)
+ {

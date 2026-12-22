@@ -110,6 +110,9 @@ jobs:
           const {manifestSha256} = verifyPackage(process.env.RUNNER_TEMP + '/player');
           console.log('manifest=' + manifestSha256);
           NODE
+      - name: Compare Rust and C++ regions with the pinned Dolphin interpreter
+        if: inputs.differential
+        run: npm run test:compiler-oracle
       - name: Compare RFI, continuation and split functions in both floating-point modes
         if: inputs.differential
         run: |
@@ -118,6 +121,12 @@ jobs:
           npm run test:region-continue
           node test/region-fe-oracle.mjs --split
           node test/region-fe-oracle.mjs --split --no-fprf
+      - name: Verify register counters against the interpreter
+        if: inputs.differential
+        run: |
+          export PATH="$DOLPHIN_SOURCE/.tools/python/bin:$DOLPHIN_SOURCE/.tools/emsdk/upstream/emscripten:$PATH"
+          cmake --build libretro-build/cmake --parallel "$JOBS" --target dolphin_browser_region-gpr
+          npm run test:guest-gpr
       - name: Link and inspect the opt-in split worker
         if: inputs.differential
         run: |

@@ -1,0 +1,61 @@
+[package]
+name = "wasm-emitter"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dolphin-web-compiler.workspace = true
+powerpc-ir.workspace = true
+region-optimizer.workspace = true
+
+[dev-dependencies]
+region-lowering.workspace = true
+
+[features]
+research = ["region-lowering/research"]
+
+[[example]]
+name = "private_return"
+crate-type = ["cdylib"]
+required-features = ["research"]
+
+[[example]]
+name = "scalar_prefix"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "register_save"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "register_run"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "paired_guard"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "word_return"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "call_region"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "chain_stub"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "gather_store"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "dispatch_exit"
+crate-type = ["cdylib"]

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {readFileSync} from 'node:fs';
 import {digest} from '../../scripts/player-package.mjs';
-import {parseGuestSymbols, sampleWindow, symbol} from '../guest-cpu.mjs';
+import {parseGuestSymbols, regionPart, sampleWindow, symbol} from '../guest-cpu.mjs';
 import {beginGuestCpu} from '../guest-worker.mjs';
 import {traceRestoreCompiler} from '../restore-compiler.mjs';
 
@@ -20,8 +20,8 @@ function kind(frame, core, fn) {
     return 'core';
   }
   if (frame.scriptId) {
-    const part = /^r[\da-f]{8}_(dispatch|inner|exit|f[\da-f]{8})$/.exec(frame.functionName)?.[1];
-    if (part) return part.startsWith('f') ? 'fragment' : part;
+    const part = regionPart(frame, core);
+    if (part) return part;
     if (/^wasm-function\[\d+\]$/.test(frame.functionName)) return 'anonymous';
   }
   return 'other';

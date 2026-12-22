@@ -8,11 +8,13 @@ import {mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {emulatorDemoRoutes} from '../../scripts/serve-emulatorjs.mjs';
+import {withMeasurement} from '../measurement.mjs';
 import {hostComparison, hostTrials} from '../compare-hosts.mjs';
 import {compareGuest} from '../guest.mjs';
 import {fixtures, playbackEnv, snapshot} from '../playback-suite.mjs';
 import {desktopProfile, desktopResult} from './metrics.mjs';
 import {desktopSession, executable} from './session.mjs';
+import {profileTrials, regionProfile} from './region-profile.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 const digest = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
@@ -45,13 +47,14 @@ function cpus(mask) {
 
 export function checkCores(mask, siblings) {
   const selected = cpus(mask);
-  if (selected.length !== 4 || !Array.isArray(siblings) || siblings.length !== 4 || selected.some((cpu, i) => {
+  if (selected.length !== 4 || new Set(selected).size !== 4 ||
+      !Array.isArray(siblings) || siblings.length !== 4 || selected.some((cpu, i) => {
     const group = cpus(siblings[i]);
     return !group.includes(cpu) || selected.some(other => other !== cpu && group.includes(other));
   })) throw Error('Expected four distinct physical cores');
 }
 
-function topology(mask) {
+export function topology(mask) {
   const siblings = cpus(mask).map(n => readFileSync(
     '/sys/devices/system/cpu/cpu' + n + '/topology/thread_siblings_list', 'utf8').trim());
   checkCores(mask, siblings);
@@ -60,16 +63,35 @@ function topology(mask) {
 
 // Check the actual Dolphin CPU thread during the trial. A launch mask
 // alone cannot attest to affinity once the emulator has started.
-async function nativeReplay(env, mask) {
+export function nativeReplay(env, mask) {
+  return replay(env, mask, executable);
+}
+
+// A stopped trial has no score. Only this bounded process summary may
+// cross the CLI's error filter. Other errors can include private paths.
+export class NativeReplayError extends Error {}
+
+// Keep the diagnostic executable out of every timed comparison.
+export function nativeProfileReplay(env, mask, output) {
+  return replay({...env, DOLPHIN_JIT_PROFILE:output}, mask,
+    'test-results/jit64-profile/runtime/dolphin-emu-nogui');
+}
+
+async function replay(env, mask, binary) {
   const session = desktopSession(env, false, true);
   let timer;
   try {
-    const child = spawn('taskset', ['-c', mask, executable, ...session.args],
+    const start = performance.now();
+    const child = spawn('taskset', ['-c', mask, binary, ...session.args],
       {env:{...env, DOLPHIN_DESKTOP_REPLAY:'1'}, stdio:['ignore','pipe','inherit'],
         timeout:90000, killSignal:'SIGKILL'});
     const task = '/proc/' + child.pid + '/task';
-    let stdout = '', tid, polls = 0, error;
-    child.stdout.setEncoding('utf8').on('data', data => { stdout += data; });
+    let stdout = '', tid, polls = 0, error, reportedAt;
+    child.stdout.setEncoding('utf8').on('data', data => {
+      stdout += data;
+      if (reportedAt === undefined && data.includes('\n') && /^\[desktop-profile\].+\n/m.test(stdout))
+        reportedAt = Math.round(performance.now() - start);
+    });
     timer = setInterval(() => {
       try {
         for (const id of tid ? [tid] : readdirSync(task)) {
@@ -87,8 +109,23 @@ async function nativeReplay(env, mask) {
     }, 250);
     const [code, signal] = await once(child, 'close');
     if (error) throw error;
-    if (code !== 0)
-      throw Error(`Native Dolphin stopped (exit ${code}, signal ${signal}, ${polls} affinity samples)`);
+    if (code !== 0) {
+      // Distinguish failure before reporting from a possible shutdown
+      // hang. Never accept a profile from an unsuccessful process.
+      const headers = stdout.split('\n').filter(line => line.startsWith('[desktop-profile]')).length;
+      const elapsed = Math.round(performance.now() - start);
+      let progress = 'no complete profile';
+      if (reportedAt !== undefined) {
+        try {
+          desktopProfile(stdout);
+          progress = 'profile parsed, line received at ' + reportedAt + ' ms';
+        } catch {
+          progress = 'malformed or repeated profile';
+        }
+      }
+      throw new NativeReplayError(`Native Dolphin stopped (exit ${code}, signal ${signal}, ${polls} affinity samples, ` +
+        `${headers} profile headers, ${progress}, ${elapsed} ms elapsed)`);
+    }
     if (polls < 4) throw Error(`Insufficient native CPU affinity samples (${polls} of 4)`);
     return {target:'desktop', cpusAllowedList:mask, polls, data:desktopProfile(stdout)};
   } finally {
@@ -97,15 +134,19 @@ async function nativeReplay(env, mask) {
   }
 }
 
-function workerReplay(paths, mask) {
+function workerReplay(paths, mask, sampled) {
   const env = {...playbackEnv(process.env, 'continue', ...paths), BENCH_SCHEDULER:'1', BENCH_REFILL:'normal'};
+  if (sampled) env.BENCH_CPU = '1';
   return JSON.parse(execFileSync('taskset', ['-c', mask, process.execPath, 'test/benchmark.mjs', worker],
     {env, timeout:600000, stdio:['ignore','pipe','inherit']}));
 }
 
-function verifyBuild() {
+export function verifyBuild() {
   execFileSync('python3', ['-B', 'test/desktop/build.py', '--verify'], {timeout:15000});
   const files = [...emulatorDemoRoutes()].sort(([a], [b]) => a.localeCompare(b));
+  const host = 'libretro-build/host-regions/';
+  for (const name of ['files.json', ...JSON.parse(readFileSync(host + 'files.json'))])
+    files.push([host + name, host + name]);
   for (const path of ['emulatorjs-build/guest/digests.json','emulatorjs-build/desktop/digests.json'])
     files.push([path, path]);
   for (const dir of ['scripts','test']) {
@@ -117,15 +158,15 @@ function verifyBuild() {
   return hash(JSON.stringify(files.map(([label, path]) => [label, hash(readFileSync(path))])));
 }
 
-async function run(out, inputs, affinity) {
-  const trials = pairedTrials(affinity);
+async function run(out, inputs, affinity, profile) {
+  const trials = profile ? profileTrials(affinity[0]) : pairedTrials(affinity);
   const sources = fixtures(inputs);
   const identity = () => hash(JSON.stringify([...sources.values()].map(source => source().map(snapshot))));
-  const manifest = {affinity, siblings:topology(affinity[1]), inputs:identity(), build:verifyBuild(), reports:[]};
+  const manifest = {affinity, siblings:topology(affinity.at(-1)), inputs:identity(), build:verifyBuild(), reports:[]};
   mkdirSync(out, {mode:0o700});
-  for (const {scene, target, cpus:mask, file} of trials) {
+  for (const {scene, target, cpus:mask, file, sampled} of trials) {
     const paths = sources.get(scene)();
-    const result = target === worker ? workerReplay(paths, mask) :
+    const result = target === worker ? workerReplay(paths, mask, sampled) :
       await nativeReplay({...process.env, GAMECUBE_DISC:paths[0], GAMECUBE_STATE:paths[1]}, mask);
     if (identity() !== manifest.inputs || verifyBuild() !== manifest.build)
       throw Error('Native or worker inputs changed');
@@ -135,13 +176,13 @@ async function run(out, inputs, affinity) {
     console.error(manifest.reports.length + '/' + trials.length, file);
   }
   save(join(out, 'suite.json'), JSON.stringify(manifest));
-  return checkPairs(out);
+  return checkCampaign(out, profile);
 }
 
 // The asynchronous video thread can complete one native swap on either
 // side of a sample boundary. Count actual duplicate callbacks, including
 // the normal half-rate cadence. Never infer a cadence from observed speed.
-function nativeGuest({target, cpusAllowedList, polls, data}, trial) {
+export function nativeGuest({target, cpusAllowedList, polls, data}, trial) {
   if (target !== 'desktop' || cpusAllowedList !== trial.cpus || !Number.isSafeInteger(polls) || polls < 4)
     throw Error('Missing native task affinity');
   const {guest:g} = desktopResult(data, false, true);
@@ -161,19 +202,29 @@ function summary(g, cpuMs, presents) {
 }
 
 export function checkPairs(out) {
+  return checkCampaign(out, false);
+}
+
+export function checkProfiles(out) {
+  return checkCampaign(out, true);
+}
+
+function checkCampaign(out, profile) {
   const {affinity, siblings, inputs, build, reports} = JSON.parse(readFileSync(join(out, 'suite.json')));
-  const trials = pairedTrials(affinity);
-  checkCores(affinity[1], siblings);
+  if (profile && (!Array.isArray(affinity) || affinity.length !== 1)) throw Error('Expected one CPU mask');
+  const trials = profile ? profileTrials(affinity[0]) : pairedTrials(affinity);
+  checkCores(affinity.at(-1), siblings);
   if (!digest(inputs) || !digest(build) || !Array.isArray(reports) || reports.length !== trials.length ||
       new Set(reports.map(r => r[1])).size !== trials.length || readdirSync(out).length !== trials.length + 1)
     throw Error('Missing, extra or reused native/worker reports');
   const compare = hostComparison(), results = [];
   let adapter;
   const captures = new Set();
-  for (let i = 0; i < trials.length; i += 2) {
-    let desktop, browser;
+  const stride = profile ? 3 : 2;
+  for (let i = 0; i < trials.length; i += stride) {
+    let desktop, browser, attribution;
     const {scene, cpus, cadence, pass} = trials[i];
-    for (const j of [i, i + 1]) {
+    for (let j = i; j < i + stride; ++j) {
       const trial = trials[j], [file, expected] = reports[j];
       if (file !== trial.file) throw Error('Different native/worker replay order');
       const bytes = readFileSync(join(out, file));
@@ -186,13 +237,15 @@ export function checkPairs(out) {
       if (captures.has(fingerprint)) throw Error('Reused native/worker capture');
       captures.add(fingerprint);
       if (trial.target === worker) {
-        compare(trial, row);
-        browser = row.guest;
-        const {all} = browser.thread;
-        if (browser.dispatch !== 30 || all.cpuMs > all.wallMs + 1 ||
-            browser.periods.some(p => !Number.isSafeInteger(p.slowFields) || p.slowFields < 0 || p.slowFields > 240) ||
-            browser.slowFields !== browser.periods.reduce((n,p) => n + p.slowFields, 0))
+        compare(trial, row, {sampled:trial.sampled});
+        const g = row.guest;
+        const {all} = g.thread;
+        if (g.dispatch !== 30 || all.cpuMs > all.wallMs + 1 ||
+            g.periods.some(p => !Number.isSafeInteger(p.slowFields) || p.slowFields < 0 || p.slowFields > 240) ||
+            g.slowFields !== g.periods.reduce((n,p) => n + p.slowFields, 0))
           throw Error('Invalid mode 30 CPU or field timing');
+        if (trial.sampled) attribution = regionProfile(g.thread);
+        else browser = g;
       } else {
         desktop = nativeGuest(row, trial);
         adapter ??= row.data.adapter;
@@ -202,7 +255,8 @@ export function checkPairs(out) {
     compareGuest(desktop, browser);
     const native = summary(desktop, desktop.cpuMs, desktop.presents);
     const emulatorjs = summary(browser, browser.thread.all.cpuMs, browser.fields);
-    results.push({scene, cpus, cadence, pass, first:trials[i].target, native, emulatorjs,
+    results.push({scene, cpus, cadence, pass, first:trials[i].sampled ? 'sample' : trials[i].target,
+      native, emulatorjs, ...(profile && {attribution}),
       cpuRatio:emulatorjs.cpuMsPerGuestSecond / native.cpuMsPerGuestSecond});
   }
   return results;
@@ -211,8 +265,12 @@ export function checkPairs(out) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [cmd, out, ...args] = process.argv.slice(2);
   if (cmd === 'run' && out && args.length === 3)
-    console.log(JSON.stringify(await run(out, args[0], args.slice(1))));
+    console.log(JSON.stringify(await withMeasurement(() => run(out, args[0], args.slice(1)))));
+  else if (cmd === 'profile' && out && args.length === 2)
+    console.log(JSON.stringify(await withMeasurement(() => run(out, args[0], args.slice(1), true))));
+  else if (cmd === 'check-profile' && out && !args.length)
+    console.log(JSON.stringify(checkProfiles(out)));
   else if (cmd === 'check' && out && !args.length)
     console.log(JSON.stringify(checkPairs(out)));
-  else throw Error('Use run OUT INPUTS TWO_CPUS FOUR_CPUS or check OUT');
+  else throw Error('Use run OUT INPUTS TWO_CPUS FOUR_CPUS, check OUT, profile OUT INPUTS FOUR_CPUS or check-profile OUT');
 }

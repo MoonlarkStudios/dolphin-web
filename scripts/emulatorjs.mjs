@@ -19,7 +19,7 @@ export function gameManagerBindings(source) {
 
 // Emscripten minifies the WASM names. Resolve each public JS binding against the
 // actual exported function, so an unused string in the glue cannot pass the check.
-export function inspectBindings(wasm, glue, gameManager, service = false, regular = false) {
+export function inspectBindings(wasm, glue, gameManager, service = false, regular = false, analysis = false) {
   const names = new Set(WebAssembly.Module.exports(wasm).filter(e => e.kind === 'function').map(e => e.name));
   const present = new Set();
   for (const [, publicName, wasmName] of glue.matchAll(/Module\["_([\w]+)"\]=wasmExports\["([\w]+)"\]/g)) {
@@ -28,6 +28,8 @@ export function inspectBindings(wasm, glue, gameManager, service = false, regula
   for (const key of ['DolphinGuestService', 'DolphinGuestServiceStats']) {
     if (present.has(key) !== service) throw Error('Unexpected worker audio service binding ' + key);
   }
+  if (present.has('DolphinWeb_AotAnalysisForTest') !== analysis || (analysis && (regular || service)))
+    throw Error('Unexpected worker analysis binding DolphinWeb_AotAnalysisForTest');
   if (regular) {
     for (const name of present) {
       if (name.endsWith('ForTest') ||
@@ -44,7 +46,7 @@ export function inspectBindings(wasm, glue, gameManager, service = false, regula
 }
 
 export async function inspectRetroArch(archive, build = 'emulatorjs-build', service = false,
-  regular = build === 'emulatorjs-build') {
+  regular = build === 'emulatorjs-build', analysis = false) {
   function entry(name) {
     const bytes = execFileSync('7z', ['x', '-so', archive, name], {maxBuffer:64 * 1024 * 1024});
     if (!bytes.equals(readFileSync(build + '/' + name))) {
@@ -64,7 +66,7 @@ export async function inspectRetroArch(archive, build = 'emulatorjs-build', serv
     'DolphinWeb_RegionChainHelper', 'DolphinWeb_JitSetRegionsEnabled');
   const {libretroMissing, emulatorJsMissing} = inspectBindings(
     await WebAssembly.compile(entry('dolphin_libretro.wasm')), entry('dolphin_libretro.js').toString(),
-    [...methods, ...hooks], service, regular);
+    [...methods, ...hooks], service, regular, analysis);
   if (libretroMissing.length || emulatorJsMissing.length) {
     throw Error('Missing archive bindings: ' + [...libretroMissing, ...emulatorJsMissing].join(', '));
   }

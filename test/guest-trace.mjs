@@ -53,7 +53,8 @@ export function guestThreads(marks, intervals, threshold,
   }
   if (boundaries.size !== intervals.length + 1) throw Error('Missing guest trace boundary');
   const first = boundaries.get(0);
-  const sample = cpu && guestCpuSampler(cpu.profile, cpu.symbols, first, boundaries.get(intervals.length), cpu.scriptId);
+  const sample = cpu && guestCpuSampler(cpu.profile, cpu.symbols, first, boundaries.get(intervals.length),
+    cpu.scriptId, cpu.coverage, {memoryHelpers:cpu.memoryHelpers});
   const rows = [];
   let hostTid, nativeMs = 0, maxSkewMs = 0;
   for (const [index, interval] of intervals.entries()) {

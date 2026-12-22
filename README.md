@@ -50,6 +50,8 @@ other renderers for diagnosis. See [deployment targets](ARCHITECTURE.md#deployme
   before staging a worker.
 - Compare [paced native and browser runs](test/desktop/README.md#pair-native-and-emulatorjs-worker-playback)
   separately from [continuous gameplay](test/endurance.md).
+- Compare the same slot in the [ROMD qualification workflow](test/qualification/README.md)
+  with the approved release, local C++ control or replaceable Rust worker.
 - Review [measurements and limitations](BENCHMARK.md) and the [experiment history](HISTORY.md).
 
 ## Start the local player

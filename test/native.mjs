@@ -51,6 +51,8 @@ test('region returns distinguish XER guards, projected and executed rfi', t => r
 test('terminal rfi separates inline, helper and interpreter returns', t => runFixture(t, 'guest-rfi'));
 test('unmatched returns distinguish live targets, CPU readiness and link proxies', t => runFixture(t, 'guest-unmatched'));
 test('bounded continuations honor CPU stops, service requests and diagnostics', t => runFixture(t, 'guest-continuation'));
+test('GPR traffic bins isolate warmup and weight register counts across both memory classes',
+  t => runFixture(t, 'gpr-traffic/counters'));
 test('block census separates warmup, execution counts and emitter threads',
   t => runFixture(t, 'guest-census', ['-pthread']));
 test('browser clocks absorb jitter and adapt audio demand during late fields', t => runFixture(t, 'pacing'));

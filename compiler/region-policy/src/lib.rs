@@ -5,17 +5,13 @@
 //! crossing the boundary. Admission operates on counts alone.
 #![cfg_attr(target_arch = "wasm32", no_std)]
 
-#[cfg(target_arch = "wasm32")]
-use core::arch::wasm32;
-#[cfg(target_arch = "wasm32")]
-use core::panic::PanicInfo;
-
 use dolphin_web_compiler::regions::{Region, Usage};
 
-#[cfg(target_arch = "wasm32")]
+// The Rust test harness supplies its own panic implementation.
+#[cfg(all(target_arch = "wasm32", not(test)))]
 #[panic_handler]
-fn panic(_: &PanicInfo<'_>) -> ! {
-    wasm32::unreachable()
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    core::arch::wasm32::unreachable()
 }
 
 /// Returns the transfer size in bytes, or zero to decline the region.
