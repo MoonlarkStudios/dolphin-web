@@ -187,13 +187,16 @@ async function launch(page,root,player,path,dolphin,visit) {
   }
   const count = quality && windowCount(env.ROMD_SECONDS);
   if (transition) requireCheck(count === 4);
-  let profiler;
+  let profiler, finishLookup, identify;
   if (env.ROMD_TRANSITION_LINK !== undefined || env.ROMD_TRANSITION_MAP_SHA256 !== undefined) {
     step = 'matching transition core';
     requireCheck(transition && env.ROMD_TRANSITION_LINK && !env.ROMD_HARDWARE);
-    const {linkSymbols,sampleTransition} = await import('./transition-cpu.mjs');
+    const {linkSymbols,sampleTransition,workerLookup} = await import('./transition-cpu.mjs');
     const link = linkSymbols(env.ROMD_TRANSITION_LINK,(await response.json()).files,env.ROMD_TRANSITION_MAP_SHA256);
-    profiler = (frame,capture) => sampleTransition(frame,link,capture);
+    if (process.platform === 'linux') fixture.beforeStart = async () => {
+      finishLookup = await workerLookup(page.context().browser());
+    };
+    profiler = (frame,capture) => sampleTransition(frame,link,capture,identify);
   }
   if (quality) await observePlayback(page,display,transition);
   let aborted = 0;
@@ -213,7 +216,9 @@ async function launch(page,root,player,path,dolphin,visit) {
   page.on('response',observed);
   const started = performance.now();
   step = 'launch';
-  const session = await openRomd(page,fixture);
+  let session;
+  try { session = await openRomd(page,fixture); }
+  finally { if (finishLookup) identify = await finishLookup(); }
   const launchMs = Math.round(performance.now()-started);
   const {frame} = session;
   step = 'region preparation';

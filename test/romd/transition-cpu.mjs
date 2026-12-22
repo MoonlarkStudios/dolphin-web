@@ -7,6 +7,7 @@ import {parseGuestSymbols} from '../guest-cpu.mjs';
 import {cdpDeadline} from '../guest-cdp.mjs';
 import {beginGuestCpu} from '../guest-worker.mjs';
 import {beginGuestTrace} from '../guest-trace.mjs';
+import {startGuestScheduler} from '../guest-scheduler.mjs';
 import {transitionSamples} from './transition-samples.mjs';
 
 // Use the five members from one pristine regular link. A symbol map from
@@ -25,7 +26,7 @@ export function linkSymbols(directory,files,expectedMap) {
 
 // Discover the active worker before restore. Keep discovery and teardown
 // outside all four windows so they never extend a steering input.
-export async function sampleTransition(frame,link,capture) {
+export async function sampleTransition(frame,link,capture,identify) {
   const page = frame.page();
   const browser = page.context().browser();
   const session = await cdpDeadline(page.context().newCDPSession(page));
@@ -34,9 +35,16 @@ export async function sampleTransition(frame,link,capture) {
   let stage = 'worker identification';
   try {
     const origin = new URL(frame.url()).origin;
-    const stopCpu = await beginGuestCpu(browser,session,link.symbols,'emulatorjs-worker',origin);
-    let bounds, marks, cpu, start, finish;
+    let bounds, marks, cpu, start, finish, worker, scheduler, stopCpu;
     try {
+      stopCpu = await beginGuestCpu(browser,session,link.symbols,'emulatorjs-worker',origin);
+      if (process.platform === 'linux') worker = identify(stopCpu.targetId);
+      if (worker) {
+        stage = 'worker scheduling counters';
+        const system = await cdpDeadline(browser.newBrowserCDPSession());
+        try { scheduler = await startGuestScheduler(system,worker); }
+        finally { await cdpDeadline(system.detach()); }
+      }
       stage = 'worker timing marks';
       const stopTrace = await beginGuestTrace(browser);
       try {
@@ -50,13 +58,53 @@ export async function sampleTransition(frame,link,capture) {
         finish = await anchor('finish');
       } finally { marks = await stopTrace(); }
       stage = 'worker profile completion';
-    } finally { cpu = await stopCpu(); }
+    } finally {
+      scheduler?.stop();
+      if (stopCpu) cpu = await stopCpu();
+    }
     stage = 'worker profile alignment';
     if (!bounds) throw Error('Missing transition profile interval');
-    return {mapDigest:link.mapDigest,...transitionSamples(cpu,marks,{start,finish},bounds)};
+    const work = scheduler && ((a,b) => scheduler.report({...worker,ts:a},{...worker,ts:b}));
+    return {mapDigest:link.mapDigest,...transitionSamples(cpu,marks,{start,finish},bounds,work)};
   } catch {
     throw Error('ROMD qualification failed at ' + stage);
   } finally {
     await cdpDeadline(session.detach());
   }
+}
+
+// Start after media handoff but before Start or Resume. A busy pthread
+// may never emit an identity event if tracing starts after startup.
+// Discard every other event and every application or script URL.
+export async function workerLookup(browser) {
+  const session = await cdpDeadline(browser.newBrowserCDPSession());
+  const ids = [];
+  try {
+    session.on('Tracing.dataCollected',({value}) => {
+      for (const {name,pid,args} of value) {
+        if (name !== 'TracingSessionIdForWorker') continue;
+        ids.push({pid,tid:args?.data?.workerThreadId,id:args?.data?.workerId});
+      }
+    });
+    await cdpDeadline(session.send('Tracing.start',{
+      categories:'-*,disabled-by-default-devtools.timeline,devtools.timeline',transferMode:'ReportEvents'
+    }));
+  } catch (error) {
+    await cdpDeadline(session.detach());
+    throw error;
+  }
+  return async () => {
+    try {
+      const done = new Promise(resolve => session.once('Tracing.tracingComplete',resolve));
+      const [,result] = await cdpDeadline(Promise.all([session.send('Tracing.end'),done]));
+      if (result.dataLossOccurred) throw Error('Worker identity trace lost events');
+      return targetId => {
+        const matched = ids.filter(row => row.id === targetId);
+        if (!targetId || matched.length !== 1 ||
+            ![matched[0].pid,matched[0].tid].every(id => Number.isSafeInteger(id) && id > 0))
+          throw Error('Ambiguous worker identity');
+        return {pid:matched[0].pid,tid:matched[0].tid};
+      };
+    } finally { await cdpDeadline(session.detach()); }
+  };
 }

@@ -70,14 +70,14 @@ export async function beginGuestCpu(browser, pageSession, symbols, target, playe
       await new Promise(resolve => setTimeout(resolve, 400));
       const {profile} = await send(sessionId, 'Profiler.stop');
       const scriptId = guestWorkerScript(profile, symbols);
-      if (scriptId) return {sessionId, scriptId};
+      if (scriptId) return {sessionId, scriptId, targetId};
       await cdpDeadline(cdp.send('Target.detachFromTarget', {sessionId}));
     }));
     const selected = matches.filter(Boolean);
     if (selected.length !== 1) throw Error('Expected one active guest CPU worker');
-    const [{sessionId, scriptId}] = selected;
+    const [{sessionId, scriptId, targetId}] = selected;
     await send(sessionId, 'Profiler.start');
-    return async () => {
+    const finish = async () => {
       try {
         const {profile} = await send(sessionId, 'Profiler.stop');
         await cdpDeadline(cdp.send('Target.detachFromTarget', {sessionId}));
@@ -86,6 +86,7 @@ export async function beginGuestCpu(browser, pageSession, symbols, target, playe
         await cdpDeadline(cdp.detach());
       }
     };
+    return Object.assign(finish,{targetId});
   } catch (error) {
     await cdpDeadline(cdp.detach());
     throw error;

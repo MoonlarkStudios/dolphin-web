@@ -1,12 +1,40 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {core,digest} from '../../scripts/player-package.mjs';
 import {packageCore} from '../../scripts/release-frontend.mjs';
-import {linkSymbols} from './transition-cpu.mjs';
+import {linkSymbols,workerLookup} from './transition-cpu.mjs';
+
+test('worker discovery requires one exact match and drains before detaching',async () => {
+  for (const mode of ['unique','lost','duplicate','missing','invalid']) {
+    const session = new EventEmitter();
+    let detached = false;
+    session.detach = async () => { detached = true; };
+    session.send = async method => {
+      if (method === 'Tracing.start') return;
+      assert.equal(method,'Tracing.end');
+      const event = id => ({name:'TracingSessionIdForWorker',pid:15,
+        args:{data:{workerId:id,workerThreadId:mode === 'invalid' ? -1 : 31,url:'private'}}});
+      const value = [event('other'),{name:'unrelated'}];
+      if (mode !== 'missing') value.push(event('guest'));
+      if (mode === 'duplicate') value.push(event('guest'));
+      session.emit('Tracing.dataCollected',{value});
+      session.emit('Tracing.tracingComplete',{dataLossOccurred:mode === 'lost'});
+    };
+    const finish = await workerLookup({newBrowserCDPSession:async () => session});
+    if (mode === 'lost') await assert.rejects(finish(),/lost events/);
+    else {
+      const find = await finish();
+      if (mode === 'unique') assert.deepEqual(find('guest'),{pid:15,tid:31});
+      else assert.throws(() => find('guest'),/Ambiguous/);
+    }
+    assert.ok(detached);
+  }
+});
 
 test('profile symbols require the matching released gzip members and loader',t => {
   const directory = mkdtempSync(join(tmpdir(),'romd-symbols-'));

@@ -38,7 +38,7 @@ const round = value => Math.round(value * 1000) / 1000;
 
 // V8 samples wall time, including waits. A guest loop must be identifiable
 // across the trace but may be entirely absent during the stalled VI.
-export function transitionSamples({profile,scriptId,symbols},marks,anchors,bounds) {
+export function transitionSamples({profile,scriptId,symbols},marks,anchors,bounds,work) {
   if (typeof scriptId !== 'string' || !scriptId) throw Error('Missing guest worker script');
   const {first,last,driftMs,begin,end} = transitionClock(marks,anchors,bounds);
   const {nodes,paths,samples} = sampleWindow(profile,symbols,first,last,scriptId);
@@ -67,6 +67,7 @@ export function transitionSamples({profile,scriptId,symbols},marks,anchors,bound
     const {functionName,scriptId:script} = node.callFrame;
     let group = path.group;
     if (script === '0' && functionName === '(idle)') group = 'idle';
+    else if (script === '0' && functionName === '(program)') group = 'program';
     else if (script === '0' && functionName === '(garbage collector)') group = 'garbageCollector';
     else if (path.loop && !path.scope && script && script !== scriptId &&
         /^r[\da-f]{8}_(?:dispatch|inner|exit|f[\da-f]{8})$/.test(functionName)) group = 'generated';
@@ -81,5 +82,6 @@ export function transitionSamples({profile,scriptId,symbols},marks,anchors,bound
   const maxSampleGapMs = Math.max(longest,end-previous) / (end-begin) * durationMs;
   return {driftMs:round(driftMs),durationMs:round(durationMs),traceSamples:samples.length,
     samples:count,maxSampleGapMs:round(maxSampleGapMs),groups,
+    ...(work && {scheduler:work(begin,end)}),
     coreLeaves:ranked(leaves,symbols),coreCallers:ranked(callers,symbols)};
 }

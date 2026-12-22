@@ -42,7 +42,7 @@ test('transition clips V8 wall samples, preserving scopes and separating generat
   const {read} = fixture();
   assert.deepEqual(read(),{
     driftMs:0,durationMs:10,traceSamples:14,samples:9,maxSampleGapMs:2,
-    groups:{generated:2,idle:1,unknown:1,timing:4,garbageCollector:1},
+    groups:{generated:2,idle:1,unknown:0,program:1,timing:4,garbageCollector:1},
     coreLeaves:[
       {index:4,name:'Common::BlockingLoop::Wait',samples:2},
       {index:3,name:'CoreTiming::CoreTimingManager::Advance',samples:1}
@@ -59,7 +59,7 @@ test('transition clips V8 wall samples, preserving scopes and separating generat
 test('transition reports preserve gaps without guest execution or samples',() => {
   const {read,bounds} = fixture();
   Object.assign(bounds,{from:epoch+7,to:epoch+10});
-  assert.deepEqual(read().groups,{generated:0,idle:1,unknown:1,garbageCollector:1});
+  assert.deepEqual(read().groups,{generated:0,idle:1,unknown:0,program:1,garbageCollector:1});
   Object.assign(bounds,{from:epoch+9.5,to:epoch+11});
   const row = read();
   assert.equal(row.samples,0);

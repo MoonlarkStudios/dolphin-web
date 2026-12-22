@@ -128,8 +128,13 @@ windows. Two window marks align monotonic V8
 sample times to the VI ring. Inspect drift, sample coverage, largest
 sample gap and idle samples before interpreting the count in each group.
 Leaf and enclosing frame rankings overlap. These are wall-clock samples.
-They cannot measure thread CPU time or identify lock ownership. Keep the
-profile out of timing comparisons and the symbols out of the player.
+They cannot measure thread CPU time or identify lock ownership. Linux
+also records scheduler counters on that worker every 10 ms, matching
+the profiler target to Chromium's thread record captured during launch.
+Compare the inner and enclosing sampling spans. Runtime and run-queue
+increments can include work charged on a later scheduler tick. These
+describe activity around a stall. Field CPU time remains unknown. Keep
+profiles out of timing comparisons and symbols out of the player.
 
 On Linux the hardware controller can additionally constrain a quality
 run. Display diagnostics accept only the unloaded reference profile.
