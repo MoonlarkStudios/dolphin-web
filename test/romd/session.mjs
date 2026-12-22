@@ -40,7 +40,7 @@ async function demoPassword(root) {
   return constants[0][2];
 }
 
-async function fixture({root, fingerprint, titleId, demoRoot}) {
+async function fixture({root, fingerprint, titleId, demoRoot},system) {
   root = await realpath(root);
   const json = async (...parts) => JSON.parse(await source(root,...parts));
   const session = await json('.data','dev','session.json');
@@ -62,7 +62,7 @@ async function fixture({root, fingerprint, titleId, demoRoot}) {
     if (!dir.isDirectory() || !/^[a-f0-9]{64}$/.test(key) || (fingerprint && key !== fingerprint)) continue;
     const read = async file => JSON.parse(await source(receipts,'state',key,file));
     const manifest = await read('manifest.json');
-    if (!manifest.entries.some(e => e.system === 'gc' && e.present && !e.bios)) continue;
+    if (!manifest.entries.some(e => e.system === system && e.present && !e.bios)) continue;
     const state = await read('state.json');
     if (state.status !== 'ready') continue;
     const {consumerTitleIds:ids,expectedConsumerTitleIds:expected} = await read('verification.json');
@@ -130,7 +130,7 @@ async function signIn(page, demo, password, timeout) {
   }
 }
 
-async function selectTitle(page, {origin,titles}, timeout) {
+async function selectTitle(page, {origin,titles}, timeout, system) {
   for (const id of titles) {
     const path = '/titles/'+id;
     const [response] = await Promise.all([
@@ -140,9 +140,9 @@ async function selectTitle(page, {origin,titles}, timeout) {
     requireMatch(response.status() === 200 && at(new URL(page.url()),origin,path));
     const title = await response.json();
     requireMatch(title.id === id);
-    if (title.system.key === 'gc') return path;
+    if (title.system.key === system) return path;
   }
-  throw Error('No verified GameCube title');
+  throw Error('No verified title for the requested system');
 }
 
 // Error text can contain file names and grants. Recognize known portal
@@ -187,8 +187,8 @@ async function handoffStage(page) {
   return 'unknown';
 }
 
-async function launch(page, {origin, player}, path, recover, timeout, stage,
-    {diagnostics = true,beforeStart,beforePlayability,beforeHandoff,startup = false}) {
+async function startPlayer(page, {origin, player}, path, recover, timeout, stage,
+    {beforeStart,beforePlayability,beforeHandoff}) {
   const check = button(page,'Check playability');
   const play = recover ? button(page,'Resume') : page.getByRole('link',{name:/^(Play Now|Start normally)$/});
   if (beforePlayability) await stage('interrupted discovery retry',() => beforePlayability(check,play));
@@ -231,6 +231,12 @@ async function launch(page, {origin, player}, path, recover, timeout, stage,
   await stage('frame playing',() => frame.locator('body[data-playing="true"]').waitFor({timeout}));
   await stage('portal playing',() =>
     page.locator('[data-testid="player-launch"][data-playing="true"]').waitFor({timeout}));
+  return frame;
+}
+
+async function launch(page,demo,path,recover,timeout,stage,options) {
+  const {diagnostics = true,startup = false} = options;
+  const frame = await startPlayer(page,demo,path,recover,timeout,stage,options);
   // Only a cold diagnostic can observe a player before its first picture.
   // Checkpoint, resume and timing callers still require guest output.
   if (startup) {
@@ -273,12 +279,39 @@ export function watchRestore(view = window) {
   };
 }
 
-async function titlePage(page,options,timeout) {
-  const demo = await prerequisite('fixture validation',() => fixture(options));
+async function titlePage(page,options,timeout,system = 'gc') {
+  const demo = await prerequisite('fixture validation',() => fixture(options,system));
   const login = async target => prerequisite('local consumer sign-in',() => signIn(target,demo,options.password,timeout));
   await login(page);
-  const path = await prerequisite('GameCube selection',() => selectTitle(page,demo,timeout));
+  const path = await prerequisite(system === 'gc' ? 'GameCube selection' : 'NES selection',
+    () => selectTitle(page,demo,timeout,system));
   return {demo,login,path};
+}
+
+// A separate disposable NES fixture exercises the ordinary CDN path. Never
+// bypass Dolphin output checks for a GameCube launch or transfer a save.
+export async function checkNes(page,options,entry) {
+  const timeout = options.timeoutMs ?? 120_000;
+  let dolphin = false, loaded = false;
+  const request = event => {
+    if (new URL(event.url()).pathname.startsWith('/dolphin/')) dolphin = true;
+  };
+  const response = event => {
+    const url = new URL(event.url());
+    if (url.origin === 'https://cdn.emulatorjs.org' && /\/cores\/fceumm[^/]*\.data$/.test(url.pathname) &&
+        event.ok()) loaded = true;
+  };
+  page.on('request',request);
+  page.on('response',response);
+  try {
+    const {demo,path} = await titlePage(page,options,timeout,'nes');
+    const frame = await startPlayer(page,demo,path,false,timeout,prerequisite,{});
+    await prerequisite('NES player isolation',() =>
+      requireMatch(frame.url() === entry && loaded && !dolphin));
+  } finally {
+    page.off('request',request);
+    page.off('response',response);
+  }
 }
 
 export async function checkUnavailable(page,options,reason) {

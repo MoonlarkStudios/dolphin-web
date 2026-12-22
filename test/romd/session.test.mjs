@@ -4,7 +4,7 @@ import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {launchAlertStage,openRomd,switchPlan,watchRestore} from './session.mjs';
+import {checkNes,launchAlertStage,openRomd,switchPlan,watchRestore} from './session.mjs';
 
 test('portal alerts distinguish incomplete manifests without exposing private text',() => {
   const detail = ' Disc: private.rvz?grant=sensitive';
@@ -149,6 +149,46 @@ function sessionPage(stop) {
   };
   return {page,calls};
 }
+
+test('NES control requires separate receipts, both playing states and only the expected core',async t => {
+  const {root,put} = await checkout(t);
+  const entry = 'http://localhost:31002/';
+  await assert.rejects(checkNes(sessionPage().page,{root},entry),/fixture validation/);
+  await put('manifest',{fingerprint,entries:[{system:'nes',present:true,bios:false}]});
+  await assert.rejects(openRomd({}, {root}),/fixture validation/);
+  await assert.rejects(checkNes(sessionPage().page,{root},entry),/NES selection/);
+  for (const scenario of ['normal','missing','wrong origin','dolphin','wrong entry']) {
+    const {page,calls} = sessionPage();
+    const listeners = new Map();
+    page.on = (type,listener) => {
+      if (!listeners.has(type)) listeners.set(type,new Set());
+      listeners.get(type).add(listener);
+    };
+    page.off = (type,listener) => listeners.get(type).delete(listener);
+    const goto = page.goto;
+    page.goto = url => {
+      goto(url);
+      if (url === origin+'/login') {
+        for (const send of listeners.get('response'))
+          send({url:() => origin+'/api/me',status:() => 200,json:() => ({email,roles:['User']})});
+      }
+    };
+    page.waitForResponse = () => ({status:() => 200,json:() => ({id:'test',system:{key:'nes'}})});
+    page.waitForURL = () => {
+      if (scenario === 'dolphin')
+        for (const send of listeners.get('request')) send({url:() => entry+'dolphin/version/manifest.json'});
+      const cdn = scenario === 'wrong origin' ? 'https://other.invalid' : 'https://cdn.emulatorjs.org';
+      for (const send of listeners.get('response'))
+        send({url:() => cdn+'/4.2.3/data/cores/fceumm-wasm.data',ok:() => scenario !== 'missing'});
+    };
+    const result = checkNes(page,{root},scenario === 'wrong entry' ? entry+'?old' : entry);
+    if (scenario === 'normal') await result;
+    else await assert.rejects(result,/NES player isolation/);
+    assert.ok(calls.includes('body[data-playing="true"]'));
+    assert.ok(calls.includes('[data-testid="player-launch"][data-playing="true"]'));
+    for (const list of listeners.values()) assert.equal(list.size,0);
+  }
+});
 
 test('a portal refusal fails the handoff without returning any alert content',async t => {
   const {root} = await checkout(t);

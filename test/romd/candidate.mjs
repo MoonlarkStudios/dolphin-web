@@ -6,7 +6,7 @@ import {readFileSync,realpathSync,lstatSync,mkdirSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {chromium} from 'playwright';
 import {chromiumOptions,requireHardware} from '../chromium.mjs';
-import {openRomd,checkUnavailable,switchPlan} from './session.mjs';
+import {openRomd,checkNes,checkUnavailable,switchPlan} from './session.mjs';
 import {interruptManifest} from './manifest-retry.mjs';
 import {interruptDiscovery} from './discovery-retry.mjs';
 import {beginResumeAudio,observePlayback,playback,windowCount} from './playback.mjs';
@@ -157,7 +157,7 @@ async function run() {
   if (motion !== undefined)
     requireCheck(action === 'reloads' && ['reduce','no-preference'].includes(motion));
   if (slicing) requireCheck(mode === 'default');
-  requireCheck(process.argv.length === 4 && (unavailable ? ['default','disabled'].includes(mode) :
+  requireCheck(process.argv.length === 4 && (unavailable || action === 'nes' ? ['default','disabled'].includes(mode) :
     ['default','cpp'].includes(mode) && (['smoke','save','resume','reloads','switch'].includes(action) || quality || startup || retry ||
     ((diagnostic || fallback || refuseWebGL) && mode === 'default'))));
   const root = realpathSync(env.ROMD_ROOT);
@@ -242,6 +242,12 @@ async function launch(page,root,player,path,dolphin,visit) {
     settings.dolphinRustEnabled === (mode === 'disabled' ? undefined : mode === 'default'));
   const fixture = {root,diagnostics:false,recover:visit ? visit.action === 'resume' : recover,
     fingerprint:env.QUAL_FINGERPRINT,titleId:visit?.titleId ?? env.QUAL_TITLE,timeoutMs:120000};
+  if (action === 'nes') {
+    step = 'NES fixture';
+    requireCheck(settings.cores.includes('fceumm'));
+    await checkNes(page,fixture,entry);
+    return;
+  }
   if (action === 'reloads' || retry) fixture.timings = [];
   if (action === 'resume-retry') fixture.beforeHandoff = await interruptManifest(page);
   if (action === 'resume-discovery') fixture.beforePlayability = await interruptDiscovery(page,player.origin);

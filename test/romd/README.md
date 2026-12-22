@@ -1,5 +1,16 @@
 # Packaged ROMD checks
 
+For a non-GameCube regression check, use a separate verified NES demo
+receipt and a fresh browser. Set the same host, image revision and port
+variables as below. Select the NES fixture with `QUAL_FINGERPRINT` and
+remove any GameCube title or saved profile selection. Run
+`node test/romd/candidate.mjs default nes` and repeat on the platform-off
+port using `disabled nes`. The control uses the normal EmulatorJS CDN,
+requires the FCEUmm data response and both playing states, and rejects
+Dolphin requests before startup. Use the release harness's synthetic
+NES demo. This checks launch only and closes the disposable context
+without saving. The GameCube checks still require actual guest output.
+
 Run these from a Linux Dolphin Web checkout with the Playwright dependencies
 installed. Use an isolated ROMD source session with the matching player pin,
 dedicated verified demo receipts and authorized media. Keep all receipts,
