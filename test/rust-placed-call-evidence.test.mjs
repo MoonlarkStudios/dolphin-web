@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {test} from 'node:test';
 import {placedEvidence,variant} from './rust-regions/placed-call-evidence.mjs';
+import {registerSource} from './rust-regions/placed-call-study.mjs';
 import {rustRoutes} from './rust-regions/routes.mjs';
 
 const source = (process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin')+'/src/';
@@ -31,9 +33,11 @@ test('placed callers run after grouping and ownership, before one final assembly
     assert.throws(() => rustRoutes(new Map(),'placementCall',pass),/Invalid placed call/);
 });
 
+const channels = {registerSave:'rustSave',registerRestore:'rustRestore'};
+
 function example(scene,droppedBytes = 0,design = 'placedCalls') {
-  const save = design === 'registerSave';
-  const parent = scene === 'E', edges = parent || save ? 1 : 2;
+  const register = channels[design];
+  const parent = scene === 'E', edges = parent || register ? 1 : 2;
   const key = n => String(n).repeat(64);
   const tables = {digest:key(1),fres:0,frsqrte:0};
   const fragments = droppedBytes ? 7 : 6;
@@ -50,7 +54,7 @@ function example(scene,droppedBytes = 0,design = 'placedCalls') {
   }
   const config = {weighted:expected(true),outputTables,evidence:{...audit,tables}};
   const verify = placedEvidence({grouped:expected(false),config},key(5),
-    save ? undefined : {owners:parent ? 3 : 2,edges,originalLocal:0},design);
+    register ? undefined : {owners:parent ? 3 : 2,edges,originalLocal:0},design);
   function replay(id,mutate = () => {}) {
     const trial = {scene,id};
     const {batch:lowered,probe,control,mode,pass} = variant(trial,design);
@@ -66,12 +70,13 @@ function example(scene,droppedBytes = 0,design = 'placedCalls') {
         ...(probe && {audit,...(lowered && {outputTables})})},
       blockInputs:{captured:5,groups:2,fragments:6,bytes:900,digest:key(6)},
       ...(!control && {rust:{mode,pass,fragments:6,blocks:edges,inputBytes,outputBytes:inputBytes+extra,
-        changed:1,refused:5,digest:key(1)}})};
-    if (save) {
+        changed:1,refused:5,digest:key(lowered ? 1 : 2)}})};
+    if (register) {
       if (!control) p.insertion = {...call.insertion,source:key(5)};
       delete p.call;
     }
-    const marked = save ? {rustHits:102,rustSave:{hot:100,fallback:2}} : parent ? {rustHits:110,rustCall:{hot:100,second:3,continuation:100,fallback:10},
+    const marked = register ? {rustHits:102,[register]:{hot:100,fallback:2}} :
+      parent ? {rustHits:110,rustCall:{hot:100,second:3,continuation:100,fallback:10},
       rustParentExits:{direct:99,mismatch:0,budget:1}} :
       {rustHits:100,rustLeaf:{hot:100,flat:95,exhausted:1,nested:4}};
     const row = structuredClone({preparation:{prepared:p},guest:{regions:{installed:2,mapped:10,bytes:codeBytes}},
@@ -82,18 +87,88 @@ function example(scene,droppedBytes = 0,design = 'placedCalls') {
   return replay;
 }
 
-test('placed saves require a sampled source, two counters and identical emissions',() => {
-  const run = example('D',70,'registerSave');
+for (const [design,channel] of Object.entries(channels))
+test(design+' requires a sampled source, two counters and identical emissions',() => {
+  const run = example('D',70,design);
+  const other = channel === 'rustSave' ? 'rustRestore' : 'rustSave';
+  for (const id of 'HPBLDR') assert.equal(variant({scene:'D',id},design).pass,design);
   for (const id of 'HP') assert.deepEqual(run(id),{hot:100,fallback:2});
   for (const id of 'BLDRRDLB') run(id);
   for (const edit of [
     p => delete p.insertion.source, p => p.insertion.source = 'e'.repeat(64),
     p => ++p.rust.changed, p => p.call = {}, (_,row) => ++row.rustHits,
-    (_,row) => row.rustSave.hot = 0, (_,row) => row.rustSave.fallback = -1
-  ]) assert.throws(() => example('D',70,'registerSave')('H',edit));
+    (_,row) => row[channel].hot = 0, (_,row) => row[channel].fallback = -1,
+    (_,row) => row[channel].extra = 0, (_,row) => row[other] = row[channel],
+    (_,row) => delete row[channel], p => p.rust.outputBytes = p.rust.inputBytes+32769
+  ]) assert.throws(() => example('D',70,design)('H',edit));
+  const mismatch = example('D',70,design);
+  mismatch('H');
+  assert.throws(() => mismatch('P',p => p.insertion.emission = 'e'.repeat(64)),/direct emission/);
   assert.throws(() => run('R',p => p.insertion.body = 'e'.repeat(64)));
+  assert.throws(() => run('R',p => p.rust.digest = '2'.repeat(64)),/marked body/);
+  assert.throws(() => run('L',(_,row) => row[channel] = {hot:100,fallback:2}));
+  // Only 25 bytes left for two markers, even with matching installed sizes.
+  assert.throws(() => run('L',(p,row) => {
+    p.bytes += 175;
+    p.codeBytes += 175;
+    row.guest.regions.bytes += 175;
+  }),/Missing installed block probes/);
   assert.throws(() => run('D',p => p.insertion = {}));
-  assert.throws(() => variant({scene:'E',id:'P'},'registerSave'));
+  assert.throws(() => variant({scene:'E',id:'P'},design));
+});
+
+test('restore receipt binds each block start, length and ordered overlapping words',() => {
+  const lengths = [3,22,5,5,5,5,5,5,4,21,1];
+  const entries = lengths.map((_,i) => 0x1000+256*i);
+  entries[9] = entries[1]+4;
+  const ops = lengths.flatMap((length,i) => Array.from({length},(_,j) =>
+    [entries[i]+4*j,0x80600000+4*(i === 9 ? j+1 : j)]));
+  ops[3][1] = 0xb9a30000; // lmw r13,0(r3)
+  ops.at(-1)[1] = 0x4c000064; // rfi
+  const owner = {name:'sample',entries,lengths,ops};
+  const sample = b => ({...b,entry:b.entries[0],ms:1});
+  const source = (owners,samples) => registerSource('registerRestore',owners,samples);
+  const bytes = Buffer.alloc(4*(1+2*entries.length+ops.length));
+  let offset = bytes.writeUInt32LE(entries[0]), op = 0;
+  for (const [i,n] of lengths.entries()) {
+    offset = bytes.writeUInt32LE(entries[i],offset);
+    offset = bytes.writeUInt32LE(n,offset);
+    for (let j = 0; j < n; ++j) offset = bytes.writeUInt32LE(ops[op++][1],offset);
+  }
+  const expected = createHash('sha256').update(bytes).digest('hex');
+  assert.equal(source([owner],[sample(owner)]),expected);
+  const legacy = sample(owner);
+  delete legacy.lengths;
+  assert.equal(source([owner],[legacy]),expected);
+  // Move an interior block in both captures, preserving the root and all
+  // words. The old flat receipt could not distinguish this translation.
+  const moved = structuredClone(owner);
+  moved.entries[2] += 4;
+  for (const operation of moved.ops.slice(25,30)) operation[0] += 4;
+  assert.notEqual(source([moved],[sample(moved)]),expected);
+  for (const edit of [
+    b => ++b.lengths[2], b => b.lengths.pop(), b => b.blockCount = 10
+  ]) {
+    const stale = sample(structuredClone(owner));
+    edit(stale);
+    assert.throws(() => source([owner],[stale]),/sampled blocks/);
+  }
+  assert.throws(() => source([owner,owner],[sample(owner)]),/profiled owner/);
+  for (const edit of [
+    b => b.ms = 0, b => ++b.entry, b => ++b.ops[1][1], b => ++b.entries[1]
+  ]) {
+    const stale = sample(structuredClone(owner));
+    edit(stale);
+    assert.throws(() => source([owner],[stale]),/sampled owner/);
+  }
+  for (const edit of [
+    b => b.ops[3][1] = 0, b => b.ops.at(-1)[1] = 0, b => ++b.ops[4][1],
+    b => ++b.ops[4][0], b => --b.lengths[1], b => --b.lengths[9]
+  ]) {
+    const changed = structuredClone(owner);
+    edit(changed);
+    assert.throws(() => source([changed],[sample(changed)]));
+  }
 });
 
 for (const scene of 'DE') {

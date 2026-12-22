@@ -141,8 +141,8 @@ if (callStudy !== (process.env.BENCH_CALL_RECIPE !== undefined) ||
       (rustPass === 'callJoint' && rust !== 'machine') ||
       (['callOriginal','callSolo','callThrough',...branchPasses].includes(rustPass) && rust !== 'control'))))
   throw Error('Invalid guarded call study');
-const registerSave = rustPass === 'registerSave';
-const rustBlocks = registerSave || chainStub || callStudy || selecting || pairedBody || wordReturn ||
+const registerTransfer = ['registerSave','registerRestore'].includes(rustPass);
+const rustBlocks = registerTransfer || chainStub || callStudy || selecting || pairedBody || wordReturn ||
   ['blocks', 'blockBatch', 'blockSource', 'blockPaths'].includes(rustPass);
 const counters = ['paired','multi','transfer'].includes(rust);
 if (counters && (sampleCpu || rustPass !== undefined)) throw Error('Counters require a separate run');
@@ -231,15 +231,15 @@ const profilePlacement = placement && (rust === 'machine' || rust === 'transfer'
 const placedCall = placement && callStudy;
 if (pairedCall && (!placementBatch || placement !== 'weighted'))
   throw Error('Paired calls require weighted batch placement');
-if (registerSave && (placement !== 'weighted' || auditPlacement || sampleCpu))
-  throw Error('Register save requires weighted placement');
+if (registerTransfer && (placement !== 'weighted' || auditPlacement || sampleCpu))
+  throw Error('Register transfer requires weighted placement');
 const explainPlacement = auditPlacement || Boolean(profilePlacement) || gatherProbe || dispatchProbe || registerProbe ||
-  Boolean(placementProbe) || pairProbe || ((placedCall || registerSave) && rust === 'hits');
+  Boolean(placementProbe) || pairProbe || ((placedCall || registerTransfer) && rust === 'hits');
 const invalidStudy = placedCall ?
   placement !== 'weighted' || auditPlacement || callChain !== undefined || sampleCpu ||
     !pairedCall && !['parentTriple','parentInline','leafJoint','leafInline'].includes(rustPass) :
-  (!registerSave && rustPass !== undefined) || (profilePlacement ? auditPlacement || sampleCpu !== (rust === 'machine') :
-    (!registerSave && rust !== undefined) || sampleCpu);
+  (!registerTransfer && rustPass !== undefined) || (profilePlacement ? auditPlacement || sampleCpu !== (rust === 'machine') :
+    (!registerTransfer && rust !== undefined) || sampleCpu);
 if ((placement !== undefined || placementProfile !== undefined) &&
     (!['control','weighted'].includes(placement) || !placementProfile || !gprPlan ||
       variantName !== 'region-continue' || !continuity || invalidStudy ||
@@ -614,7 +614,7 @@ async function trial(target, url, browser) {
     if (rustBlocks && !chainStub) {
       const {inputs, stats, paths, study, call, insertion} = await page.evaluate(() => window.rustBlocks.report());
       if (callStudy) prepared.call = call;
-      if (registerSave && insertion) prepared.insertion = insertion;
+      if (registerTransfer && insertion) prepared.insertion = insertion;
       if (fallbackStudy) prepared.study = {...study, ...await page.evaluate(() => window.fallbackTotals)};
       if (outline) {
         prepared.outline = await page.evaluate(() => window.outlined.report());
@@ -818,12 +818,12 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
             metrics.rustParentExits = {budget,mismatch,direct};
           }
         }
-      } else if (registerSave) {
+      } else if (registerTransfer) {
         if (![hits,after].every(a => Array.isArray(a) && a.length === 2 &&
             a.every((n,i) => Number.isSafeInteger(n) && n >= 0 && n >= hits[i])))
-          throw Error('Invalid register save counter snapshot');
+          throw Error('Invalid register transfer counter snapshot');
         const [hot,fallback] = after.map((v,i) => v - hits[i]);
-        metrics.rustSave = {hot,fallback};
+        metrics[rustPass === 'registerRestore' ? 'rustRestore' : 'rustSave'] = {hot,fallback};
         metrics.rustHits = hot + fallback;
       } else if (wordReturn) {
         const {wordDifference} = await import('./rust-regions/word-counts.mjs');
@@ -904,13 +904,13 @@ async function run(target) {
   const mode = placementProbe ? 'placementProbe' : privateReturn ? 'placementReturn' : registerRun ? 'placementRun' :
     loadGroup ? 'placementLoad' : joint ? 'placementCumulativeLoad' : vectors?.lanes ? 'placementLanes' :
     vectors ? 'placementEndian' :
-    gather ? 'placementGather' : registerSave || pairedCall ? 'placementDirect' : placedCall ? 'placementCall' :
+    gather ? 'placementGather' : registerTransfer || pairedCall ? 'placementDirect' : placedCall ? 'placementCall' :
     profilePlacement ? (rust === 'machine' ? 'placementMachine' : 'placementTransfer') :
     placement ? 'placement' : tiers ? 'tiers' : rust;
   const exit = dispatch && {mode:dispatch,recipe:training ?
     (await import('./rust-regions/dispatch-evidence.mjs')).selectDispatch(
       JSON.parse(readFileSync(training)).result.rustDispatch) : []};
-  const pass = ownerStudy || (gather ? {batch:!!placementBatch,mode:gather,exit,pair:publicPair} : placedCall || registerSave ?
+  const pass = ownerStudy || (gather ? {batch:!!placementBatch,mode:gather,exit,pair:publicPair} : placedCall || registerTransfer ?
     {batch:!!placementBatch,mode:rust,pass:rustPass} : placementBatch ? 'batch' : rustPass);
   const server = await (workerRegions ? serveWorkerRegions(variant.gpr, mode, pass, gprPlan) : renderers.has(target) ? serveEmulatorJS() :
     serve(0, {direct:target === 'direct', regions:directRegions, transform}));

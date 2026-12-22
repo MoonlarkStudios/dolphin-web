@@ -57,19 +57,21 @@ export function editSites(edits, counter) {
 }
 
 export function blockPass(core, api, {mode, census, analysis, insert, createCensus, layout, study = false,
-  pairedCompiler, wordReturnCompiler, registerSaveCompiler, callCompiler, parentExitSites, pass = 'blocks',
+  pairedCompiler, wordReturnCompiler, registerSaveCompiler, registerRestoreCompiler, callCompiler, parentExitSites, pass = 'blocks',
   placed = false, placedSnapshot}) {
-  const save = pass === 'registerSave';
+  const restore = pass === 'registerRestore';
+  const registers = restore || pass === 'registerSave';
+  const registerCompiler = restore ? registerRestoreCompiler : registerSaveCompiler;
   const pair = ['pairOriginal','pairDirect','pairInline','pairCarry'].includes(pass);
   if (pair && (!placed || (mode === 'control') !== (pass === 'pairOriginal')))
     throw Error('Expected a placed paired call');
   const pairBodies = pair && new Map();
-  if (save && (!placed || callCompiler || (mode !== 'control') !== !!registerSaveCompiler))
-    throw Error('Expected an isolated register save');
-  if (placed && (!placedSnapshot || (!save && (!callCompiler ||
+  if (registers && (!placed || callCompiler || (mode !== 'control') !== !!registerCompiler))
+    throw Error('Expected an isolated register transfer');
+  if (placed && (!placedSnapshot || (!registers && (!callCompiler ||
       !pair && !['parentTriple','parentInline','leafJoint','leafInline'].includes(pass)))))
     throw Error('Expected a placed direct region');
-  const emission = placed && transcript(), sourceProof = save && transcript();
+  const emission = placed && transcript(), sourceProof = registers && transcript();
   let editedBody;
   if (parentExitSites && (mode !== 'hits' || pass !== 'parentInline' || !callCompiler))
     throw Error('Expected an isolated parent exit probe');
@@ -105,7 +107,7 @@ export function blockPass(core, api, {mode, census, analysis, insert, createCens
     changed:0, refused:0, blocks:0, ...(batch && {calls:0, candidates:0, ...(mode === 'hits' && {matched:0})})};
   const inputs = {groups:0, captured:0, fragments:0, bytes:0};
   let session, buffer, failed = false;
-  const bins = pair || parentExitSites ? 7 : exits ? 12 : paired ? 8 : save ? 2 : callCompiler ? 4 : wordReturn ? 3 : paths ? 2 : 1;
+  const bins = pair || parentExitSites ? 7 : exits ? 12 : paired ? 8 : registers ? 2 : callCompiler ? 4 : wordReturn ? 3 : paths ? 2 : 1;
   const counter = probe ? core._malloc(8 * bins) >>> 0 : 0;
   if (probe && (!counter || counter % 8)) throw Error('Missing block counter');
   const hits = () => new BigUint64Array(core.HEAPU8.buffer, counter, bins);
@@ -141,7 +143,7 @@ export function blockPass(core, api, {mode, census, analysis, insert, createCens
   const compiler = wordReturn ? wordReturnCompiler : paired ? pairedCompiler : expressionBinder;
   const call = callCompiler?.(census, analysis, {identity, readWords, regionHash:api.regionHash},
     globalThis.callRecipe, pass, control, {placed});
-  const bind = save ? registerSaveCompiler?.(analysis,{identity,readWords,regionHash:api.regionHash}) :
+  const bind = registers ? registerCompiler?.(analysis,{identity,readWords,regionHash:api.regionHash}) :
     call ? call.bind : (!control || study) && compiler(census, analysis, {
     identity, readWords, regionHash:api.regionHash, batch, source, paths, split:split || merged,
     verify:batch && mode === 'hits',
@@ -179,7 +181,8 @@ export function blockPass(core, api, {mode, census, analysis, insert, createCens
       throw Error('Unbound analysis packet');
     const words = readWords(start, (end - start) / 4);
     if (!words || api.regionHash(pc => words[(pc - start) / 4], ranges) !== hash) return;
-    const eligible = save ? packet[7] === 1 && packet[11] === 4 && packet[12] <= 64 :
+    const eligible = restore ? packet[7] >= 3 && packet.length >= 8 + 5*packet[7] + 44*12 :
+      registers ? packet[7] === 1 && packet[11] === 4 && packet[12] <= 64 :
       wordReturn ? packet[7] === 2 && packet.length === 90 :
       !paired || (packet[7] === 1 && packet[11] === 12);
     const compile = !bind || !eligible ? null : bind({entry, fragment, hash, ranges, packet}, words);
@@ -260,11 +263,11 @@ export function blockPass(core, api, {mode, census, analysis, insert, createCens
       return fragment;
     }
     const {fragment, edits} = result;
-    if (leaf || save || pair) {
+    if (leaf || registers || pair) {
       if (placed) {
         // The live binder returns private copies to protect its source.
         const same = (a,b) => a.length === b.length && a.every((v,i) => v === b[i]);
-        const links = pair ? result.links : save ? 1+result.imports : Number(parent);
+        const links = pair ? result.links : registers ? 1+result.imports : Number(parent);
         if (editedBody || fragment.entry !== input.entry || !same(fragment.entries,input.entries) ||
             !same(fragment.heapBases,input.heapBases) || fragment.layout !== input.layout ||
             fragment.cold || fragment.relocs.length !== input.relocs.length + links)
@@ -274,7 +277,7 @@ export function blockPass(core, api, {mode, census, analysis, insert, createCens
             throw Error('Unexpected paired edit');
           pairBodies.set(result.caller,placedSnapshot(fragment));
         } else editedBody = placedSnapshot(fragment);
-        if (save) sourceProof.record(fragment.entry,...result.words);
+        if (registers) sourceProof.record(fragment.entry,...(restore ? result.receipt : result.words));
       }
       stats.blocks += edits.length;
       stats.outputBytes += fragment.code.length;
@@ -295,7 +298,7 @@ export function blockPass(core, api, {mode, census, analysis, insert, createCens
           sites.push({offset:start + added - frameGrowth + at, address:counter + 8*(first+i)});
         added += bytes.length;
       }
-      if (added + input.code.length !== fragment.code.length || sites.length !== edits.length*(save ? 2 : first ? 3 : 4))
+      if (added + input.code.length !== fragment.code.length || sites.length !== edits.length*(registers ? 2 : first ? 3 : 4))
         throw Error('Incomplete guarded leaf edits');
       if (parentExitSites) sites.push(...parentExitSites(result,counter));
       return probe ? insert({...fragment, sites:sites.sort((a,b) => a.offset-b.offset)}) : fragment;
@@ -389,7 +392,7 @@ export function blockPass(core, api, {mode, census, analysis, insert, createCens
     hits:checked(() => {
       if (selection) return selection.snapshot();
       const counters = hits();
-      if (paired || wordReturn || call || save) return Array.from({length:bins}, (_, i) => Number(Atomics.load(counters, i)));
+      if (paired || wordReturn || call || registers) return Array.from({length:bins}, (_, i) => Number(Atomics.load(counters, i)));
       const entries = Number(Atomics.load(counters, 0));
       return paths ? {entries, inline:Number(Atomics.load(counters, 1))} : entries;
     }),
@@ -407,11 +410,11 @@ export function blockPass(core, api, {mode, census, analysis, insert, createCens
           const hash = await crypto.subtle.digest('SHA-256',bytes);
           return Array.from(new Uint8Array(hash),b => b.toString(16).padStart(2,'0')).join('');
         };
-        const target = save ? report : report.call;
+        const target = registers ? report : report.call;
         target.insertion = {
           body:await digest(pair ? await new Blob([...pairBodies.values()]).arrayBuffer() : editedBody),
           ...(pair && {callee:await digest(pairBodies.get(false))}),
-          ...(save && {source:await sourceProof.digest()}),
+          ...(registers && {source:await sourceProof.digest()}),
           emission:await emission.digest()
         };
       }

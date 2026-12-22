@@ -51,18 +51,29 @@ test('diagnostic probes precede the complete forward and reversed two-scene sequ
   }
 });
 
-test('single-scene saves use the same factorial with two distinct refusal probes',() => {
+for (const design of ['registerSave','registerRestore'])
+test(design+' uses the single-scene factorial with two distinct refusal probes',() => {
   const {trials,rows} = fixture();
-  const expected = schedule('8-11',1,'registerSave');
+  const expected = schedule('8-11',1,design);
   assert.deepEqual(expected,trials.filter(t => t.scene === 'D'));
   const selected = rows.filter(r => r.scene === 'D');
-  for (const r of selected.slice(0,2)) r.counts = {hot:91,fallback:4};
-  const {scenes} = scorePlacedCalls(selected,expected,'registerSave');
+  selected[0].counts = {hot:91,fallback:4};
+  selected[1].counts = {hot:90,fallback:0};
+  const {scenes} = scorePlacedCalls(selected,expected,design);
   assert.equal(scenes.length,1);
   assert.deepEqual(scenes[0].probes.H,{hot:91,fallback:4});
+  assert.deepEqual(scenes[0].probes.P,{hot:90,fallback:0});
   assert.deepEqual(scenes[0].orders.map(o => o.order),['BLNDR','RDNLB']);
   assert.throws(() => scorePlacedCalls(selected,expected));
-  assert.throws(() => scorePlacedCalls(selected.slice(1),expected.slice(1),'registerSave'));
+  assert.throws(() => scorePlacedCalls(selected.slice(1),expected.slice(1),design));
+  for (const edit of [
+    r => r[0].counts.hot = 0, r => r[1].counts.fallback = -1, r => delete r[1].counts.fallback,
+    r => r[0].counts.extra = 0, r => r[2].counts = r[0].counts
+  ]) {
+    const changed = structuredClone(selected);
+    edit(changed);
+    assert.throws(() => scorePlacedCalls(changed,expected,design));
+  }
 });
 
 test('paired calls separate six probes from mirrored full-rate A and B timings',() => {

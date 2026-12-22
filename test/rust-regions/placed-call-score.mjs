@@ -14,6 +14,7 @@ const probeKeys = {
     E:['hot','second','continuation','fallback','budget','mismatch','direct']
   },
   registerSave:{D:['hot','fallback']},
+  registerRestore:{D:['hot','fallback']},
   pairedCalls:{A:pairedKeys,B:pairedKeys}
 };
 const probeIds = design => design === 'pairedCalls' ? 'HPU' : 'HP';
@@ -101,7 +102,10 @@ function counts({scene,id,counts},design) {
     check(counts && Object.keys(counts).length === pairedKeys.length &&
       (id === 'H' ? counts.hot > 0 && pairedKeys.slice(4).every(k => counts[k] === 0) :
         counts.inlineHot > 0));
-  } else check(counts?.hot > 0);
+  } else {
+    check(counts?.hot > 0);
+    if (design !== 'placedCalls') check(Object.keys(counts).length === 2);
+  }
   return Object.fromEntries(probeKeys[design][scene].map(k => {
     check(Number.isSafeInteger(counts[k]) && counts[k] >= 0);
     return [k,counts[k]];
@@ -117,7 +121,7 @@ export function scorePlacedCalls(rows,trials,design = 'placedCalls') {
     const r = rows[i];
     check(Object.keys(t).every(k => trials[i]?.[k] === t[k]) &&
       r?.scene === t.scene && r.id === t.id && r.pass === t.pass);
-    if (design === 'pairedCalls' && t.pass) check(!Object.hasOwn(r,'counts'));
+    if (design !== 'placedCalls' && t.pass) check(!Object.hasOwn(r,'counts'));
   }
   return {repetitions,scenes:scenes.map(scene => {
     const probes = Object.fromEntries(rows.filter(r => r.scene === scene && !r.pass)

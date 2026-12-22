@@ -22,7 +22,7 @@ import {candidates as lowerings, isPipeline, stages} from './pipeline.js';
 import {validEdgeSize, validEscapeGrowth} from './relocations.js';
 import {validSwapSize} from './swap.js';
 import {analysisPath, callPasses, callPath, censusPath, researchWorkerPath, directWorkerPath,
-  pairedCallPasses, pairedPath, savePath, sourcePath, workerPath, wordReturnPath} from './routes.mjs';
+  pairedCallPasses, pairedPath, restorePath, savePath, sourcePath, workerPath, wordReturnPath} from './routes.mjs';
 import {checkPairedHits} from './paired-counts.mjs';
 import {checkWordHits} from './word-counts.mjs';
 import {placementInputs} from './placement-routes.mjs';
@@ -100,10 +100,12 @@ export function build(candidate) {
   if (candidate === 'pairedCalls') extra.push(pairedPath,censusPath,...placementInputs,directWorkerPath,
     'test/rust-regions/paired-call.js','test/rust-regions/paired-body.js','test/rust-regions/call-groups.js',
     'test/rust-regions/branch-check.js','test/rust-regions/word-return.js','test/rust-regions/call-region.js');
+  if (candidate === 'registerRestore') extra.push(restorePath,'test/rust-regions/register-restore.js',
+    ...placementInputs,directWorkerPath);
   if (candidate === 'registerSave') extra.push(savePath,'test/rust-regions/register-save.js',
     ...placementInputs,directWorkerPath);
   if (analysisWorker(candidate)) extra.push(analysisPath, censusPath);
-  if (analysisWorker(candidate) || ['registerSave','pairedCalls'].includes(candidate)) extra.push('test/rust-regions/source-snapshot.js',
+  if (analysisWorker(candidate) || ['registerSave','registerRestore','pairedCalls'].includes(candidate)) extra.push('test/rust-regions/source-snapshot.js',
     'test/rust-regions/expression-packets.js', 'test/rust-regions/expression-paths.js',
     'test/rust-regions/expressions.js', 'test/rust-regions/live-blocks.js');
   if (pairedPass(candidate)) extra.push(pairedPath, 'test/rust-regions/paired-body.js');
@@ -215,7 +217,7 @@ export function checkLowering(kind, stats, candidate = 'registers') {
       return candidate !== 'pairOriginal' && Object.keys(stats).length === 9 && digest(stats.digest) &&
         stats.changed === edits && stats.blocks === edits && growth > 4*edits && growth <= 65540*edits;
     }
-    if (candidate === 'registerSave') {
+    if (['registerSave','registerRestore'].includes(candidate)) {
       const growth = stats.outputBytes-stats.inputBytes;
       return Object.keys(stats).length === 9 && digest(stats.digest) && stats.changed === 1 &&
         stats.blocks === 1 && growth > 0 && growth <= 32768;
@@ -308,7 +310,7 @@ export function checkLowering(kind, stats, candidate = 'registers') {
   const fields = ['fragments','changed','refused','inputBytes','outputBytes'];
   if (timingPasses.includes(candidate) || Object.hasOwn(researchCounters, candidate))
     fields.push('removedLoads','foldedAdds');
-  if ((!candidates.includes(candidate) && candidate !== 'registerSave' && !pairedCallPasses.includes(candidate)) || (stats?.pass ?? 'registers') !== candidate ||
+  if ((!candidates.includes(candidate) && !['registerSave','registerRestore'].includes(candidate) && !pairedCallPasses.includes(candidate)) || (stats?.pass ?? 'registers') !== candidate ||
       !['hits','rust'].includes(kind) || stats?.mode !== (kind === 'hits' ? 'hits' : 'timing') ||
       !fields.every(k => Number.isSafeInteger(stats[k]) && stats[k] >= 0) ||
       stats.changed + stats.refused !== stats.fragments || stats.changed === 0 ||

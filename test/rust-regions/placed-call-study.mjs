@@ -10,6 +10,7 @@ import {pathToFileURL} from 'node:url';
 import {isDeepStrictEqual as same} from 'node:util';
 import {hostComparison} from '../compare-hosts.mjs';
 import {load} from '../desktop/machine/compare.mjs';
+import {recoverBlocks} from '../desktop/machine/multi-entry.mjs';
 import {nativeGuest,nativeReplay,topology} from '../desktop/matched-hosts.mjs';
 import {compareGuest} from '../guest.mjs';
 import {withMeasurement} from '../measurement.mjs';
@@ -98,22 +99,58 @@ export async function pairedCalls(out,reference,a,b,inputs,repetitions = 1) {
   return studyDirect('pairedCalls',out,reference,{A:resolve(a),B:resolve(b)},inputs,repetitions);
 }
 
-// Independently match the analyzed entry and every word from the
-// profiled owner. No guest addresses or words enter the score.
-export async function registerSaves(out,reference,capture,inputs,repetitions = 1) {
+// Match the analyzed owner against an independent CPU sample. The public
+// short entry repeats the long entry's suffix. Hash both occurrences in
+// analyzer order, even where their guest addresses coincide.
+export function registerSource(design,bodies,samples) {
+  const restore = design === 'registerRestore';
+  check(restore || design === 'registerSave','register design');
+  const owners = bodies.filter(b => restore ?
+    b.entries.length === 11 && b.ops?.length === 81 && b.lengths.includes(22) &&
+      b.ops.some(([,w]) => w >>> 26 === 19 && (w >>> 1 & 1023) === 50) :
+    b.entries.length === 1 && b.ops?.length === 32 && b.ops.some(([,w]) => w >>> 26 === 47) &&
+      b.ops.some(([,w]) => w >>> 26 === 31 && (w >>> 1 & 1023) === 83));
+  check(owners.length === 1,'profiled owner');
+  const [{entries,lengths,ops,name}] = owners;
+  const entry = entries[0];
+  const sample = samples.find(b => b.name === name && b.ms > 0 && b.entry === entry &&
+    same(b.entries,entries) && same(b.ops,ops));
+  check(sample,'sampled owner');
+  let start = 0;
+  const blocks = lengths.map((length,i) => {
+    const block = ops.slice(start,start+length);
+    check(length > 0 && block.length === length && block.every(([pc,word],j) =>
+      pc === entries[i]+4*j && word === (word >>> 0)),'ordered operations');
+    start += length;
+    return block;
+  });
+  check(start === ops.length && blocks.length === entries.length,'entry lengths');
+  if (restore) {
+    // Older browser captures omit lengths. Recover boundaries independently
+    // from sampled PCs and require agreement with any explicit metadata too.
+    const sampled = recoverBlocks(sample);
+    check(sampled && same(sampled.blocks.map(b => b.length),lengths) &&
+      (sample.lengths === undefined || same(sample.lengths,lengths)) &&
+      (sample.blockCount === undefined || sample.blockCount === blocks.length),'sampled blocks');
+    const long = blocks.filter(b => b.length === 22);
+    check(long.length === 1 && long[0][0][1] >>> 26 === 46 &&
+      blocks.some(b => b.length === 21 && same(b,long[0].slice(1))),'overlapping restore');
+    return hash(Uint32Array.of(entry,...blocks.flatMap(b =>
+      [b[0][0],b.length,...b.map(([,word]) => word)])));
+  }
+  return hash(Uint32Array.of(entry,...ops.map(([,word]) => word)));
+}
+
+async function registerStudy(design,out,reference,capture,inputs,repetitions = 1) {
   await profilePlacement(reference,capture,'D');
   const dir = 'test-results/'+capture+'-d';
-  const {bodies} = load(dir,'transfer','D').profile;
-  const saves = bodies.filter(b => b.entries.length === 1 && b.ops?.length === 32 &&
-    b.ops.some(([,w]) => w >>> 26 === 47) &&
-    b.ops.some(([,w]) => w >>> 26 === 31 && (w >>> 1 & 1023) === 83));
-  check(saves.length === 1,'profiled owner');
-  const [{entries:[entry],ops,name}] = saves;
-  check(ops.every(([pc],i) => pc === entry + 4*i) &&
-    load(dir,'browser','D').profile.bodies.some(b => b.name === name && b.ms > 0),'sampled owner');
-  const source = hash(Uint32Array.of(entry,...ops.map(([,word]) => word)));
-  return studyDirect('registerSave',out,reference,{},inputs,repetitions,{D:source});
+  const source = registerSource(design,load(dir,'transfer','D').profile.bodies,
+    load(dir,'browser','D').profile.bodies);
+  return studyDirect(design,out,reference,{},inputs,repetitions,{D:source});
 }
+
+export const registerSaves = (...args) => registerStudy('registerSave',...args);
+export const registerRestores = (...args) => registerStudy('registerRestore',...args);
 
 async function studyDirect(design,out,reference,recipe,inputs,repetitions,targets) {
   const running = inputs !== undefined;
@@ -176,9 +213,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const [cmd,out,reference,leaf,parent,inputs,repetitions] = process.argv.slice(2);
   try {
     let result;
-    if (cmd === 'save-check' && process.argv.length === 6 ||
-        cmd === 'save-run' && parent && process.argv.length <= 8) {
-      const execute = () => registerSaves(out,reference,leaf,parent,Number(inputs ?? 1));
+    if (['save-check','restore-check'].includes(cmd) && process.argv.length === 6 ||
+        ['save-run','restore-run'].includes(cmd) && parent && process.argv.length <= 8) {
+      const run = cmd.startsWith('restore-') ? registerRestores : registerSaves;
+      const execute = () => run(out,reference,leaf,parent,Number(inputs ?? 1));
       result = await (parent ? withMeasurement(execute) : execute());
     } else {
       const pair = cmd?.startsWith('pair-'), action = pair ? cmd.slice(5) : cmd;
@@ -189,7 +227,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     console.log(JSON.stringify(result));
   } catch {
-    console.error('Placed study failed. Expected run DIR REFERENCE LEAF PARENT INPUTS [REPETITIONS], pair-run DIR REFERENCE A B INPUTS [REPETITIONS], or save-run DIR REFERENCE CAPTURE INPUTS [REPETITIONS]. Use check, pair-check or save-check without INPUTS or repetitions to replay.');
+    console.error('Placed study failed. Expected run DIR REFERENCE LEAF PARENT INPUTS [REPETITIONS], pair-run DIR REFERENCE A B INPUTS [REPETITIONS], or save-run/restore-run DIR REFERENCE CAPTURE INPUTS [REPETITIONS]. Use check, pair-check, save-check or restore-check without INPUTS or repetitions to replay.');
     process.exitCode = 1;
   }
 }

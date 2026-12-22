@@ -297,7 +297,7 @@ export function ledger(out, current, scheduleCalls) {
   const {identity,reports} = read(suite);
   if (expected && !same(identity,expected)) throw Error('Placement resume identity mismatch');
   const {selection,cpus,recipes,design} = identity;
-  if (['placedCalls','registerSave','pairedCalls','gather','dispatch','registerRun','publicPair',
+  if (['placedCalls','registerSave','registerRestore','pairedCalls','gather','dispatch','registerRun','publicPair',
     'privateReturn','loadGroup','cumulativeLoad','endian','lanes'].includes(design) !== Boolean(scheduleCalls))
     throw Error('Unexpected placement design');
   const trials = scheduleCalls ? scheduleCalls(cpus,identity.repetitions,design,selection) : schedule(cpus,selection,design);

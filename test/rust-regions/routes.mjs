@@ -38,6 +38,7 @@ export const parentMachines = ['parentTriple','parentInline','parentLive','paren
 export const pairedCallPasses = ['pairOriginal','pairDirect','pairInline','pairCarry'];
 export const callPasses = [...branchPasses,...leafPasses,...parentPasses,'callOriginal','callMaterialized','callLive','callReuse','callJoint','callSolo','callThrough'];
 export const savePath = 'compiler/target/wasm32-unknown-unknown/release/examples/register_save.wasm';
+export const restorePath = 'compiler/target/wasm32-unknown-unknown/release/examples/register_restore.wasm';
 export const wordReturnPath = 'compiler/target/wasm32-unknown-unknown/release/examples/word_return.wasm';
 
 function blockRoutes(routes, path, parts, mode, pass, placement) {
@@ -75,6 +76,7 @@ function blockRoutes(routes, path, parts, mode, pass, placement) {
       routes.set('/player/' + name + '.js', 'test/rust-regions/' + name + '.js');
   }
   const save = pass === 'registerSave' && mode !== 'control';
+  const restore = pass === 'registerRestore' && mode !== 'control';
   const words = pass === 'wordReturn' && mode !== 'control';
   const split = (call && !pair && !leaf && !insertion && !joint && mode !== 'control') || words || pass === 'pairedBridge' || (pass === 'pairedSplit' && mode !== 'control');
   const paired = layout || (['pairedSplit', 'pairedBody'].includes(pass) && (study || mode !== 'control'));
@@ -95,9 +97,10 @@ function blockRoutes(routes, path, parts, mode, pass, placement) {
     routes.set('/player/' + name + '.js', 'test/rust-regions/' + name + '.js');
   let modules = '';
   if (layout) routes.set('/player/fallback-layout.js', 'test/rust-regions/fallback-layout.js');
-  if (save) {
-    routes.set('/player/register-save.js', 'test/rust-regions/register-save.js');
-    routes.set('/player/analysis.wasm', savePath);
+  if (save || restore) {
+    const adapter = restore ? 'register-restore' : 'register-save';
+    routes.set(`/player/${adapter}.js`, `test/rust-regions/${adapter}.js`);
+    routes.set('/player/analysis.wasm', restore ? restorePath : savePath);
     modules = "analysis:await WebAssembly.compileStreaming(fetch('/player/analysis.wasm')),";
   } else if (mode !== 'control' || study || call) {
     routes.set('/player/census.wasm', censusPath);
@@ -117,6 +120,7 @@ ${pair ? "import {pairedCallCompiler as callCompiler} from '/player/paired-call.
   leaf ? "import {leafCompiler as callCompiler} from '/player/leaf-region.js';" :
   call ? "import {callCompiler} from '/player/call-groups.js';" : ''}
 ${save ? "import {registerSaveCompiler} from '/player/register-save.js';" : ''}
+${restore ? "import {registerRestoreCompiler} from '/player/register-restore.js';" : ''}
 ${words ? "import {wordReturnCompiler} from '/player/word-return.js';" : ''}
 ${paired ? "import {pairedCompiler} from '/player/paired-body.js';" : ''}
 import {coreAotKeyParts, coreHeapBases} from './aot-orchestrator.js';
@@ -131,6 +135,7 @@ const blocks = blockPass(window.EJS_emulator.Module, {coreAotKeyParts, coreHeapB
   ${placement ? 'placed:true, placedSnapshot,' : ''}
   ${process.env.BENCH_PARENT_EXITS === '1' ? 'parentExitSites,' : ''}
   ${save ? 'registerSaveCompiler,' : ''}
+  ${restore ? 'registerRestoreCompiler,' : ''}
   ${words ? 'wordReturnCompiler,' : ''}
   ${selection && mode === 'hits' ? 'createCensus,' : ''}
   mode:'${joint ? 'control' : diagnostic ? 'timing' : mode}', pass:'${pass}',
@@ -236,7 +241,7 @@ export function rustRoutes(routes, mode, pass) {
     const {batch,mode:kind,pass:name} = pass ?? {};
     const pair = pairedCallPasses.includes(name);
     if (typeof batch !== 'boolean' || !['control','hits','timing'].includes(kind) ||
-        (pair ? !batch || (name === 'pairOriginal') !== (kind === 'control') : name !== 'registerSave'))
+        (pair ? !batch || (name === 'pairOriginal') !== (kind === 'control') : !['registerSave','registerRestore'].includes(name)))
       throw Error('Invalid placed direct compilation');
     return placementRoutes(routes,batch,(path,parts,placement) =>
       blockRoutes(routes,path,parts,kind,name,placement),directWorkerPath);
