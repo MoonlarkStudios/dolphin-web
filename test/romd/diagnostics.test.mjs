@@ -2,7 +2,19 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {verifiedReport} from './diagnostics.mjs';
-import {imagePin} from './image-pin.mjs';
+import {imagePin,playerEntry} from './image-pin.mjs';
+
+test('the expected frame tracks the selected image across updates and rollback',() => {
+  const origin = 'http://localhost:8081';
+  assert.equal(playerEntry(origin,{}),origin+'/');
+  for (const digit of ['a','b','a']) {
+    const entrySha256 = digit.repeat(64);
+    assert.equal(playerEntry(origin,{entrySha256}),origin+'/?v='+entrySha256);
+  }
+  for (const entrySha256 of [null,0,'','9'.repeat(63),'b'.repeat(64)+'&extra=true']) {
+    assert.throws(() => playerEntry(origin,{entrySha256}));
+  }
+});
 
 test('an immutable image may change only the versioned Dolphin pin',() => {
   const revision = 'e'.repeat(40);

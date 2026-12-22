@@ -10,6 +10,14 @@ function requirePin(ok) {
 
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
+// Follow the selected image, including a rollback to a player that predates
+// entry digests. Never accept an alternate origin or path from discovery.
+export function playerEntry(origin,settings) {
+  if (!Object.hasOwn(settings,'entrySha256')) return origin+'/';
+  requirePin(hash(settings.entrySha256));
+  return origin+'/?v='+settings.entrySha256;
+}
+
 function checkDistribution({version,manifestSha256,archiveSha256,sourceCommit,...distribution}) {
   requirePin(typeof sourceCommit === 'string' && /^[a-f0-9]{40}$/.test(sourceCommit) &&
     hash(archiveSha256) && hash(manifestSha256));

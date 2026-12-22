@@ -62,6 +62,14 @@ private. The source checkout still controls account, media and save access.
 Without an image revision, checks that do not need a diagnostic download
 use the checkout's current pin.
 
+On an update or rollback, keep one disposable profile and the same player
+origin. Use ordinary `reloads` before any request interception, since
+Playwright routing disables HTTP caching. Preview and gameplay must open
+the entry advertised by the image. A revision mismatch can leave an old
+script requesting runtime files that have been retired. Retain the failed
+visit and check the HTML and configuration cache headers before retrying.
+Never clear site data to make a save compatibility check pass.
+
 To investigate an intermittent slot failure, use `default reloads`
 and `cpp reloads` with the same disposable profile. Each visit resumes,
 loads slot 1 twelve times through the pause menu and requires successive

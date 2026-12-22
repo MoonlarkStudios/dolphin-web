@@ -14,7 +14,7 @@ import {installProbe} from './probe.mjs';
 import {installPacing,pacingExposure,verifyPacingSample} from './pacing.mjs';
 import {batchSource,verifyBatchStages} from './batch-slicing.mjs';
 import {verifiedReport} from './diagnostics.mjs';
-import {imagePin,readImagePin} from './image-pin.mjs';
+import {imagePin,playerEntry,readImagePin} from './image-pin.mjs';
 import {profiles,withHardware} from '../qualification/hardware/index.mjs';
 
 function requireCheck(ok) {
@@ -207,6 +207,7 @@ async function launch(page,root,player,path,dolphin,visit) {
   const config = await page.goto(player.origin+'/player-config.json');
   step = 'nginx configuration';
   const settings = await config.json();
+  const entry = playerEntry(player.origin,settings);
   requireCheck(config.status() === 200 && config.headers().server?.startsWith('nginx/') &&
     settings.cores.includes('dolphin') === (mode !== 'disabled') &&
     settings.dolphinRustEnabled === (mode === 'disabled' ? undefined : mode === 'default'));
@@ -302,8 +303,12 @@ async function launch(page,root,player,path,dolphin,visit) {
       });
   }
   const loaded = new Set();
+  let staleEntry = false;
   const observed = r => {
     const url = new URL(r.url());
+    if (url.origin === player.origin && url.pathname === '/' &&
+        r.request().resourceType() === 'document' && url.href !== entry)
+      staleEntry = true;
     if (url.origin === player.origin && url.pathname.startsWith(path) && r.ok())
       loaded.add(url.pathname.slice(path.length));
   };
@@ -312,9 +317,15 @@ async function launch(page,root,player,path,dolphin,visit) {
   step = 'launch';
   let session;
   try { session = await openRomd(page,fixture); }
+  catch (error) {
+    if (staleEntry) throw Error('ROMD qualification failed at player entry revision');
+    throw error;
+  }
   finally { if (finishLookup) identify = await finishLookup(); }
   const launchMs = Math.round(performance.now()-started);
   const {frame} = session;
+  step = 'player entry revision';
+  requireCheck(!staleEntry && frame.url() === entry);
   if (compile) await frame.evaluate(beginResumeAudio);
   let passive;
   if (pacing) {
