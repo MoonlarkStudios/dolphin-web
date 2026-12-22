@@ -11,6 +11,17 @@ In the private player's adapter, median paired CPU time fell 53.49%
 and 58.03% in two sequences. This is preparation cost. It leaves the
 measured five-scene gameplay result below unchanged.
 
+The [register visitor replay](live-regions.md#register-read-tracking-during-preparation)
+then saved 6.65% and 4.99% of compiler thread CPU against its own
+research control. Compare only within each replay. The additional
+change remains outside the release player.
+
+The [returning entry screen](native-paths.md#which-callees-can-an-integer-only-compiler-cover)
+found no assignment-only targets among 91 verified native round
+trips or the 98 additional browser boundaries. For a caller and
+callee experiment, prioritize measured memory and floating-point
+costs over the frequency of calls alone.
+
 **Floating-point register stores, December 22.** Replacing two
 identical scalar writes with one [vector store](lanes.md) increased
 median emulation CPU by 1.22% on the cumulative control and 0.78%
