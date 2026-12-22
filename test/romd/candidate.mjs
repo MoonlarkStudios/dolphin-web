@@ -17,7 +17,7 @@ import {installPacing,pacingExposure,verifyPacingSample} from './pacing.mjs';
 import {batchSource,verifyBatchStages} from './batch-slicing.mjs';
 import {warmupEvidence,warmupSource} from './delayed-warmup.mjs';
 import {verifiedReport} from './diagnostics.mjs';
-import {launchTraffic} from './traffic.mjs';
+import {clearGameCache,launchTraffic,verifyDelivery} from './traffic.mjs';
 import {imagePin,playerEntry,readImagePin} from './image-pin.mjs';
 import {profiles,withHardware} from '../qualification/hardware/index.mjs';
 
@@ -166,7 +166,7 @@ async function run() {
     requireCheck(action === 'reloads' && ['reduce','no-preference'].includes(motion));
   if (slicing) requireCheck(mode === 'default');
   requireCheck(process.argv.length === 4 && (unavailable || action === 'nes' ? ['default','disabled'].includes(mode) :
-    ['default','cpp'].includes(mode) && (['smoke','save','resume','reloads','switch'].includes(action) || quality || startup || retry ||
+    ['default','cpp'].includes(mode) && (['smoke','save','resume','reloads','switch','cache'].includes(action) || quality || startup || retry ||
     ((diagnostic || fallback || refuseWebGL) && mode === 'default'))));
   const root = realpathSync(env.ROMD_ROOT);
   const {urls} = json(join(root,'.data/dev/session.json'));
@@ -183,7 +183,7 @@ async function run() {
   const base = realpathSync('test-results');
   const profile = env.ROMD_TEST_PROFILE;
   requireCheck(!profile || /^[a-zA-Z0-9-]{1,64}$/.test(profile));
-  const create = action === 'save' || action === 'switch';
+  const create = action === 'save' || action === 'switch' || action === 'cache';
   requireCheck(Boolean(profile) === (recover || create));
   const directory = profile ? resolve(base,'romd-'+profile) : '';
   if (recover) requireCheck(realpathSync(directory) === directory);
@@ -215,6 +215,11 @@ async function run() {
     console.log(JSON.stringify({event:'reload-motion',reduced,emulated:Boolean(motion)}));
   }
   const exercise = async () => {
+    if (action === 'cache') {
+      for (const phase of ['cold','warm','cleared'])
+        await launch(page,root,player,path,dolphin,{phase,action:phase === 'cold' ? 'save' : 'resume'});
+      return;
+    }
     if (action !== 'switch') return launch(page,root,player,path,dolphin);
     for (const visit of switchPlan(env.QUAL_TITLE,env.QUAL_SECOND_TITLE)) {
       await launch(page,root,player,path,dolphin,visit);
@@ -257,6 +262,7 @@ async function launch(page,root,player,path,dolphin,visit) {
     return;
   }
   if (action === 'reloads' || retry) fixture.timings = [];
+  if (visit?.phase === 'cleared') fixture.beforeLaunch = () => clearGameCache(page,15000);
   if (action === 'resume-retry') fixture.beforeHandoff = await interruptManifest(page);
   if (action === 'resume-discovery') fixture.beforePlayability = await interruptDiscovery(page,player.origin);
   if (unavailable || refuseWebGL) {
@@ -425,6 +431,10 @@ async function launch(page,root,player,path,dolphin,visit) {
   const delivery = traffic.counts();
   step = 'fresh release authorization';
   requireCheck(delivery.manifests > 0);
+  if (visit?.phase) {
+    step = 'game cache ' + visit.phase;
+    verifyDelivery(visit.phase,delivery);
+  }
   if (compile || (startup && !pacing) || (study && quality)) {
     step = 'Resume audio coverage';
     const pending = await frame.waitForFunction(() => window.finishResumeAudio(),null,
@@ -447,7 +457,7 @@ async function launch(page,root,player,path,dolphin,visit) {
     await session.quit({save:false});
     return;
   }
-  console.log(JSON.stringify({version:dolphin.version,mode,action,...diagnosticLabel,launchMs,delivery,first,
+  console.log(JSON.stringify({version:dolphin.version,mode,action,phase:visit?.phase,...diagnosticLabel,launchMs,delivery,first,
     compilerFetch:loaded.has(prefix+'compiler/region-worker.wasm'),
     directFetch:loaded.has(prefix+'compiler/paired-worker.wasm')}));
   step = 'region installation and compiler checks';

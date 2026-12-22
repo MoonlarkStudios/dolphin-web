@@ -102,9 +102,12 @@ harness requires a fresh grant even when the portal reuses local
 media. It does not record the URLs or file identities. A zero transfer
 count alone cannot identify where the browser found the bytes.
 
-For a cache check use one new test profile for `save` and its subsequent
-`resume` visits. Choose a single-disc game smaller than the configured
-budget. Require a transfer on the cold launch, no transfer on a warm
+For a cache check set `ROMD_TEST_PROFILE` to a new, unused name and
+run `node test/romd/candidate.mjs default cache` on a portal with
+game caching. It refuses existing profiles because clearing the
+cache affects every account on that browser origin. Choose a single
+disc smaller than the default budget. The three visits require one
+manifest each, a transfer on the cold launch, no transfer on a warm
 launch, and another transfer after clearing the game cache from the
 account menu. Require the same save to load throughout. Keep cold and
 warm results separate. A change of representation or a second large

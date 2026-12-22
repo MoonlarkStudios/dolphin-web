@@ -4,7 +4,7 @@ import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {launchTraffic} from './traffic.mjs';
+import {launchTraffic,verifyDelivery} from './traffic.mjs';
 import {checkNes,launchAlertStage,openRomd,switchPlan,watchRestore} from './session.mjs';
 
 test('launch counters distinguish grants and transfers without retaining identifying data',() => {
@@ -20,6 +20,17 @@ test('launch counters distinguish grants and transfers without retaining identif
   observe(new URL(origins.consumer_api+delivery),'GET');
   assert.deepEqual(counts(),{manifests:1,transfers:1});
   assert.deepEqual(launchTraffic(origins).counts(),{manifests:0,transfers:0});
+});
+
+test('only the warm cache visit skips a transfer, and every visit requires a fresh grant',() => {
+  for (const phase of ['cold','warm','cleared']) {
+    const transfers = phase === 'warm' ? 0 : 1;
+    verifyDelivery(phase,{manifests:1,transfers});
+    for (const manifests of [0,2]) assert.throws(() => verifyDelivery(phase,{manifests,transfers}));
+    for (const wrong of [1-transfers,2])
+      assert.throws(() => verifyDelivery(phase,{manifests:1,transfers:wrong}));
+  }
+  assert.throws(() => verifyDelivery('unknown',{manifests:1,transfers:1}));
 });
 
 test('portal alerts distinguish incomplete manifests without exposing private text',() => {

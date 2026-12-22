@@ -351,6 +351,7 @@ export async function openRomd(page, options) {
   const {timeoutMs:timeout = 120_000, recover = false} = options;
   const stage = sessionStages(options.timings);
   const {demo,login,path} = await titlePage(page,options,timeout);
+  if (options.beforeLaunch) await stage('game cache clear',options.beforeLaunch);
   let frame = await launch(page,demo,path,recover,timeout,stage,options);
   const menu = () => page.getByRole('dialog',{name:'Paused',exact:true});
   const paused = value => frame.waitForFunction(expected =>
