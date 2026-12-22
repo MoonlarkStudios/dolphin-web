@@ -93,7 +93,8 @@ class DraftTest(unittest.TestCase):
                 update_sources(self.files, {**self.next, name: change}, pin(2)['version'])
 
     def test_maintainer_files(self):
-        for name in ['release/draft.py', 'release/test_draft.py', 'release/README.md']:
+        for name in ['release/draft.py', 'release/test_draft.py', 'release/notice_inputs.py',
+                     'release/test_notice_inputs.py', 'release/README.md']:
             with self.subTest(name=name):
                 self.assertIn(name, update_sources(dict(self.files), {**self.next, name: b'code'},
                                                    pin(2)['version']))

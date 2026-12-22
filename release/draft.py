@@ -12,6 +12,7 @@ import re
 import tarfile
 
 from git_packs import git
+from notice_inputs import verify_external
 from source_kit import digest, verify_player
 
 
@@ -97,7 +98,7 @@ def update_sources(files, sources, version):
             continue
         # A new build recipe, dependency, notice or file type needs a fresh review.
         if not re.fullmatch(r'browser/compiler/.+\.js|compiler/.+\.rs|compiler/README\.md|'
-                            r'release/(?:(?:test_)?draft\.py|README\.md)|'
+                            r'release/(?:(?:test_)?(?:draft|notice_inputs)\.py|README\.md)|'
                             r'emulatorjs/patches/.+\.cpp\.patch|scripts/player-package\.mjs|'
                             r'test/.+\.(?:md|mjs)', name) or name not in sources:
             raise ValueError(f'Review source and notice inventory for {name}')
@@ -165,6 +166,9 @@ def main():
     parser.add_argument('--pin', type=Path, required=True)
     parser.add_argument('--build', type=Path, required=True, help='Verified independent player build')
     parser.add_argument('--output', type=Path, required=True, help='Existing private directory')
+    parser.add_argument('--notice-inputs', type=Path, nargs=4,
+                        metavar=('CHECKOUT', 'TOOLCHAINS', 'ARCHIVES', 'LGPL'),
+                        help='Compare external notices and staged SVGs before writing the draft')
     args = parser.parse_args()
     previous = json.loads(args.previous_pin.read_bytes())['dolphin']
     new = player(json.loads(args.pin.read_bytes())['dolphin'])
@@ -174,6 +178,9 @@ def main():
     sources = dict(committed_files(root, new['sourceCommit']))
     changed = update_sources(files, sources, new['version'])
     coverage = update_metadata(files, player(previous), new)
+    if args.notice_inputs:
+        coverage.update(verify_external(files, coverage['externalNoticeInputs'],
+                                        args.build / 'player', *args.notice_inputs))
     path = write_archive(args.output.resolve(), new['version'], files)
     print(json.dumps({'reviewRequired': changed, **coverage, 'sourceSha256': digest(path),
                       'sourceBytes': path.stat().st_size}, indent=2))

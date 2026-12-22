@@ -102,10 +102,31 @@ It regenerates the source digests, checkout revision, embedded pin and
 notice references. The archive contains no private Git packs. Its internal
 pin omits the digest of the enclosing source archive.
 
-Review the printed file list and the actual diff. The tool checks each
-notice file. It checks the original input digest only when that input
-is in the supplied source subset. Review the listed external inputs
-separately against their original packages. Only the version may change
+Review the printed file list and the actual diff. By default the tool
+checks each notice file and the original inputs in the supplied source
+subset. To check the remaining inputs, include the following arguments
+in the draft invocation, using independently obtained, trusted copies.
+
+```sh
+--notice-inputs "$checkout" "$HOME/.rustup/toolchains" "$npm_archives" "$lgpl_copy"
+```
+
+The [comparison](notice_inputs.py) needs the matching vendor trees
+and Emscripten SDK in the checkout, Rust documentation for both
+toolchains, the matching LGPL 2.1 text and the five npm archives named
+in the icon inventory. Store each scoped npm package as
+`<unscoped-name>-<version>.tgz`. Nothing is installed. The comparison
+checks the complete original files, including lines outside the
+distributed excerpts. For each exact icon reference it checks the package
+digest, license text, member digest and path bytes. It compares all
+20 inline SVGs in order against the independently rebuilt player.
+Keep the resulting counts and `iconReviewRequired` list. Byte matches
+do not establish authorship or redistribution rights. A translated
+geometry reference still requires separate review. Missing inputs or
+unexpected differences stop this check before the archive is written.
+The option leaves the recipient archive unchanged.
+
+Only the version may change
 in the player packaging script. Updating dependencies,
 source selection, toolchains, notice inputs, recipient scripts or the
 package layout requires a new inventory review. This procedure allows
