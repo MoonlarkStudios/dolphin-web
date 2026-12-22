@@ -33,6 +33,11 @@ name = "register_save"
 crate-type = ["cdylib"]
 
 [[example]]
+name = "register_restore"
+crate-type = ["cdylib"]
+required-features = ["research"]
+
+[[example]]
 name = "register_run"
 crate-type = ["cdylib"]
 

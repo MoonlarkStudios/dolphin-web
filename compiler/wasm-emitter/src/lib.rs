@@ -18,6 +18,8 @@ mod paired_memory;
 #[cfg(feature = "research")]
 mod private_return;
 mod probe;
+#[cfg(feature = "research")]
+mod register_restore;
 mod register_run;
 mod register_save;
 mod scalar_prefix;
@@ -40,6 +42,8 @@ pub use paired_guard::emit_paired_guard;
 #[cfg(feature = "research")]
 pub use private_return::emit_private_return;
 pub use probe::{Instrumentation, emit_probe};
+#[cfg(feature = "research")]
+pub use register_restore::{RegisterRestoreCode, emit_register_restore};
 pub use register_run::{RegisterRunCode, emit_register_run, emit_register_run_lanes};
 pub use register_save::{RegisterSaveCode, emit_register_save};
 pub use scalar_prefix::{ScalarChecks, ScalarCode, emit_scalar_prefix};
