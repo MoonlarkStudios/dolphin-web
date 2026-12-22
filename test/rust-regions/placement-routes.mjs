@@ -68,9 +68,10 @@ ${probe ? "import {instrumentSites} from '/player/marker.js';" : ''}
 // Capture immediately after each successful translation, before another
 // call can reuse the analyzer buffer. Assembly receives the original
 // claims and the single audited batch result, in the same owner order.
-export function placementOwnerRoutes(routes,worker,study,setup,{assemble = false,cpp = false} = {}) {
-  if (cpp && !assemble || !(assemble ? study === 'privateReturnStudy' :
-      ['registerRunStudy','loadGroupStudy','publicPairStudy','cumulativeLoadStudy','cumulativeEndianStudy'].includes(study)))
+export function placementOwnerRoutes(routes,worker,study,setup,{assemble = false,cpp = false,remember = false} = {}) {
+  if (cpp && !assemble || remember !== (study === 'cumulativeScalarStudy') || !(assemble ? study === 'privateReturnStudy' :
+      ['registerRunStudy','loadGroupStudy','publicPairStudy','cumulativeLoadStudy','cumulativeEndianStudy',
+        'cumulativeScalarStudy'].includes(study)))
     throw Error('Unknown placed owner study');
   return placementRoutes(routes,true,(optimizer,parts,{translator}) => {
     const result = '  return { entry: f.entry, fragment: { entry, entries, code: m.HEAPU8.slice(at, at + codeLength), relocs, layout, ...(heapBases ? { heapBases } : {}) } };';
@@ -82,6 +83,10 @@ export function placementOwnerRoutes(routes,worker,study,setup,{assemble = false
       const next = 'continuations.push(next.fragment);';
       if (grow.split(next).length !== 2) throw Error('Unexpected owner continuation');
       grow = grow.replace(next,'globalThis.'+study+'.continuation(f.entry);\n'+next);
+    }
+    // The post-growth record carries continuations and budget exhaustion
+    // that were not visible when the original analyzer buffer was live.
+    if (assemble || remember) {
       const accepted = 'if (r.fragment) fragments.push(r.fragment, ...(r.continuations ?? []));';
       if (parts[0].split(accepted).length !== 2) throw Error('Unexpected owner acceptance');
       parts[0] = parts[0].replace(accepted,'globalThis.'+study+'.remember(batch[n], r);\n        '+accepted);
@@ -98,18 +103,22 @@ export function placementOwnerRoutes(routes,worker,study,setup,{assemble = false
 }
 
 export async function preparePlacement({apply,data,explain = false,batch = false,run,probe,pair,returns,loads,
-  cumulativeLoad,endian}) {
+  cumulativeLoad,endian,scalar}) {
   const profile = JSON.parse(data);
   const marked = probe === 'returns';
   const joint = cumulativeLoad !== undefined;
-  if (endian !== undefined) {
-    const diagnostic = endian === 'P' || endian === 'H';
-    if (!['P','H','A','B','C','D'].includes(endian) || explain !== diagnostic || !apply || !batch ||
+  if (endian !== undefined || scalar !== undefined) {
+    const study = scalar !== undefined ? 'scalar' : 'endian';
+    const id = scalar !== undefined ? scalar : endian;
+    const diagnostic = id === 'P' || id === 'H';
+    if (!['P','H','A','B','C','D'].includes(id) || explain !== diagnostic || !apply || !batch ||
+        scalar !== undefined && (endian !== undefined || !Array.isArray(profile.owners)) ||
         !Number.isInteger(profile.publicPair?.entry) || joint ||
         [run,probe,pair,returns,loads,profile.privateReturn,profile.registerRun,profile.loadGroup]
           .some(v => v !== undefined) ||
-        window.endianSelection || window.endianStudy || window.cumulativeEndianStudy)
-      throw Error('Invalid endian placement');
+        window.endianSelection || window.endianStudy || window.cumulativeEndianStudy ||
+        window.scalarSelection || window.scalarStudy || window.cumulativeScalarStudy)
+      throw Error('Invalid '+study+' placement');
     pair = diagnostic ? 'hits' : 'timing';
   }
   if (joint) {
@@ -184,4 +193,7 @@ export async function preparePlacement({apply,data,explain = false,batch = false
   ]);
   const pipeline = explain ? new CheckedBatch(module,fragment => fragment) : new BatchPipeline(module);
   window.placementStudy = placementBatch(bind,tables,pipeline,explain,compare?.(heap));
+  // Reuse the exact compiled worker and validated frozen placement profile.
+  if (scalar !== undefined) window.scalarSelection = {id:scalar,batchCompiler:module,
+    entries:profile.owners.filter(o => o.cpuUs > 0).map(o => o.entry)};
 }

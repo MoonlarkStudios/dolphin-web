@@ -9,6 +9,7 @@ import {registerDifference,registerModes,runProbe} from './rust-regions/register
 import {loadArms,loadDifference} from './rust-regions/load-routes.mjs';
 import {cumulativeLoadArms,cumulativeHits} from './rust-regions/cumulative-load-routes.mjs';
 import {endianSelection,endianDifference,endianHits} from './rust-regions/endian-routes.mjs';
+import {scalarSelection,scalarHits} from './rust-regions/scalar-routes.mjs';
 import {returnDifference} from './rust-regions/return-counters.js';
 import {returnArms} from './rust-regions/return-routes.mjs';
 import {publicPairDifference} from './rust-regions/public-pair-routes.mjs';
@@ -183,7 +184,9 @@ const privateReturn = process.env.BENCH_PRIVATE_RETURN;
 const cumulativeLoad = process.env.BENCH_CUMULATIVE_LOAD;
 const vectors = endianSelection(process.env);
 const endian = vectors?.id;
-const ownerStudy = registerRun || placementProbe || privateReturn || loadGroup || cumulativeLoad || endian;
+const scalarRun = scalarSelection(process.env);
+const scalar = scalarRun?.id;
+const ownerStudy = registerRun || placementProbe || privateReturn || loadGroup || cumulativeLoad || endian || scalar;
 const returnStudy = placementProbe === 'returns' || privateReturn !== undefined;
 const publicPair = process.env.BENCH_PUBLIC_PAIR;
 if (cumulativeLoad !== undefined && (!Object.hasOwn(cumulativeLoadArms,cumulativeLoad) ||
@@ -192,7 +195,8 @@ if (cumulativeLoad !== undefined && (!Object.hasOwn(cumulativeLoadArms,cumulativ
   throw Error('Expected one cumulative load arm');
 const joint = cumulativeLoadArms[cumulativeLoad];
 const loadProbe = placementProbe === 'loads' || joint?.load === 'probe';
-const pairProbe = publicPair === 'hits' || joint?.pair === 'hits' || vectors?.probe === true;
+const pairProbe = publicPair === 'hits' || joint?.pair === 'hits' || vectors?.probe === true || scalarRun?.probe === true;
+const visitStudy = scalar === 'H' ? 'scalarStudy' : endian === 'H' ? 'endianStudy' : undefined;
 if (publicPair !== undefined && (!['control','timing','hits'].includes(publicPair) ||
     placementBatch !== '1' || !['control','timing'].includes(gather) || dispatch !== undefined ||
     training !== undefined || registerRun !== undefined || placementProbe !== undefined ||
@@ -445,9 +449,9 @@ function readRegionCompiler() {
 }
 
 // Sample the two channels together so they span the same gameplay window.
-function pairSnapshot(withVectors) {
+function pairSnapshot(study) {
   const pairs = window.publicPairStudy.snapshot();
-  return {pairs,...(withVectors && {visits:window.endianStudy.snapshot()})};
+  return {pairs,...(study && {visits:window[study].snapshot()})};
 }
 
 async function trial(target, url, browser) {
@@ -555,7 +559,7 @@ async function trial(target, url, browser) {
   if (placement) await page.evaluate(preparePlacement,{
     explain:explainPlacement,batch:placementBatch === '1',apply:placement === 'weighted',
     data:readFileSync(placementProfile,'utf8'),run:registerRun,probe:placementProbe,pair:publicPair,
-    returns:privateReturn,loads:loadGroup,cumulativeLoad,endian
+    returns:privateReturn,loads:loadGroup,cumulativeLoad,endian,scalar
   });
   if (callStudy) {
     const bytes = readFileSync(process.env.BENCH_CALL_RECIPE);
@@ -589,11 +593,12 @@ async function trial(target, url, browser) {
     if (chainStub || callChain) {
       prepared.chainStub = await page.evaluate(() => window.chainStudy.report());
     }
-    if (gather || joint || vectors) prepared.gather = await page.evaluate(() => window.gatherStudy.report());
-    if (publicPair || joint || vectors) prepared.publicPair = await page.evaluate(async () => ({
+    if (gather || joint || vectors || scalarRun) prepared.gather = await page.evaluate(() => window.gatherStudy.report());
+    if (publicPair || joint || vectors || scalarRun) prepared.publicPair = await page.evaluate(async () => ({
       ...await window.publicPairStudy.report(),setupMs:window.pairSetupMs
     }));
     if (vectors) prepared.endian = await page.evaluate(() => window.endianStudy.report());
+    if (scalarRun) prepared.scalar = await page.evaluate(() => window.scalarStudy.report());
     if (dispatch) prepared.dispatchExit = await page.evaluate(() => window.dispatchStudy.report());
     if (placementProbe === 'loads') prepared.loadGroup = await page.evaluate(() => window.loadGroupStudy.report());
     if (loadGroup || joint) {
@@ -720,7 +725,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   const runBefore = registerProbe && await page.evaluate(() => window.registerRunStudy.snapshot());
   const loadBefore = loadProbe && await page.evaluate(() => window.loadGroupStudy.snapshot());
   const returnBefore = placementProbe === 'returns' && await page.evaluate(() => window.privateReturnStudy.snapshot());
-  const pairBefore = pairProbe && await page.evaluate(pairSnapshot,endian === 'H');
+  const pairBefore = pairProbe && await page.evaluate(pairSnapshot,visitStudy);
   const exitSample = callChain === 'hits' && await page.evaluate(() => window.chainStudy.snapshot());
   const capture = scheduler => measureGuest(page, result.promise, guestControls.get(control),
     {linked:linked || browserHost, finishTrace, finishCpu, variant, pacing:control, joinPolicy, regions,
@@ -757,10 +762,12 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
       metrics.speedPercent = null;
     }
     if (pairProbe) {
-      const after = await page.evaluate(pairSnapshot,endian === 'H');
+      const after = await page.evaluate(pairSnapshot,visitStudy);
       metrics.rustPairCalls = publicPairDifference(pairBefore.pairs,after.pairs);
       if (endian === 'H') metrics.rustEndian = endianDifference(pairBefore.visits,after.visits);
-      metrics.rustHits = vectors ? endianHits(endian,metrics.rustPairCalls,metrics.rustEndian) :
+      if (scalar === 'H') metrics.rustScalar = publicPairDifference(pairBefore.visits,after.visits);
+      metrics.rustHits = scalarRun ? scalarHits(scalar,metrics.rustPairCalls,metrics.rustScalar) :
+        vectors ? endianHits(endian,metrics.rustPairCalls,metrics.rustEndian) :
         joint ? cumulativeHits(metrics.rustLoads,metrics.rustPairCalls) :
         metrics.rustPairCalls.reduce((n,v) => n+v,0);
       metrics.speedPercent = null;
@@ -903,7 +910,7 @@ async function run(target) {
     ? observe(body.toString()) : body);
   const mode = placementProbe ? 'placementProbe' : privateReturn ? 'placementReturn' : registerRun ? 'placementRun' :
     loadGroup ? 'placementLoad' : joint ? 'placementCumulativeLoad' : vectors?.lanes ? 'placementLanes' :
-    vectors?.bias ? 'placementBias' : vectors ? 'placementEndian' :
+    vectors?.bias ? 'placementBias' : vectors ? 'placementEndian' : scalarRun ? 'placementScalar' :
     gather ? 'placementGather' : registerTransfer || pairedCall ? 'placementDirect' : placedCall ? 'placementCall' :
     profilePlacement ? (rust === 'machine' ? 'placementMachine' : 'placementTransfer') :
     placement ? 'placement' : tiers ? 'tiers' : rust;

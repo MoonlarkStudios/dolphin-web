@@ -15,6 +15,7 @@ import {returnArms} from './rust-regions/return-routes.mjs';
 import {loadArms} from './rust-regions/load-routes.mjs';
 import {cumulativeLoadArms,cumulativeHits} from './rust-regions/cumulative-load-routes.mjs';
 import {endianArm,endianHits} from './rust-regions/endian-routes.mjs';
+import {scalarArm,scalarHits} from './rust-regions/scalar-routes.mjs';
 
 // Alternate the first host within each compiler pair. Reverse the entire
 // stress block at the end, including which frontend goes first.
@@ -74,9 +75,13 @@ function cumulativeChannels(row,mode,probe) {
     cumulativeHits(row.rustLoads,row.rustPairCalls) === row.rustHits;
 }
 
-function endianChannels(row,id,probe) {
-  const arm = endianArm(id), p = row.preparation?.prepared;
-  if (arm.probe !== probe || p?.endian?.id !== id || 'mode' in p.endian ||
+// Both studies use the same frozen weighted batch, pair probe and FIFO
+// binding. Keep the execution counters and arm receipts study-specific.
+function pairedChannels(row,id,probe,study) {
+  const scalar = study === 'scalar';
+  const arm = scalar ? scalarArm(id) : endianArm(id);
+  const p = row.preparation?.prepared;
+  if (arm.probe !== probe || p?.[study]?.id !== id || 'mode' in p[study] ||
       p.gather?.mode !== 'timing' || p.gather.link !== 1 || p.publicPair?.mode !== arm.pair ||
       !Number.isFinite(p.publicPair.setupMs) || p.publicPair.setupMs < 0 ||
       !Number.isSafeInteger(p.publicPair.marked) || (probe ? p.publicPair.marked <= 0 : p.publicPair.marked !== 0) ||
@@ -88,9 +93,11 @@ function endianChannels(row,id,probe) {
     return false;
   const keys = Object.keys(row).filter(k => k.startsWith('rust'));
   if (!probe) return keys.length === 0;
-  const allowed = id === 'H' ? ['rustHits','rustPairCalls','rustEndian'] : ['rustHits','rustPairCalls'];
+  const visits = scalar ? 'rustScalar' : 'rustEndian';
+  const hits = scalar ? scalarHits : endianHits;
+  const allowed = id === 'H' ? ['rustHits','rustPairCalls',visits] : ['rustHits','rustPairCalls'];
   return keys.length === allowed.length && allowed.every(k => keys.includes(k)) &&
-    endianHits(id,row.rustPairCalls,row.rustEndian) === row.rustHits;
+    hits(id,row.rustPairCalls,row[visits]) === row.rustHits;
 }
 
 function hasRustProbe(row) {
@@ -138,15 +145,21 @@ export function hostComparison() {
   const scenes = new Map();
   let browser;
   return ({scene, arm, target, pass, cpus, cadence, refill}, row,
-    {sampled = false, gpr = false, rustHits = false, returnMode, loadMode, cumulativeLoad, endian, lanes = false, bias = false} = {}) => {
+    {sampled = false, gpr = false, rustHits = false, returnMode, loadMode, cumulativeLoad,
+      endian, lanes = false, bias = false, scalar} = {}) => {
     const {guest:g, preparation:p, profile} = row;
     const variant = compilerProbes.get(arm);
     const direct = target === 'direct';
     const joint = cumulativeLoad !== undefined;
     const vectors = endian !== undefined;
-    if (vectors ? sampled || gpr || joint || returnMode !== undefined || loadMode !== undefined ||
-        target !== 'emulatorjs-worker' || arm !== 'continue' || refill !== 'normal' ||
-        !endianChannels(row,endian,rustHits) || lanes && bias || lanes !== Object.hasOwn(p.prepared.endian,'lanes') ||
+    const scalarRun = scalar !== undefined;
+    const conflict = sampled || gpr || joint || returnMode !== undefined || loadMode !== undefined ||
+      target !== 'emulatorjs-worker' || arm !== 'continue' || refill !== 'normal';
+    if (scalarRun ? conflict || vectors || !pairedChannels(row,scalar,rustHits,'scalar') :
+        'rustScalar' in row || Object.hasOwn(p?.prepared ?? {},'scalar'))
+      throw Error('Expected isolated scalar evidence');
+    if (vectors ? conflict || !pairedChannels(row,endian,rustHits,'endian') ||
+        lanes && bias || lanes !== Object.hasOwn(p.prepared.endian,'lanes') ||
         bias !== Object.hasOwn(p.prepared.endian,'biases') :
         lanes || bias || 'rustEndian' in row || Object.hasOwn(p?.prepared ?? {},'endian'))
       throw Error('Expected isolated endian evidence');
@@ -166,7 +179,7 @@ export function hostComparison() {
         Object.keys(row).some(k => k.startsWith('rust'))))
       throw Error('Expected isolated private return timing');
     if (rustHits ? sampled || gpr || target !== 'emulatorjs-worker' || arm !== 'continue' ||
-        refill !== 'normal' || (!joint && !vectors && !hasRustProbe(row)) || !Number.isSafeInteger(row.rustHits) ||
+        refill !== 'normal' || (!joint && !vectors && !scalarRun && !hasRustProbe(row)) || !Number.isSafeInteger(row.rustHits) ||
         row.rustHits < 1 : row.rustHits !== undefined || row.rustChain !== undefined ||
         row.rustGather !== undefined || ['hits','probe'].includes(p?.prepared?.gather?.mode) ||
         row.rustRuns !== undefined || runProbe(p?.prepared?.registerRun?.mode) ||

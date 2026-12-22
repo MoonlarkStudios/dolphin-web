@@ -32,6 +32,7 @@ import {dispatchInputs} from './dispatch-routes.mjs';
 import {registerRunInputs} from './register-routes.mjs';
 import {publicPairInputs} from './public-pair-routes.mjs';
 import {endianInputs} from './endian-routes.mjs';
+import {scalarInputs} from './scalar-routes.mjs';
 import {loadInputs} from './load-routes.mjs';
 import {returnInputs} from './return-routes.mjs';
 
@@ -123,12 +124,15 @@ export function build(candidate) {
     ...placementInputs,directWorkerPath,
     'compiler/target/wasm32-unknown-unknown/release/examples/word_spans.wasm');
   const vectors = ['endian','lanes','bias'].includes(candidate);
-  if (vectors || ['publicPair','cumulativeLoad'].includes(candidate)) extra.push(...publicPairInputs);
+  if (vectors || ['publicPair','cumulativeLoad','scalar'].includes(candidate)) extra.push(...publicPairInputs);
+  if (candidate === 'scalar') extra.push(...scalarInputs,'test/rust-regions/scalar-evidence.mjs',
+    'test/rust-regions/gather-study.mjs','test/rust-regions/placement-study.mjs',
+    'test/rust-regions/placement-match.mjs','test/rust-regions/placement-factorial.mjs');
   if (vectors) extra.push(...endianInputs,researchWorkerPath,'test/rust-regions/endian-evidence.mjs',
     'test/rust-regions/public-pair-evidence.mjs','test/rust-regions/gather-study.mjs',
     'test/rust-regions/placement-study.mjs','test/rust-regions/placement-match.mjs','test/gpr-traffic/emit.js');
   if (Object.hasOwn(researchCounters, candidate)) extra.push(researchWorkerPath);
-  if (vectors || ['gather','dispatch','publicPair','cumulativeLoad'].includes(candidate)) extra.push(...gatherInputs,...placementInputs,directWorkerPath,
+  if (vectors || ['gather','dispatch','publicPair','cumulativeLoad','scalar'].includes(candidate)) extra.push(...gatherInputs,...placementInputs,directWorkerPath,
     'test/rust-regions/placement-routes.mjs','test/rust-regions/routes.mjs');
   if (placed) extra.push('test/rust-regions/leaf-region.js');
   if (placed || candidate === 'placement') extra.push(...placementInputs);

@@ -17,6 +17,7 @@ import {registerRoutes} from './register-routes.mjs';
 import {loadRoutes} from './load-routes.mjs';
 import {cumulativeLoadRoutes} from './cumulative-load-routes.mjs';
 import {endianRoutes} from './endian-routes.mjs';
+import {scalarRoutes} from './scalar-routes.mjs';
 import {returnRoutes} from './return-routes.mjs';
 import {publicPairRoutes} from './public-pair-routes.mjs';
 
@@ -209,6 +210,7 @@ window.rustHits = counters.snapshot;
 }
 
 export function rustRoutes(routes, mode, pass) {
+  if (mode === 'placementScalar') return scalarRoutes(routes,directWorkerPath,pass);
   if (mode === 'placementEndian') return endianRoutes(routes,directWorkerPath,researchWorkerPath,pass);
   if (mode === 'placementLanes') return endianRoutes(routes,directWorkerPath,researchWorkerPath,pass,'lanes');
   if (mode === 'placementBias') return endianRoutes(routes,directWorkerPath,researchWorkerPath,pass,'bias');
