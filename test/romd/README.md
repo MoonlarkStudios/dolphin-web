@@ -95,6 +95,21 @@ survive. The usual player checks then require a restored slot, running
 frames, compiler evidence, pause and resume, and Quit without saving.
 Exclude these deliberately delayed launches from performance results.
 
+The ordinary launch report includes `delivery.manifests` and
+`delivery.transfers`. These count successful manifest POST and game
+content GET responses on the portal and consumer API origins. The
+harness requires a fresh grant even when the portal reuses local
+media. It does not record the URLs or file identities. A zero transfer
+count alone cannot identify where the browser found the bytes.
+
+For a cache check use one new test profile for `save` and its subsequent
+`resume` visits. Choose a single-disc game smaller than the configured
+budget. Require a transfer on the cold launch, no transfer on a warm
+launch, and another transfer after clearing the game cache from the
+account menu. Require the same save to load throughout. Keep cold and
+warm results separate. A change of representation or a second large
+game may legitimately require a new transfer.
+
 Use `resume-discovery` with the same two compiler settings and slot to
 interrupt the earlier player configuration fetch on the title page.
 The portal must offer **Check playability** and fetch the configuration

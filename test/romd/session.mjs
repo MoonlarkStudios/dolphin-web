@@ -175,7 +175,7 @@ async function handoffStage(page) {
         if (label === 'Connecting to your player…') return 'connecting';
         if (label === 'Preparing your game…') return 'preparing';
         if (label === 'Checking your game…' ||
-            /^Downloading and checking disc \(\d+(?:\.\d)? [KMGTPE]?B\)(?: · file \d+ of \d+)?…$/.test(label))
+            /^(?:Downloading and checking|Checking) disc \(\d+(?:\.\d)? [KMGTPE]?B\)(?: · file \d+ of \d+)?…$/.test(label))
           return 'verifying';
       }),
       new Promise(resolve => { deadline = setTimeout(resolve,250); })

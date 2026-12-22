@@ -17,6 +17,7 @@ import {installPacing,pacingExposure,verifyPacingSample} from './pacing.mjs';
 import {batchSource,verifyBatchStages} from './batch-slicing.mjs';
 import {warmupEvidence,warmupSource} from './delayed-warmup.mjs';
 import {verifiedReport} from './diagnostics.mjs';
+import {launchTraffic} from './traffic.mjs';
 import {imagePin,playerEntry,readImagePin} from './image-pin.mjs';
 import {profiles,withHardware} from '../qualification/hardware/index.mjs';
 
@@ -350,9 +351,11 @@ async function launch(page,root,player,path,dolphin,visit) {
       });
   }
   const loaded = new Set();
+  const traffic = launchTraffic(json(join(root,'.data/dev/session.json')).urls);
   let staleEntry = false;
   const observed = r => {
     const url = new URL(r.url());
+    if (r.ok()) traffic.observe(url,r.request().method());
     if (url.origin === player.origin && url.pathname === '/' &&
         r.request().resourceType() === 'document' && url.href !== entry)
       staleEntry = true;
@@ -419,6 +422,9 @@ async function launch(page,root,player,path,dolphin,visit) {
   step = 'initial player snapshot';
   const first = await sample();
   page.off('response',observed);
+  const delivery = traffic.counts();
+  step = 'fresh release authorization';
+  requireCheck(delivery.manifests > 0);
   if (compile || (startup && !pacing) || (study && quality)) {
     step = 'Resume audio coverage';
     const pending = await frame.waitForFunction(() => window.finishResumeAudio(),null,
@@ -441,7 +447,7 @@ async function launch(page,root,player,path,dolphin,visit) {
     await session.quit({save:false});
     return;
   }
-  console.log(JSON.stringify({version:dolphin.version,mode,action,...diagnosticLabel,launchMs,first,
+  console.log(JSON.stringify({version:dolphin.version,mode,action,...diagnosticLabel,launchMs,delivery,first,
     compilerFetch:loaded.has(prefix+'compiler/region-worker.wasm'),
     directFetch:loaded.has(prefix+'compiler/paired-worker.wasm')}));
   step = 'region installation and compiler checks';

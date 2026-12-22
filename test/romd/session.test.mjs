@@ -4,7 +4,23 @@ import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
+import {launchTraffic} from './traffic.mjs';
 import {checkNes,launchAlertStage,openRomd,switchPlan,watchRestore} from './session.mjs';
+
+test('launch counters distinguish grants and transfers without retaining identifying data',() => {
+  const origins = {consumer_web:'http://localhost:2000',consumer_api:'http://localhost:2001'};
+  const {observe,counts} = launchTraffic(origins);
+  const grant = '/api/releases/private/manifest?query=secret';
+  const delivery = '/delivery/content/secret';
+  observe(new URL('http://localhost:2002'+grant),'POST');
+  observe(new URL(origins.consumer_web+grant),'GET');
+  observe(new URL(origins.consumer_api+delivery),'OPTIONS');
+  observe(new URL(origins.consumer_web+grant),'POST');
+  assert.deepEqual(counts(),{manifests:1,transfers:0});
+  observe(new URL(origins.consumer_api+delivery),'GET');
+  assert.deepEqual(counts(),{manifests:1,transfers:1});
+  assert.deepEqual(launchTraffic(origins).counts(),{manifests:0,transfers:0});
+});
 
 test('portal alerts distinguish incomplete manifests without exposing private text',() => {
   const detail = ' Disc: private.rvz?grant=sensitive';
@@ -219,6 +235,9 @@ test('only a handoff timeout samples the current portal stage without exposing p
     [portal('Connecting to your player…'),'connecting'],
     [portal('Preparing your game…'),'preparing'],
     [portal('Checking your game…'),'verifying'],
+    [portal('Checking disc (1.3 GB)…'),'verifying'],
+    [portal('Checking disc (998 MB) · file 2 of 3…'),'verifying'],
+    [portal('Checking disc ('+detail+')…'),'unknown'],
     [portal('Downloading and checking disc (1.3 GB)…'),'verifying'],
     [portal('Downloading and checking disc (998 MB) · file 2 of 3…'),'verifying'],
     [portal('Preparing your game…',{ready:false}),'iframe not ready'],
