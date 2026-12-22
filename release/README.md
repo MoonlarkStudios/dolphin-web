@@ -80,6 +80,42 @@ directory when repeating. To verify a finished rebuild separately, run
 python3 -B release/source_kit.py --pin "$pin" verify "$work/rebuild"
 ```
 
+## Draft corresponding source after a compiler update
+
+Start with the previously published source archive and its trusted ROMD
+pin. Supply a second ROMD pin for the new, independently rebuilt player.
+Keep the two files distinct. The local repository must contain the
+new integration commit. Run from the Dolphin Web root.
+
+```sh
+umask 077
+mkdir "$work/draft"
+python3 -B release/draft.py --previous-pin "$previous_pin" \
+  --previous-archive "$previous_source" --pin "$pin" \
+  --build "$work/rebuild" --output "$work/draft"
+```
+
+The tool checks the old source archive and the complete new player against
+their pins. It reads tracked files from the new Git commit and uses the
+prior archive's upstream sources, notices and recipient build scripts.
+It regenerates the source digests, checkout revision, embedded pin and
+notice references. The archive contains no private Git packs. Its internal
+pin omits the digest of the enclosing source archive.
+
+Review the printed file list and the actual diff. The tool checks each
+notice file. It checks the original input digest only when that input
+is in the supplied source subset. Review the listed external inputs
+separately against their original packages. Only the version may change
+in the player packaging script. Updating dependencies,
+source selection, toolchains, notice inputs, recipient scripts or the
+package layout requires a new inventory review. This procedure allows
+only a narrow set of compiler, harness and maintainer source changes.
+Even within that set, verify any new credits, linked code and generated
+assets. Reproduce the archive in a second directory and compare the bytes.
+Verify the checksums and follow the enclosed README from a fresh environment
+when the pinned commit is available. A local draft cannot establish that
+recipients can fetch it or that the release has distribution approval.
+
 ## Distribution review
 
 This is private build material. It includes Git commit metadata such as
