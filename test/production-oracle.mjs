@@ -11,6 +11,7 @@ import {createDirect} from '../browser/compiler/direct/index.js';
 import {verifyProbeSet} from '../scripts/browser-engine.mjs';
 import {withDirectCapture} from '../scripts/region-assets.mjs';
 import {loadDirectOracle} from './direct-oracle.mjs';
+import {checkSprAccess} from './production-spr.mjs';
 
 const args = process.argv.slice(2);
 assert.ok(!args.length || (args.length === 1 && args[0] === '--no-fprf'));
@@ -19,7 +20,7 @@ const names = ['region-continue'], probes = verifyProbeSet(names);
 const source = pathToFileURL((process.env.DOLPHIN_SOURCE || 'vendor/wasm-dolphin') + '/');
 const upstream = file => import(new URL(file, source));
 const {loadAotCore, bigEndian, ORACLE_CODE:pc} = await upstream('tests/helpers/aot-core-equivalence.mjs');
-const {PRODUCTION_DISABLE_MASK} = await upstream('tests/helpers/jit-oracle.mjs');
+const {PRODUCTION_DISABLE_MASK, loadOracleCore} = await upstream('tests/helpers/jit-oracle.mjs');
 const {asm} = await upstream('tests/aot-asm.mjs');
 const {regionHash} = await upstream('src/aot-plan.js');
 const {assembleRegion, claimEntries} = await upstream('src/aot-region-module.js');
@@ -40,7 +41,7 @@ m._DolphinWeb_SetFprfForTest(Number(fprf));
 const base = m._DolphinWeb_AotTestSetUp() >>> 0;
 assert.ok(base);
 const key = {...coreAotKeyParts(m), layout:m._DolphinWeb_AotLayoutHash() >>> 0};
-assert.deepEqual(key, {compilerVersion:0x72e00025, codegenMask:fprf ? 0xc8270000 : 0x48270000,
+assert.deepEqual(key, {compilerVersion:0x72e00026, codegenMask:fprf ? 0xc8270000 : 0x48270000,
   layout:fprf ? 0x9ad4b883 : 0x225b3795});
 const {helperNames, assemble} = coreAssembleOptions(m);
 assert.ok(assemble.chain);
@@ -278,5 +279,18 @@ function check(name, owners) {
 }
 
 for (const [name, owners] of variants) check(name, owners);
+const block = await loadDirectOracle(names[0], loadOracleCore);
+block.setFprf(fprf);
+block.setFusedMadd(true);
+// The public oracle omits SPRG. Check the pinned layout against GQR0..7
+// before observing the adjacent SPR array on either side of a fault.
+function sprSnapshot() {
+  const state = snapshot();
+  const spr = new Uint32Array(m.HEAPU8.buffer, base+4480-912*4, 1024);
+  assert.deepEqual(spr.slice(912,920), state.words.slice(38,46));
+  return {...state, sprg:spr.slice(272,276)};
+}
+const spr = await checkSprAccess({asm, pc, exit, core, block, initial, snapshot:sprSnapshot, bigEndian,
+  regionHash, translator, claimEntries, lower, assembleRegion, assemble});
 assert.ok(probes.equals(verifyProbeSet(names)), 'Probes changed during the oracle run');
-console.log({fprf, variants:variants.map(([name]) => name), comparisons, invalidations});
+console.log({fprf, variants:variants.map(([name]) => name), comparisons, invalidations, spr});

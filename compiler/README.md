@@ -40,6 +40,24 @@ APIs in leaf modules and use named fields for pass data, following the
 The library forbids unsafe code. Only the adapters and test probe need
 stable symbol names for their standalone Wasm exports.
 
+## Privileged register access
+
+The block and region emitters share the special-register access checks.
+The CPU reads MSR.PR at the guest instruction, including after a restore
+or mode change. A user-mode privileged access takes the system helper
+before the register transfer. Keep prior writes visible and charge cycles
+through the fault. XER, LR and CTR remain accessible. Time-base reads
+already use the helper. The direct paired worker accepts none of these
+privileged operations.
+
+The candidate bumps the translator revision from 37 to 38 to separate
+older cached code. The [linked oracle](../test/production-oracle.mjs)
+runs the [register cases](../test/production-spr.mjs) on the block JIT,
+original regions and rewritten regions. After building the workers and
+the `region-continue` dispatch probe, run both `node test/production-oracle.mjs`
+and `node test/production-oracle.mjs --no-fprf`. Use the separate
+`test:region-xer` comparison for writes that can set XER.SO.
+
 ## Compiler research
 
 The [Phase 5B replays](../BENCHMARK.md#phase-5b-region-execution-and-conditional-branches)

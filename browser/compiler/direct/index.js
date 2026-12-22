@@ -5,7 +5,7 @@ import {pairedEmitter} from './emit.js';
 
 const base = 0x80000000, limit = 0x81800000;
 const count = 51, mask = 0x48270000, layout = 0x225b3795;
-const supported = key => key?.compilerVersion === 0x72e00025 && key.codegenMask === mask;
+const supported = key => key?.compilerVersion === 0x72e00026 && key.codegenMask === mask;
 const aligned = n => Number.isInteger(n) && n > 0 && n%4 === 0;
 const same = (a,b) => a.length === b?.length && a.every((v,i) => v === b[i]);
 const single = (f,entry) => f.entry === entry && f.layout === layout && !f.cold &&

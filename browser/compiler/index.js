@@ -17,7 +17,7 @@ async function load(name, signal) {
 }
 
 export async function loadCompiler(key, signal) {
-  if (key.compilerVersion !== 0x72e00025 || !layouts.has(key.codegenMask) ||
+  if (key.compilerVersion !== 0x72e00026 || !layouts.has(key.codegenMask) ||
       layouts.get(key.codegenMask) !== key.layout) throw Error('Unrecognized translator');
   const [batch,paired] = await Promise.all([load('region',signal),
     key.codegenMask === 0x48270000 && load('paired',signal)]);

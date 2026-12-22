@@ -67,8 +67,8 @@ const old = identity(baseline), current = identity(core);
 if (check === checkContinuation) {
   // The continuation translator also publishes PPR1 after its code.
   // The fragment layout, instruction mask and return protocol are unchanged.
-  assert.equal(old.version, 0x72c00025);
-  assert.deepEqual(current, {...old, version:0x72e00025});
+  assert.equal(old.version, 0x72c00026);
+  assert.deepEqual(current, {...old, version:0x72e00026});
 } else if (sharedCompiler) {
   assert.deepEqual(old, current);
 } else {

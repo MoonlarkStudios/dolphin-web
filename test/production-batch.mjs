@@ -74,6 +74,7 @@ test('cancellation prevents retry and unsupported identities never fetch compile
   const {compiler,controller} = pipeline(() => { ++calls; controller.abort(); return wasm(); });
   await assert.rejects(compiler.assemble([original]),{name:'AbortError'});
   assert.equal(calls,1);
-  for (const key of [{},{compilerVersion:0x72e00025,codegenMask:0x48270000,layout:0x9ad4b883}])
+  for (const key of [{},{compilerVersion:0x72e00026,codegenMask:0x48270000,layout:0x9ad4b883},
+    {compilerVersion:0x72e00025,codegenMask:0x48270000,layout:0x225b3795}])
     await assert.rejects(loadCompiler(key,new AbortController().signal),/Unrecognized/);
 });

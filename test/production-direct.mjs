@@ -10,7 +10,7 @@ import {createDirect} from '../browser/compiler/direct/index.js';
 const target = process.env.CARGO_TARGET_DIR ?? fileURLToPath(new URL('../compiler/target',import.meta.url));
 const module = new WebAssembly.Module(readFileSync(join(target,'wasm32-unknown-unknown/release/paired_worker.wasm')));
 const entry = 0x80000000, ram = 131072, trailer = 1024;
-const key = {compilerVersion:0x72e00025,codegenMask:0x48270000,layout:0x225b3795};
+const key = {compilerVersion:0x72e00026,codegenMask:0x48270000,layout:0x225b3795};
 const program = [0xe0230000,0x10210058,...Array(47).fill(0x38a50001),0xf0240000,0x4e800020];
 const memory = new WebAssembly.Memory({initial:386,maximum:386,shared:true});
 const {buffer} = memory;
@@ -67,7 +67,8 @@ function fixture({settings = key,words = program,fused = 1,worker = module} = {}
 
 test('only the regular fused FPRF-off compiler may read PPR1',() => {
   for (const option of [
-    {fused:0},{worker:null},{settings:{...key,compilerVersion:0x72c00025}},
+    {fused:0},{worker:null},{settings:{...key,compilerVersion:0x72e00025}},
+    {settings:{...key,compilerVersion:0x72c00026}},
     {settings:{...key,compilerVersion:0x72800025}},{settings:{...key,layout:0x9ad4b883}},
     {settings:{...key,codegenMask:0xc8270000,layout:0x9ad4b883}}
   ]) {
