@@ -9,7 +9,13 @@ import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 
-from notice_inputs import selected_lines, source_path, verify_external
+from notice_inputs import database_segments, selected_lines, source_path, verify_external
+
+
+# Four closed subpaths and 54 commands. The first curve's reflected
+# control point must also translate, including its half-unit coordinate.
+REFERENCE = 'M0 0q1.5 0 2 1t-2-1' + 'm0 2v1-1' * 3 + 'v1-1' * 21
+PLAYER = 'M128 0Q129.5 0 130 1 130.5 2 128 0z' + 'm0 2v1-1z' * 2 + 'm0 2v1-1' + 'v1-1' * 21 + 'z'
 
 
 def digest(data):
@@ -33,7 +39,7 @@ class NoticeInputsTest(unittest.TestCase):
         icons = []
         tags = []
         for index in range(20):
-            path = f'M {index} 17'.encode()
+            path = (PLAYER if index == 1 else f'M {index} 17').encode()
             tag = b'<svg><path d="' + path + b'"/></svg>'
             tags.append(tag)
             icons.append({'control': str(index), 'line': index+1,
@@ -48,6 +54,21 @@ class NoticeInputsTest(unittest.TestCase):
                       'source/vendor/emulatorjs/data/src/emulator.js': self.js.read_bytes(),
                       'notices/' + self.license: b'license'}
         self.make_archive()
+        self.geometry = self.work / 'fa-1.2.0.tgz'
+        self.make_geometry()
+
+    def make_geometry(self, path=REFERENCE):
+        member = 'package/icons.json'
+        data = json.dumps({'icons': {'database': {'body': f'<path fill="currentColor" d="{path}"/>'}}}).encode()
+        with tarfile.open(self.geometry, 'w:gz') as output:
+            entry = tarfile.TarInfo(member)
+            entry.size = len(data)
+            output.addfile(entry, BytesIO(data))
+        self.inventory['icons'][1].update(control='cacheManager', translatedGeometryReference={
+            'package': '@iconify-json/fa@1.2.0', 'member': member, 'icon': 'database',
+            'archiveSha512': sha512(self.geometry.read_bytes()).hexdigest(),
+            'referencePathSha256': digest(path.encode()), 'translatedBy': [128, 0],
+            'normalizedCommands': 54})
 
     def make_archive(self, duplicate=False, code=b'var path = "M 0 17"'):
         member = 'package/example.js'
@@ -76,7 +97,40 @@ class NoticeInputsTest(unittest.TestCase):
         report = self.verify()
         self.assertEqual((report['externalVerified'], report['npmArchives'],
                           report['exactIconReferences']), (2, 1, 1))
-        self.assertEqual(report['iconReviewRequired'], [str(i) for i in range(1, 20)])
+        self.assertEqual((report['geometryArchives'], report['translatedIconReferences']), (1, 1))
+        self.assertEqual(report['iconReviewRequired'], ['cacheManager', *map(str, range(2, 20))])
+
+    def test_geometry_requires_archive_and_inventory(self):
+        self.geometry.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.verify()
+        self.geometry.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'geometry archive digest'):
+            self.verify()
+        del self.inventory['icons'][1]['translatedGeometryReference']
+        with self.assertRaisesRegex(ValueError, 'geometry inventory'):
+            self.verify()
+
+    def test_geometry_checks_reference_and_translated_control_points(self):
+        ref = self.inventory['icons'][1]['translatedGeometryReference']
+        for field in ['package', 'member', 'icon', 'referencePathSha256', 'translatedBy', 'normalizedCommands']:
+            with self.subTest(field=field):
+                saved = ref[field]
+                ref[field] = 'changed'
+                with self.assertRaisesRegex(ValueError, 'geometry'):
+                    self.verify()
+                ref[field] = saved
+        # Recompute both digests to isolate the geometry check.
+        self.make_geometry(REFERENCE.replace('1.5', '2.5'))
+        with self.assertRaisesRegex(ValueError, 'translated geometry'):
+            self.verify()
+
+    def test_geometry_requires_closed_subpaths_and_rejects_unreviewed_syntax(self):
+        self.assertEqual(database_segments('M1 4V8V4z', 128), database_segments('M129 4v4-4', 0))
+        for path in ['M0 0v1z', 'M0 0v1', 'M0 0v1M1 2', 'M0 0zv1-1', 'M0 0zz',
+                     'M0 0L0 0', 'M0 0t0 0', 'M0 0q1 2 3', 'M0 0Q1.25 0 0 0', 'v1-1']:
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'geometry'):
+                database_segments(path, 0)
 
     def test_changed_omitted_lines_and_excerpt(self):
         saved = self.source.read_bytes()

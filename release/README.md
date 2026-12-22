@@ -137,13 +137,19 @@ in the draft invocation, using independently obtained, trusted copies.
 
 The [comparison](notice_inputs.py) needs the matching vendor trees
 and Emscripten SDK in the checkout, Rust documentation for both
-toolchains, the matching LGPL 2.1 text and the five npm archives named
-in the icon inventory. Store each scoped npm package as
+toolchains, the matching LGPL 2.1 text and the five Font Awesome
+npm archives named in the icon inventory. Include the reference
+package `@iconify-json/fa@1.2.0` as `fa-1.2.0.tgz` in the same
+directory for the cache manager comparison. Store each scoped npm package as
 `<unscoped-name>-<version>.tgz`. Nothing is installed. The comparison
 checks the complete original files, including lines outside the
 distributed excerpts. For each exact icon reference it checks the package
 digest, license text, member digest and path bytes. It compares all
 20 inline SVGs in order against the independently rebuilt player.
+For the translated database shape it verifies the reference archive
+and path digests, then compares all 54 moves and segments after the
+128-unit horizontal shift. Both paths must close every subpath.
+The geometry package is counted separately from the notice archives.
 Keep the resulting counts and `iconReviewRequired` list. Byte matches
 do not establish authorship or redistribution rights. A translated
 geometry reference still requires separate review. Missing inputs or
