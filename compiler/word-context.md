@@ -76,6 +76,10 @@ read lets that body return normally. The test compares all MEM1 bytes
 and register snapshots. This is a synthetic guest CPU discrepancy.
 The study does not establish a gameplay occurrence.
 
+This observation concerns the revision 37 research probe. The separate
+Dolphin Web release worktree adds the privilege check in the shared
+emitter at `a3d069d` and invalidates revision 37 code.
+
 The experimental compiler keeps the initial supervisor check. On a
 user-mode refusal where a GQR read precedes any MSR read, it uses
 Dolphin's interpreter through the first GQR read, with cumulative
@@ -250,6 +254,25 @@ short entry and interleaved register writes, existing 20-GPR publication,
 NPC, 41-cycle charge and subsequent XER, mode and `rfi` handling. Check
 the same privileged operations against the interpreter before attempting
 direct translation. First establish the long entry's removable CPU cost.
+
+### Synthetic restore boundary
+
+After `npm run check:compiler` and a matching revision 37
+`npm run build:browser-dispatch -- region-continue`, run
+`node test/rust-regions/restore-oracle.mjs`. The research example
+[plans each entry](region-optimizer/src/register_restore.rs) separately
+and [emits the prefix](wasm-emitter/src/register_restore.rs) for a
+synthetic host. It uses a shared RAM interval check, preserves holes
+between reads and transfers control to the interpreter for guest faults.
+
+Both floating-point flag modes and both scalar and SIMD emission
+contributed to 48 successful completions, 16 privilege exceptions,
+eight alignment exceptions and 192 clean refusals. The test checks
+guest state, budget and all MEM1 bytes. A distinct status witnesses
+the fallback boundary. The test does not execute the C++ fallback
+or exercise the original dispatcher. Keep the example out of the
+production worker until the integration and CPU questions above are
+resolved.
 
 ## Read-only reproduction
 
