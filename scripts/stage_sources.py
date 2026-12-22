@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 
@@ -40,6 +41,7 @@ GROUPS = {
     'replay': (
         'wasm-dolphin/src/upstream-discio-worker.js',
         'wasm-dolphin/src/wgpu-stale-present.js',
+        'wasm-dolphin/src/aot-region-module.js',
     ),
 }
 
@@ -127,10 +129,18 @@ def verify_staged(root, source):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('group', choices=[*GROUPS, 'check', 'verify'])
+    parser.add_argument('--emit', help='Return one freshly patched group member without staging files')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     source = Path(os.environ.get('DOLPHIN_SOURCE', root / 'vendor/wasm-dolphin')).resolve()
-    if args.group == 'check':
+    if args.emit is not None:
+        if args.emit not in {Path(path).name for path in GROUPS.get(args.group, ())}:
+            parser.error('Expected a file in the selected patch group')
+        with TemporaryDirectory() as temp:
+            scratch = Path(temp).resolve()
+            _stage(root, source, scratch, args.group)
+            sys.stdout.buffer.write((scratch / args.emit).read_bytes())
+    elif args.group == 'check':
         check_sources(root, source)
     elif args.group == 'verify':
         verify_staged(root, source)

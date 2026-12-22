@@ -23,7 +23,13 @@ const {loadAotCore, bigEndian, ORACLE_CODE:pc} = await upstream('tests/helpers/a
 const {PRODUCTION_DISABLE_MASK, loadOracleCore} = await upstream('tests/helpers/jit-oracle.mjs');
 const {asm} = await upstream('tests/aot-asm.mjs');
 const {regionHash} = await upstream('src/aot-plan.js');
-const {assembleRegion, claimEntries} = await upstream('src/aot-region-module.js');
+const {assembleRegion:reference, claimEntries} = await upstream('src/aot-region-module.js');
+const player = await import('../emulatorjs-build/dolphin-webgpu/devices/aot-region-module.js');
+function assembleRegion(owners, options) {
+  const result = player.assembleRegion(owners,options);
+  assert.deepEqual(result,reference(owners,options));
+  return result;
+}
 const {probeRelaxedMadd} = await upstream('src/relaxed-madd-probe.js');
 assert.equal(probeRelaxedMadd(), 'fused', 'The direct oracle needs fused relaxed SIMD');
 

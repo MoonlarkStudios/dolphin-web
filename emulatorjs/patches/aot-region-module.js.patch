@@ -1,0 +1,116 @@
+# wasm-dolphin/src/aot-region-module.js
+# SHA256 d94db9653c81c2dff73d5fa715118c21a5c5f0c00a39c2b1ade0095db8a5e340
+# Copy complete function bodies directly into the final module. Bound site checks.
+--- a/aot-region-module.js
++++ b/aot-region-module.js
+@@ -67,10 +67,4 @@
+ }
+
+-function ulebLength(v) {
+-  let n = 1;
+-  for (v >>>= 7; v; v >>>= 7) n++;
+-  return n;
+-}
+-
+ function name(out, s) {
+   const bytes = new TextEncoder().encode(s);
+@@ -385,4 +379,5 @@
+     const code = Uint8Array.from(f.code);
+     const offsets = new Set();
++    let pastSites = 0;
+     for (const r of f.relocs ?? []) {
+       if (r.kind === "hint") continue; // branch hints patch nothing (metadata.code.branch_hint below)
+@@ -390,5 +385,12 @@
+       // A site is a padded zero after the instruction it patches: call for a
+       // helper, return_call for a jump or a dispatch. Sites never overlap.
+-      for (const o of offsets) if (Math.abs(o - r.offset) < 5) throw new Error(`region: overlapping relocs at ${r.offset}`);
++      // A site beyond every previous end cannot overlap. For unordered
++      // input check all possible starts of an intersecting five-byte site.
++      if (r.offset < pastSites) {
++        for (let at = r.offset - 4; at <= r.offset + 4; at++) {
++          if (offsets.has(at)) throw new Error(`region: overlapping relocs at ${r.offset}`);
++        }
++      }
++      pastSites = Math.max(pastSites, r.offset + 5);
+       offsets.add(r.offset);
+       if (r.kind === "heap") {
+@@ -495,5 +497,16 @@
+   uleb(code, stub.length); append(stub);
+   const bodyAt = [];
+-  for (const b of bodies) { uleb(code, b.length); bodyAt.push(code.length); append(b); }
++  // Keep the patched bodies separate until the final copy. Heap metadata
++  // needs their exact positions, including variable-length size prefixes.
++  let codeLength = code.length;
++  const sizes = [];
++  for (const body of bodies) {
++    const size = [];
++    uleb(size, body.length);
++    sizes.push(size);
++    codeLength += size.length;
++    bodyAt.push(codeLength);
++    codeLength += body.length;
++  }
+   // Custom section "metadata.code.branch_hint" (wasm branch hinting, before
+   // the code section): per fragment, the `if` opcodes the core marked and
+@@ -543,6 +556,8 @@
+     section(out, 0, hints);
+   }
+-  const codeAt = out.length + 1 + ulebLength(code.length); // the section's id and size first
+-  section(out, 10, code);
++  out.push(10);
++  uleb(out, codeLength);
++  const codeAt = out.length;
++  const tail = [];
+
+   // Custom section "region-entries": every declared entry (u32 LE, sorted),
+@@ -552,5 +567,5 @@
+   name(custom, REGION_ENTRIES_SECTION);
+   for (const [pc] of sortedEntries) custom.push(pc & 0xff, (pc >>> 8) & 0xff, (pc >>> 16) & 0xff, (pc >>> 24) & 0xff);
+-  section(out, 0, custom);
++  section(tail, 0, custom);
+   if (fragmentEntries) {
+     const owners = [];
+@@ -560,5 +575,5 @@
+       owners.push(i & 0xff, (i >>> 8) & 0xff, (i >>> 16) & 0xff, (i >>> 24) & 0xff);
+     }
+-    section(out, 0, owners);
++    section(tail, 0, owners);
+   }
+   // Written whenever the bases are known, sites or not: a module of this
+@@ -572,5 +587,5 @@
+     name(tag, REGION_HEAP_SECTION);
+     for (const w of words) tag.push(w & 0xff, (w >>> 8) & 0xff, (w >>> 16) & 0xff, (w >>> 24) & 0xff);
+-    section(out, 0, tag);
++    section(tail, 0, tag);
+   }
+   const layouts = new Set(fragments.map((f) => (f.layout ?? 0) >>> 0));
+@@ -581,5 +596,5 @@
+     name(tag, REGION_LAYOUT_SECTION);
+     tag.push(layout & 0xff, (layout >>> 8) & 0xff, (layout >>> 16) & 0xff, (layout >>> 24) & 0xff);
+-    section(out, 0, tag);
++    section(tail, 0, tag);
+   }
+
+@@ -603,9 +618,18 @@
+     for (const b of sub(0, modName)) ns.push(b);
+     for (const b of sub(1, fnMap)) ns.push(b);
+-    section(out, 0, ns);
+-  }
+-
++    section(tail, 0, ns);
++  }
++
++  const bytes = new Uint8Array(codeAt + codeLength + tail.length);
++  bytes.set(out);
++  bytes.set(code, codeAt);
++  for (let i = 0; i < bodies.length; i++) {
++    const start = codeAt + bodyAt[i];
++    bytes.set(sizes[i], start - sizes[i].length);
++    bytes.set(bodies[i], start);
++  }
++  bytes.set(tail, codeAt + codeLength);
+   return {
+-    bytes: Uint8Array.from(out),
++    bytes,
+     layout,
+     entries: sortedEntries.map(([pc, fn]) => [pc, fn - FIRST]),
