@@ -172,6 +172,53 @@ Revisit scalar code when a larger region can retain more results
 across its outgoing edges. The [later paired-single comparison](native-paths.md#repeated-five-scene-comparison)
 measured 3.757×. Reaching 3× requires about 20.2% less thread CPU.
 
+## Arithmetic before a store
+
+**December 22.** The largest [previous B sequence](native-paths.md#experiment-choice)
+has its only store at the end. A prospective replacement could stop
+before it. Dolphin would retain the store, fault path and continuation.
+This would still require proving that the original instruction sees
+the correct register values at the boundary.
+
+The [Rust screen](region-optimizer/src/scalar_prefix.rs) removes only
+a contiguous suffix of non-updating stores from a maximal scalar run.
+The remaining body must end in arithmetic. Apply the same 64-word limit,
+nonzero bases, four-base guard budget, compatible displacements, local
+operands and minimum of two arithmetic operations as the prefix planner.
+The screen can count fused forms but cannot construct an executable plan
+for them. The direct emitter still rejects all four. No store participates
+in input or base counts for the read-only portion.
+
+Run the [existing scalar analysis](native-paths.md#reproduce) with
+`--scalar` after rebuilding the classifier. Read `scalar.windows` from
+each row. The two passes over the archived weighted five-pass captures
+produced identical reports. Require at least one overwritten arithmetic
+result and observed paired lane stores in each arithmetic instruction's
+retained success arm. Record missing bodies separately. No retained
+body in this screen had incomplete publication evidence.
+
+| Scene | Eligible spans | Unavailable | Confirmed | Owners | All | Interior | Before stores | With fused arithmetic |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 17 | 1 | 16 | 15 | 4.451% | 1.831% | 0 | 3.870% |
+| B | 32 | 8 | 24 | 19 | 3.999% | 3.513% | 2.474% | 3.030% |
+| C | 18 | 10 | 8 | 8 | 1.016% | 0.217% | 0.043% | 0 |
+| D | 10 | 5 | 5 | 5 | 0.532% | 0.367% | 0 | 0.381% |
+| E | 21 | 0 | 21 | 8 | 0.894% | 0.563% | 0.059% | 0 |
+
+Percentages charge each confirmed enclosing function once per column
+against all sampled browser thread CPU. Categories can overlap, even
+for separate spans in a single owner. Earlier matched block starts
+cannot prove execution reached an interior operation or its successful
+arm. The ordinary candidate rankings still refer to the earlier, wider
+screen. These captures predate the cumulative FIFO and paired-callee
+experiments. They cannot measure a change in current gameplay cost.
+
+The median whole-owner share is 1.016%. The part just before a store
+reaches 2.474% in B across two owners but at most 0.059% elsewhere.
+Keep B as a correctness case for future interior lowering. Defer
+specialized fused emission until an execution profile can attribute
+enough removable loads, stores and rounding work to these intervals.
+
 ## Reproduce
 
 Use the [private native-path inputs](native-paths.md#reproduce), frozen
