@@ -44,7 +44,7 @@ const GROWTH: usize = 64 * 18;
 const GUARDS: Pass = Pass::Compact(region_lowering::lower_guards);
 const REGISTERS: Pass = Pass::Compact(region_lowering::lower);
 const BRANCHES: Pass = Pass::Compact(region_lowering::lower_branches);
-const REPEAT: Pass = Pass::Expand(region_lowering::lower_repeat);
+const REPEAT: Pass = Pass::Repeat;
 const TABLES: Pass = Pass::Compact(region_lowering::lower_tables);
 
 /// Read once and publish each changed stage synchronously at the same
@@ -56,7 +56,13 @@ pub extern "C" fn batch_v1(code_length: usize, relocation_count: usize) -> u32 {
     run(
         code_length,
         relocation_count,
-        &[GUARDS, REGISTERS, BRANCHES, REPEAT, TABLES],
+        &[
+            GUARDS,
+            REGISTERS,
+            Pass::BranchesBeforeRepeat,
+            REPEAT,
+            TABLES,
+        ],
     )
 }
 
@@ -169,6 +175,8 @@ type Expand = fn(&[u8], &mut [u32], &mut [u8]) -> Option<region_lowering::Summar
 enum Pass {
     Compact(Compact),
     Expand(Expand),
+    BranchesBeforeRepeat,
+    Repeat,
 }
 
 fn run(code_length: usize, relocation_count: usize, passes: &[Pass]) -> u32 {
@@ -229,6 +237,7 @@ fn apply(
     scratch: &mut [u8],
 ) -> u32 {
     let mut changed = 0;
+    let mut skip_repeat = false;
     for (index, pass) in passes.iter().enumerate() {
         // Repeat can cross a storage tier. Preserve the standalone input
         // limit for tables even when the current buffer has room.
@@ -236,12 +245,26 @@ fn apply(
             break;
         }
         let code = &mut storage[..length];
+        // Only the immediately preceding complete branch scan can rule
+        // out a repeat. Standalone calls always run the full analysis.
+        let skip = core::mem::take(&mut skip_repeat);
         // Compact passes clear their own bitmap and commit in place.
         // An expansion may leave partial output on refusal. Only a complete
         // result can replace the current body. Both preserve sites on refusal.
         let result = match pass {
             Pass::Compact(compact) => compact(code, offsets, scratch),
             Pass::Expand(expand) => expand(code, offsets, scratch),
+            Pass::BranchesBeforeRepeat => {
+                let Some(scan) =
+                    region_lowering::lower_branches_before_repeat(code, offsets, scratch)
+                else {
+                    continue;
+                };
+                skip_repeat = !scan.may_repeat;
+                scan.summary
+            }
+            Pass::Repeat if skip => continue,
+            Pass::Repeat => region_lowering::lower_repeat(code, offsets, scratch),
         };
         let Some(summary) = result else {
             continue;
@@ -250,7 +273,7 @@ fn apply(
         let Some(output) = storage.get_mut(..length) else {
             return 0;
         };
-        if matches!(pass, Pass::Expand(_)) {
+        if matches!(pass, Pass::Expand(_) | Pass::Repeat) {
             output.copy_from_slice(&scratch[..length]);
         }
         send(output, offsets, summary);

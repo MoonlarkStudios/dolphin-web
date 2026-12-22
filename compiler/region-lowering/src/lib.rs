@@ -65,7 +65,10 @@ pub use labels::lower_forward;
 #[cfg(feature = "research")]
 pub use lanes::lower_lanes;
 pub use load_group::expression_loads;
-pub use lower::{Summary, lower, lower_branches, lower_guards, lower_tables};
+pub use lower::{
+    BranchScan, Summary, lower, lower_branches, lower_branches_before_repeat, lower_guards,
+    lower_tables,
+};
 pub use multi_entry::multi_entry;
 pub use paired::paired_slot;
 #[cfg(feature = "research")]

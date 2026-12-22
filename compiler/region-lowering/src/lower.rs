@@ -86,13 +86,40 @@ pub fn lower(code: &mut [u8], offsets: &mut [u32], scratch: &mut [u8]) -> Option
 /// It requires the pinned frame and exact dispatch labels. Decline when
 /// either successor can still require the original loop or FP guard.
 pub fn lower_branches(code: &mut [u8], offsets: &mut [u32], scratch: &mut [u8]) -> Option<Summary> {
+    lower_branches_before_repeat(code, offsets, scratch)?.summary
+}
+
+/// Results of a complete branch scan, including a scan that made no edits.
+pub struct BranchScan {
+    /// A publication is due only when the branch pass changed the body.
+    pub summary: Option<Summary>,
+    /// False rules out a repeat on this exact output. True requires the
+    /// full repeat pass, including all its control flow and site checks.
+    pub may_repeat: bool,
+}
+
+/// As [`lower_branches`], with a self-edge check for the next batch stage.
+/// On refusal keep the input and run the ordinary repeat pass.
+pub fn lower_branches_before_repeat(
+    code: &mut [u8],
+    offsets: &mut [u32],
+    scratch: &mut [u8],
+) -> Option<BranchScan> {
     let mut edits = Edits::new(scratch, code.len())?;
     let branches = Branches::scan(code, offsets, &mut edits)?;
-    Some(Summary {
-        probe_offset: branches.probe(),
-        redirected: branches.count(),
-        output_bytes: edits.apply(code, offsets, |bytes| branches.redirect(bytes))?,
-        ..Summary::default()
+    let summary = if branches.count() == 0 {
+        None
+    } else {
+        Some(Summary {
+            probe_offset: branches.probe(),
+            redirected: branches.count(),
+            output_bytes: edits.apply(code, offsets, |bytes| branches.redirect(bytes))?,
+            ..Summary::default()
+        })
+    };
+    Some(BranchScan {
+        summary,
+        may_repeat: branches.may_repeat,
     })
 }
 
