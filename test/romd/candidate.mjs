@@ -24,6 +24,7 @@ const display = action === 'display' || transition;
 const quality = action === 'quality' || display;
 const fallback = action === 'fallback';
 const unavailable = action === 'unavailable';
+const refuseWebGL = action === 'webgl-unavailable';
 const diagnostic = action === 'execution';
 const startup = action === 'resume-audio' || action === 'resume-audio-warm';
 const recover = action === 'resume' || action === 'reloads' || quality || startup;
@@ -128,7 +129,7 @@ async function lifecycle(page,session,sample,action) {
 async function run() {
   requireCheck(process.argv.length === 4 && (unavailable ? ['default','disabled'].includes(mode) :
     ['default','cpp'].includes(mode) && (['smoke','save','resume','reloads','switch'].includes(action) || quality || startup ||
-    ((diagnostic || fallback) && mode === 'default'))));
+    ((diagnostic || fallback || refuseWebGL) && mode === 'default'))));
   const root = realpathSync(env.ROMD_ROOT);
   const {urls} = json(join(root,'.data/dev/session.json'));
   const player = new URL(urls.player);
@@ -201,7 +202,7 @@ async function launch(page,root,player,path,dolphin,visit) {
     settings.dolphinRustEnabled === (mode === 'disabled' ? undefined : mode === 'default'));
   const fixture = {root,diagnostics:false,recover:visit ? visit.action === 'resume' : recover,
     fingerprint:env.QUAL_FINGERPRINT,titleId:visit?.titleId ?? env.QUAL_TITLE,timeoutMs:120000};
-  if (unavailable) {
+  if (unavailable || refuseWebGL) {
     let transferred = false;
     await page.route('**/*',route => {
       const r = route.request();
@@ -213,7 +214,7 @@ async function launch(page,root,player,path,dolphin,visit) {
       }
       return route.continue();
     });
-    await checkUnavailable(page,fixture,mode === 'disabled');
+    await checkUnavailable(page,fixture,mode === 'disabled' ? 'disabled' : action);
     requireCheck(!transferred);
     console.log(JSON.stringify({event:'unavailable',mode,transferred}));
     return;

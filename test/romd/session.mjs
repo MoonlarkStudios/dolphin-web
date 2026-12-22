@@ -221,14 +221,28 @@ async function titlePage(page,options,timeout) {
   return {demo,login,path};
 }
 
-export async function checkUnavailable(page,options,disabled) {
+export async function checkUnavailable(page,options,reason) {
   const timeout = options.timeoutMs ?? 120_000;
+  const refuseWebGL = reason === 'webgl-unavailable';
+  if (refuseWebGL) {
+    // Keep the constructor and WebGPU adapter available. Only context
+    // allocation fails, as it can under graphics resource pressure.
+    await page.addInitScript(() => {
+      const original = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(type,...args) {
+        return type === 'webgl2' ? null : original.call(this,type,...args);
+      };
+    });
+  }
   await titlePage(page,options,timeout);
   await stage('unsupported browser feedback',async () => {
-    if (!disabled && await page.evaluate(() => Boolean(navigator.gpu))) {
-      requireMatch(await page.evaluate(async () => !await navigator.gpu.requestAdapter()));
+    if (refuseWebGL || (reason === 'unavailable' && await page.evaluate(() => Boolean(navigator.gpu)))) {
+      const available = await page.evaluate(async () => Boolean(await navigator.gpu.requestAdapter()));
+      requireMatch(available === refuseWebGL);
       await page.getByRole('link',{name:'Play Now',exact:true}).click({timeout});
-      await page.getByText(/GameCube requires a working WebGPU adapter/).waitFor({timeout});
+      const message = refuseWebGL ? /GameCube requires a working WebGL 2 context/ :
+        /GameCube requires a working WebGPU adapter/;
+      await page.getByText(message).waitFor({timeout});
       return;
     }
     await page.getByText('GameCube requires the Dolphin core and an isolated browser with WebGPU and WebAssembly JSPI.',

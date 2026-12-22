@@ -218,6 +218,7 @@ node test/romd/candidate.mjs default execution
 node test/romd/candidate.mjs default fallback
 ROMD_IMAGE_PORT="$disabled_port" node test/romd/candidate.mjs disabled unavailable
 DOLPHIN_LINUX_GPU=0 node test/romd/candidate.mjs default unavailable
+node test/romd/candidate.mjs default webgl-unavailable
 ```
 
 Execution verifies two original modules and instruments only their
@@ -226,8 +227,10 @@ entries independently. The other counters distinguish cold paths,
 interpreter use and original fallback. Atomic markers perturb generated
 code. Fallback blocks only the batch worker and requires C++ gameplay
 with one reported compiler failure. Unavailable requires either the
-disabled player or a browser actually missing WebGPU or an adapter. It
-rejects grant and runtime requests. Linux GPU mode uses the flags in
+disabled player or a browser actually missing WebGPU or an adapter.
+The separate `webgl-unavailable` check requires a working adapter and
+simulates a null WebGL 2 context with the constructor still present.
+Both checks reject grant and runtime requests. Linux GPU mode uses the flags in
 [chromium.mjs](../chromium.mjs), including WebGPU overrides. Qualify
 ordinary browser settings on real clients separately.
 
