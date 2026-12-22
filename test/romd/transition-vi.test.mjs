@@ -44,8 +44,19 @@ function fixture() {
     state.head = (state.head + 1) >>> 0;
     state.ms = 90_000;
   }
-  return {window,document,state,core,begin:() => window.beginTransitionVi(core),publish};
+  return {window,document,state,core,begin:options => window.beginTransitionVi(core,options),publish};
 }
+
+test('the 45-second Resume sample has a separate timeout beyond the passive window',() => {
+  const {state,begin,publish} = fixture();
+  const sample = begin({resume:true});
+  assert.equal(state.timeout,60_000);
+  publish(0);
+  publish(1,{at:origin+105_005});
+  state.ms = 105_100;
+  assert.equal(sample.finish().fields.length,2);
+  assert.equal(state.enabled,0);
+});
 
 test('transition VI reads the existing generation across ring and u32 head wrap',() => {
   const {state,begin,publish} = fixture();

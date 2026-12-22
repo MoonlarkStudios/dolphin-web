@@ -188,8 +188,47 @@ tracing, the second slot restore and saving on exit. Compare gaps,
 lead time, launch and preparation alongside completed warm passes.
 Keep the acknowledgement and first-output intervals separate.
 
-On Linux the hardware controller can additionally constrain a quality
-run. Display diagnostics accept only the unloaded reference profile.
+### Translation pacing after Resume
+
+Use the same isolated Resume profile and packaged player as above.
+Start a fresh process for each arm, then reverse the order. Repeat
+on the C++ image with the matching port and `cpp` mode. Leave transition
+profiling variables unset.
+
+```sh
+node test/romd/candidate.mjs default resume-unpaced
+node test/romd/candidate.mjs default resume-paced
+```
+
+Both actions intercept the same two verified modules in memory. Only
+the paced arm enables the existing [translation pacer](../audio-restore.md#translation-pacing).
+It must actually wait. If the pacing request has no effect, keep the
+unexposed record for diagnosis and exclude the failed run from comparisons.
+Scratch warming still stops on Resume. Neither
+action loads the slot a second time, sends input or saves on exit.
+Keep these diagnostics separate from release acceptance.
+
+The passive observation starts at the first applied restore. The
+presenter's messages confirm output without an extra CPU wait. Compare
+`exposure`, preparation time and admitted modules alongside `windows`
+(0–5, 5–15, 15–45 seconds) and `total` (0–45 seconds). Look for
+interruptions displaced into later windows. Audio gaps use scheduled
+Web Audio buffers. Fresh picture tags and valid guest video outputs
+(VI) use browser time. The reported `audioMs` and `wallMs` include
+polling overshoot, which the fixed windows exclude. `viSpeedPercent`
+uses guest ticks between the first and last valid outputs in each
+window. Check `firstViMs`, `viSpanMs` and `guestMs` for missing time
+at either edge. A silent buffer still covers scheduled time. Check
+`firstSignalMs` for the first overlapping signal-bearing buffer and
+the lead percentiles for how far ahead buffers were queued. A buffer
+straddling acknowledgement can count before listener gain returns.
+These measurements cannot establish physical display timing, the first
+audible sample or speaker output.
+
+### Constrained playback
+
+On Linux the hardware controller can constrain a quality run or either
+pacing arm. Display and transition actions require the unloaded reference profile.
 Use distinct physical cores, one logical CPU per core.
 Check topology first. The following mask is an example for this test host.
 

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Serialized by Playwright only for the transition diagnostic. Both ends
-// use the existing gameplay snapshots. Do not arm capture or fence the CPU.
+// Serialized by Playwright for transition and first-restore diagnostics.
+// Do not arm capture or fence the CPU.
 export function installTransitionVi() {
-  window.beginTransitionVi = core => {
-    const capacity = 8192, timeoutMs = 45_000;
+  window.beginTransitionVi = (core,{resume = false} = {}) => {
+    const capacity = 8192, timeoutMs = resume ? 60_000 : 45_000;
     const now = () => performance.timeOrigin + performance.now();
     const ptr = core._DolphinWeb_HarnessViRing() >>> 0;
     const buffer = core.HEAPU8.buffer;

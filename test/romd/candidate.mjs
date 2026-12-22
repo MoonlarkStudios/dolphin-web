@@ -11,6 +11,7 @@ import {beginResumeAudio,observePlayback,playback,windowCount} from './playback.
 import {failureSignal} from '../endurance.mjs';
 import {installExecutionMarkers,readExecutionMarkers} from './execution.mjs';
 import {installProbe} from './probe.mjs';
+import {installPacing,pacingExposure,verifyPacingSample} from './pacing.mjs';
 import {verifiedReport} from './diagnostics.mjs';
 import {profiles,withHardware} from '../qualification/hardware/index.mjs';
 
@@ -26,7 +27,9 @@ const fallback = action === 'fallback';
 const unavailable = action === 'unavailable';
 const refuseWebGL = action === 'webgl-unavailable';
 const diagnostic = action === 'execution';
-const startup = action === 'resume-audio' || action === 'resume-audio-warm';
+const pacing = action === 'resume-paced' || action === 'resume-unpaced';
+const paced = action === 'resume-paced';
+const startup = action === 'resume-audio' || action === 'resume-audio-warm' || pacing;
 const recover = action === 'resume' || action === 'reloads' || quality || startup;
 const env = process.env;
 const warm = action === 'resume-audio-warm' || env.ROMD_TRANSITION_PROFILE === 'compile-warm';
@@ -241,7 +244,13 @@ async function launch(page,root,player,path,dolphin,visit) {
   if (transition) requireCheck(count === 4);
   let profiler, finishLookup, identify, verifyWarmup;
   let verifyAck;
-  if (startup) {
+  if (pacing) {
+    step = 'translation pacing probe';
+    // Use the existing presentation messages for first output instead of
+    // asking openRomd to fence the CPU inside the passive interval.
+    fixture.diagnostics = true;
+    verifyAck = await installPacing(page,player.origin,dolphin.version,(await response.json()).files,paced);
+  } else if (startup) {
     step = 'first restore acknowledgement';
     await page.addInitScript({content:'window.captureResume = ' + beginResumeAudio.toString()});
     verifyAck = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
@@ -298,6 +307,15 @@ async function launch(page,root,player,path,dolphin,visit) {
   const launchMs = Math.round(performance.now()-started);
   const {frame} = session;
   if (compile) await frame.evaluate(beginResumeAudio);
+  let passive;
+  if (pacing) {
+    step = 'passive Resume observation';
+    const pending = await frame.waitForFunction(() => window.finishPacing(),null,
+      {polling:100,timeout:60000});
+    try { passive = await pending.jsonValue(); }
+    finally { await pending.dispose(); }
+    verifyPacingSample(passive);
+  }
   step = 'region preparation';
   await frame.waitForFunction(() => {
     const r = window.EJS_emulator.Module.dolphinRegions?.();
@@ -315,7 +333,7 @@ async function launch(page,root,player,path,dolphin,visit) {
   });
   const first = await sample();
   page.off('response',observed);
-  if (compile || startup) {
+  if (compile || (startup && !pacing)) {
     step = 'Resume audio coverage';
     const pending = await frame.waitForFunction(() => window.finishResumeAudio(),null,
       {polling:100,timeout:10000});
@@ -353,6 +371,18 @@ async function launch(page,root,player,path,dolphin,visit) {
   if (startup) {
     verifyAck();
     requireCheck(first.restored);
+    if (pacing) {
+      step = 'translation pacing exposure';
+      const observation = await frame.evaluate(() => {
+        const core = window.EJS_emulator.Module;
+        return {requested:core.dolphinPaceTranslation,metrics:core.dolphinRegions().translationPacing};
+      });
+      await session.quit({save:false});
+      const exposure = pacingExposure(paced,observation);
+      console.log(JSON.stringify({event:'resume',...diagnosticLabel,anchor:'applied',exposure,...passive}));
+      requireCheck(exposure.exposed === paced);
+      return;
+    }
     await session.quit({save:false});
     return;
   }
