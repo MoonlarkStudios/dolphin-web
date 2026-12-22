@@ -2,7 +2,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readRegion, readSites, retained, summarizeSites, walkSites} from './desktop/machine/fallback-census.mjs';
+import {readRegion, readSites, replaceRegionBody, retained, summarizeSites, walkSites} from './desktop/machine/fallback-census.mjs';
 
 const owner = 'r00000004_f00000004';
 const head = [0,2,64,3,64,2,64,2,64,2,64,11];
@@ -25,6 +25,28 @@ function fixture() {
   const digest = createHash('sha256').update(bytes).digest('hex');
   return {bytes, body:{name:owner, index:5, wasmBytes:code.length, digest, ms:10}};
 }
+
+test('compile-only replacement preserves sibling bodies, names and branch direction across LEB widths', () => {
+  const {bytes,body} = fixture();
+  const source = readRegion(bytes), old = source.bodies.get(body.index);
+  const [[at,likely]] = old.hints;
+  assert.deepEqual(replaceRegionBody(bytes,body.index,old),Buffer.from(bytes));
+  const code = Buffer.concat([old.code.subarray(0,at),Buffer.alloc(130,1),old.code.subarray(at)]);
+  const hints = new Map([[at+130,likely]]);
+  const result = readRegion(replaceRegionBody(bytes,body.index,{code,hints}));
+  assert.deepEqual(result.names,source.names);
+  assert.deepEqual(result.entries,source.entries);
+  for (const [index,original] of source.bodies) {
+    const target = result.bodies.get(index);
+    assert.deepEqual(target.code,index === body.index ? code : Buffer.from(original.code));
+    assert.deepEqual(target.hints,index === body.index ? hints : original.hints);
+  }
+  for (const invalid of [new Map(),old.hints,new Map([[at+130,!likely]]),new Map([[at+131,likely]])])
+    assert.throws(() => replaceRegionBody(bytes,body.index,{code,hints:invalid}));
+  assert.throws(() => replaceRegionBody(bytes,body.index,{code:code.subarray(0,-1),hints}));
+  assert.throws(() => replaceRegionBody(bytes,body.index,{code,hints:new Map([[at+130,1]])}));
+  assert.throws(() => replaceRegionBody(bytes,1000,old));
+});
 
 test('retained code must agree on digest, identity, length and every call target', () => {
   const {bytes, body} = fixture();

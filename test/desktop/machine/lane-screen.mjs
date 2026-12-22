@@ -2,10 +2,10 @@
 // Offline screen of sampled owners in the weighted five-pass capture.
 // A static pair neither establishes a fast-arm hit nor isolates its CPU.
 import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {readRegion,walkSites} from './fallback-census.mjs';
+import {readRegion,replaceRegionBody,walkSites} from './fallback-census.mjs';
 import {blockReports,placementBlocks} from './placement-blocks.mjs';
 
 function check(ok) {
@@ -107,8 +107,84 @@ function screen(control,probe) {
   return {scene,sampled:bodies.length,...laneCosts(rows,guest.thread.all.cpuMs)};
 }
 
+// Compare one high-CPU owner before and after changing only its paired
+// stores. The retained module is already linked. No guest code executes.
+// Keep both module copies and all machine-code traces private.
+async function laneCode(control,excluded,out,worker,engine) {
+  const {machineChrome} = await import('../../rust-regions/machine-chrome.mjs');
+  const {readSelection} = await import('./compare.mjs');
+  const {allocation} = await import('./fallback-counts.mjs');
+  const bodies = control.profile.bodies;
+  for (const [i,body] of bodies.slice(0,100).entries()) {
+    if (body.entries.includes(excluded)) continue;
+    const path = join(control.folder,body.digest+'.wasm');
+    const input = readFileSync(path);
+    check(createHash('sha256').update(input).digest('hex') === body.digest);
+    const mod = readRegion(input);
+    const old = mod.bodies.get(body.index);
+    check(mod.names.get(body.index) === body.name && old?.code.length === body.wasmBytes);
+    const {scratch,scalar} = laneSites(old,mod.imports);
+    if (!scratch && !scalar) continue;
+    const relocs = [...old.hints.keys()].map(offset => ({offset,kind:'hint'}));
+    const {fragment,stats} = worker.run({code:old.code,relocs});
+    if (!stats) continue;
+    check(stats.lanes === scratch+scalar && replaceRegionBody(input,body.index,old).equals(input));
+    const hints = new Map(fragment.relocs.map(({offset},i) => [offset,old.hints.get(relocs[i].offset)]));
+    const output = replaceRegionBody(input,body.index,{code:fragment.code,hints});
+    const candidate = join(out,'lane.wasm');
+    writeFileSync(candidate,output,{flag:'wx',mode:0o600});
+    async function report(file,info,key) {
+      const dir = join(out,key);
+      await machineChrome(file,info.index,dir,{noInline:true});
+      const {evidence,text} = readSelection({browser:control.row.result.browser},info,dir);
+      check(evidence.noInline && typeof evidence.jsVersion === 'string' && evidence.jsVersion.length > 0);
+      engine.jsVersion ??= evidence.jsVersion;
+      check(evidence.jsVersion === engine.jsVersion);
+      let scalar = 0;
+      const {counts} = allocation(text,new Set(mod.entries),() => ++scalar);
+      const splats = (text.match(/\bX64FSplat\b/g) ?? []).length;
+      const {spills,reloads} = counts.stackMoves;
+      return {instructionBytes:evidence.instructionBytes,operations:counts.control.instructions,
+        stores:counts.stateLike.fprWrites,scalar,splats,spills,reloads};
+    }
+    const before = await report(path,body,'before');
+    const after = await report(candidate,{...body,wasmBytes:fragment.code.length,
+      digest:createHash('sha256').update(output).digest('hex')},'after');
+    return {scene:control.row.scene,rank:i+1,pairs:stats.lanes,before,after};
+  }
+  throw Error('No eligible retained FPR stores');
+}
+
+async function compareCode([reference,dir,out]) {
+  const {verifiedStudy} = await import('../../rust-regions/placement-study.mjs');
+  const {matchReference} = await import('../../rust-regions/placement-match.mjs');
+  const {selectPublicPair} = await import('../../rust-regions/public-pair-selection.mjs');
+  const {RegionWorker} = await import('../../rust-regions/lower.js');
+  const {researchWorkerPath} = await import('../../rust-regions/routes.mjs');
+  const bytes = readFileSync(researchWorkerPath);
+  const worker = new RegionWorker(new WebAssembly.Module(bytes),'lanes');
+  const engine = {workerSha256:createHash('sha256').update(bytes).digest('hex')};
+  const history = verifiedStudy(reference);
+  mkdirSync(out,{mode:0o700});
+  let stamp;
+  const summaries = [];
+  for (const scene of 'ABCDE') {
+    const ref = matchReference(history,reference,scene,true);
+    const result = selectPublicPair(dir,scene,ref,stamp);
+    stamp = result.stamp;
+    const folder = join(out,scene);
+    mkdirSync(folder,{mode:0o700});
+    summaries.push(await laneCode(result.control,result.recipe.entry,folder,worker,engine));
+  }
+  writeFileSync(join(out,'identity.json'),JSON.stringify(engine),{flag:'wx',mode:0o600});
+  for (const summary of summaries) console.log(JSON.stringify(summary));
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
-  if (!args.length || args.length > 2) throw Error('Expected PLACED_D_DIR [SCENE]');
-  for (const report of blockReports(args,screen)) console.log(JSON.stringify(report));
+  if (args[0] === '--code' && args.length === 4) await compareCode(args.slice(1));
+  else {
+    if (!args.length || args.length > 2) throw Error('Expected PLACED_D_DIR [SCENE] or --code REFERENCE PLACED_D_DIR NEW_OUT');
+    for (const report of blockReports(args,screen)) console.log(JSON.stringify(report));
+  }
 }

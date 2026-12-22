@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Read-only analysis of retained modules and separate block counters.
+// Offline analysis of retained modules and separate block counters.
 // Never instantiate input or put identifiers, words or traces in the report.
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -144,6 +144,76 @@ export function readRegion(bytes) {
   }
   requireShape(!hints.more());
   return {imports, names, entries:Uint32Array.from(entries), bodies, inner};
+}
+
+// Produce a separate, compile-only diagnostic module. All imports,
+// entries, sibling bodies and names stay unchanged. Only a complete
+// replacement and the moved branch hints for this function can differ.
+export function replaceRegionBody(bytes,index,{code,hints}) {
+  const original = readRegion(bytes);
+  const prior = original.bodies.get(index);
+  requireShape(prior && code instanceof Uint8Array && hints instanceof Map &&
+    prior.hints.size === hints.size);
+  const moves = [...hints];
+  let next = 0;
+  for (const [old,likely] of prior.hints) {
+    const [offset,flag] = moves[next++];
+    requireShape(flag === likely && code[offset] === prior.code[old]);
+  }
+
+  function uint(n) {
+    requireShape(Number.isSafeInteger(n) && n >= 0 && n <= 0xffffffff);
+    const parts = [];
+    do {
+      parts.push((n & 127) | (n >= 128 ? 128 : 0));
+      n >>>= 7;
+    } while (n);
+    return Uint8Array.from(parts);
+  }
+  const vector = data => [uint(data.length),data];
+  const input = reader(bytes);
+  const chunks = [input.take(8)];
+  while (input.more()) {
+    const start = input.position();
+    const kind = input.byte(), payload = input.vector(), r = reader(payload);
+    const id = kind || r.name();
+    if (id !== 10 && id !== 'metadata.code.branch_hint') {
+      chunks.push(bytes.subarray(start,input.position()));
+      continue;
+    }
+    const size = r.uint();
+    const fields = [payload.subarray(0,r.position())];
+    for (let i = 0; i < size; ++i) {
+      const at = r.position();
+      if (id === 10) {
+        r.vector();
+        if (original.imports.length+i === index) {
+          fields.push(...vector(code));
+          continue;
+        }
+      } else {
+        const owner = r.uint(), length = r.uint();
+        for (let j = 0; j < length; ++j) {
+          r.uint();
+          r.take(2);
+        }
+        if (owner === index) {
+          fields.push(uint(owner),uint(length));
+          for (const [offset,likely] of hints) fields.push(uint(offset),Uint8Array.of(1,Number(likely)));
+          continue;
+        }
+      }
+      fields.push(payload.subarray(at,r.position()));
+    }
+    requireShape(!r.more());
+    chunks.push(Uint8Array.of(kind),...vector(Buffer.concat(fields)));
+  }
+  const result = Buffer.concat(chunks);
+  const checked = readRegion(result);
+  const body = checked.bodies.get(index);
+  requireShape(body.code.equals(code) && body.hints.size === hints.size &&
+    moves.every(([offset,likely]) => body.hints.get(offset) === likely));
+  return result;
 }
 
 // Skip complete immediates before looking for a call or a condition.
