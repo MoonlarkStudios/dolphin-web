@@ -137,6 +137,25 @@ fn all_registers_must_match_their_actual_slot() {
 }
 
 #[test]
+fn load_and_add_patterns_cross_every_history_boundary() {
+    let add = &[0x20, 0, 0x41, 1, 0x41, 0, 0x6a, 0x21, 8, 0x1a][..];
+    for padding in 0..16 {
+        let nops = &[1; 16][..padding];
+        let mut code = [HEADER, nops, READ, add, END].concat();
+        let result = lower(&mut code, &mut [], &mut [0; 8]).unwrap();
+        assert_eq!((result.removed_loads, result.folded_adds), (1, 1));
+        assert_eq!(
+            &code[..result.output_bytes],
+            [HEADER, nops, WRITE, END].concat()
+        );
+
+        // A no-op between the assignment and drop breaks the match.
+        let mut broken = [HEADER, nops, &add[..9], &[1, 0x1a], END].concat();
+        assert_eq!(lower(&mut broken, &mut [], &mut [0; 8]), None);
+    }
+}
+
+#[test]
 fn keep_the_nonzero_operand_and_observe_source_aliases() {
     for (left, right, expected) in [
         ([0x20, 8], [0x41, 0], &[0x20, 8][..]),
