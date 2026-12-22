@@ -10,7 +10,7 @@ import {allocation} from '../desktop/machine/fallback-counts.mjs';
 import {readRegion} from '../desktop/machine/fallback-census.mjs';
 import {blockReports,placementBlocks} from '../desktop/machine/placement-blocks.mjs';
 import {verifyRow} from '../desktop/machine/placement-replay.mjs';
-import {scalarCoverage} from '../desktop/machine/scalar-coverage.mjs';
+import {runExposure,scalarCoverage,scalarRunCoverage} from '../desktop/machine/scalar-coverage.mjs';
 import {scalarClassifier,scalarCosts,scalarExposure} from '../desktop/machine/scalar-spans.mjs';
 import {readWords} from './direct-oracle.mjs';
 import {machineChrome} from './machine-chrome.mjs';
@@ -20,8 +20,8 @@ import {BatchPipeline} from './pipeline.js';
 import {matchReference} from './placement-match.mjs';
 import {verifiedStudy} from './placement-study.mjs';
 import {directWorkerPath} from './routes.mjs';
-import {contiguousSource,localCalls} from './replay-source.mjs';
-import {scalarBinder,scalarEmitter} from './scalar-prefix.js';
+import {contiguousSource,localCalls,verifyPacket} from './replay-source.mjs';
+import {scalarBinder,scalarEmitter,scalarRunBinder,scalarRunEmitter} from './scalar-prefix.js';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 function check(ok,phase) {
@@ -70,11 +70,12 @@ export function scalarSelection(bodies,candidates) {
   return {pending:[...pending.values()],overLimit,unretained};
 }
 
-function captures([study,dir,original,multi,scene],worker,leadingOnly) {
+function captures([study,dir,original,multi,scene],worker,mode) {
   const ledger = verifiedStudy(study);
   const player = analysisHeap();
   const batch = readFileSync(directWorkerPath), lowering = new WebAssembly.Module(batch);
-  const classify = scalarClassifier(), emit = scalarEmitter(worker);
+  const classify = scalarClassifier(), runs = mode === 'runs';
+  const emit = runs ? scalarRunEmitter(worker) : scalarEmitter(worker);
   const args = scene === undefined ? [dir,original,multi] : [dir,scene,original,multi];
   return blockReports(args,(control,probe,prior,counters) => {
     const key = control.row.scene;
@@ -84,39 +85,37 @@ function captures([study,dir,original,multi,scene],worker,leadingOnly) {
     checkModules(control);
     const {rows} = placementBlocks(control,probe,prior,counters);
     let selection;
-    if (leadingOnly) {
+    if (mode === 'leading') {
       let leading;
       scalarCosts(rows,classify,[],undefined,c => { leading = c; });
       check(leading && !leading.span.start,'selection');
       selection = {candidates:[leading]};
-    } else selection = scalarCoverage(rows,classify,emit);
+    } else selection = (runs ? scalarRunCoverage : scalarCoverage)(rows,classify,emit);
     const {pending,overLimit,unretained} = scalarSelection(control.profile.bodies,selection.candidates);
     // Release the large profile and transfer records before the next scene.
     for (const owner of pending) {
       const group = owner.target.name.slice(0,10);
       owner.roster = probe.profile.bodies.filter(b => b.name.startsWith(group));
+      owner.lengths = probe.profile.bodies[owner.target.id].lengths;
     }
-    const report = {scene:key,...selection.report,overLimit:scalarExposure(overLimit),
-      unretained:scalarExposure(unretained)};
-    return {report,pending,lowering,player,folder:control.folder,browser:control.row.result.browser};
+    const report = {scene:key,...selection.report};
+    const capture = {report,pending,lowering,player,folder:control.folder,browser:control.row.result.browser};
+    if (runs) return {...capture,overLimit,unretained,selection};
+    report.overLimit = scalarExposure(overLimit);
+    report.unretained = scalarExposure(unretained);
+    return capture;
   },true);
 }
 
 // Translate and check one exact owner once. Each eligible label then
 // gets an independent substitution into the same immutable control.
-async function rebuild({target,roster},{folder,lowering,player},{core,worker,translate,identity,
+async function rebuild({target,roster,lengths},{folder,lowering,player},{core,worker,translate,identity,
     regionHash,claimEntries,assembleRegion,coreAssembleOptions,patchRegionHeap}) {
   const words = contiguousSource(target);
   const {entry,digest} = target;
   const job = await translate(words,{entry});
   check(job.fragment && same(job.fragment.entries,target.entries) && job.packet,'translation');
-  const seen = [];
-  for (let at=8;at < job.packet.length;) {
-    const count = job.packet[at+4];
-    at += 5;
-    for (let i=0;i<count;++i,at+=12) seen.push([job.packet[at],job.packet[at+1]]);
-  }
-  check(same(seen,target.ops),'analyzer');
+  verifyPacket(job.packet,{...target,lengths});
   const host = {identity,regionHash,readWords:(at,n) => readWords(core,at,n)};
   const [owner] = claimEntries([job.fragment]);
   const final = new BatchPipeline(lowering).lower(owner);
@@ -133,9 +132,32 @@ async function rebuild({target,roster},{folder,lowering,player},{core,worker,tra
     return unit;
   };
   const before = assembleOne(final);
-  function compileEntry({row,span}) {
+  function entryOf(row) {
     const pc = target.entries[row.ordinal];
     check(same(row.words,words.slice((pc-entry)/4,(pc-entry)/4+row.words.length)),'entry words');
+    return pc;
+  }
+  function compileRun({row,span}) {
+    const pc = entryOf(row);
+    const bind = scalarRunBinder(worker,host,pc,lowering,span.start,span.length);
+    const compile = bind(job,words);
+    if (!compile) return {refusal:'capture'};
+    const original = compile(owner);
+    if (!original) return {refusal:'original'};
+    const direct = compile(owner,final);
+    if (!direct) return {refusal:'batch'};
+    const {fragment,start,hot,fallback,resume} = direct;
+    check(start < hot && hot < fallback && fallback < resume && resume <= fragment.code.length,'run bounds');
+    check(hot-start === original.hot-original.start &&
+      same(fragment.code.slice(start,fallback),original.fragment.code.slice(original.start,original.fallback)),
+      'direct run parity');
+    const after = assembleOne(fragment);
+    check(same(before.entries,after.entries),'run ownership');
+    return {before,after,metrics:{control:final.code.length,candidate:fragment.code.length,
+      moduleGrowth:after.bytes.length-before.bytes.length}};
+  }
+  function compileEntry({row,span}) {
+    const pc = entryOf(row);
     const compile = scalarBinder(worker,host,pc,lowering)(job,words);
     check(compile,'capture');
     const raw = compile(owner);
@@ -157,13 +179,13 @@ async function rebuild({target,roster},{folder,lowering,player},{core,worker,tra
       combinedModuleGrowth:grouped.bytes.length-before.bytes.length};
     return {metrics,before,after,grouped};
   }
-  return {compileEntry,tables};
+  return {compileEntry,compileRun,tables};
 }
 
 export async function replayScalar(args,context) {
   const [,,,,scene,out] = args;
   check(/^[A-E]$/.test(scene),'scene');
-  const [capture] = captures(args,context.worker,true);
+  const [capture] = captures(args,context.worker,'leading');
   const [owner] = capture.pending;
   check(owner,'retained owner');
   const {compileEntry} = await rebuild(owner,capture,context);
@@ -182,7 +204,7 @@ export async function replayScalar(args,context) {
 
 export async function replayScalarCoverage(args,context) {
   const results = [];
-  for (const capture of captures(args,context.worker,false)) {
+  for (const capture of captures(args,context.worker,'coverage')) {
     const {report,pending} = capture;
     const original = [], batch = [], assembled = [], sizes = [];
     const verifiedTableSites = {fres:0,frsqrte:0};
@@ -207,6 +229,94 @@ export async function replayScalarCoverage(args,context) {
     results.push({...report,verifiedTableSites,originalRefused:scalarExposure(original),batchRefused:scalarExposure(batch),
       assembled:scalarExposure(assembled),moduleGrowth:range('moduleGrowth'),
       combinedModuleGrowth:range('combinedModuleGrowth')});
+  }
+  return results;
+}
+
+// A claimed owner can omit unvisited addresses or extend backwards.
+// Exclude these owners from replay. The source reader
+// still checks alignment, repeated words and MEM1 bounds independently.
+export function completeScalarSource({entry,ops}) {
+  const pcs = new Set(ops.map(([pc]) => pc));
+  return pcs.size > 0 && Array.from({length:pcs.size},(_,i) => entry+4*i).every(pc => pcs.has(pc));
+}
+
+function describeRun(item) {
+  if (!item) return null;
+  const {row:{percent,visits},span,modes,metrics} = item;
+  const {length,math,loads,inputs,outputs,fused,overwrittenMath,forwarded} = span;
+  return {modes,interior:span.start > 0,percent,visits,length,math,loads,inputs,outputs,fused,
+    overwrittenMath,forwarded,...metrics};
+}
+
+// Rank by projected superseded arithmetic results, then arithmetic volume.
+// Never multiply the enclosing function's sampled CPU by those counts.
+function stronger(a,b) {
+  return !b || (a.span.overwrittenMath*a.row.visits-b.span.overwrittenMath*b.row.visits ||
+    a.span.math*a.row.visits-b.span.math*b.row.visits) > 0;
+}
+
+export function runSummary(groups,mode) {
+  const fields = {};
+  for (const [key,items] of Object.entries(groups))
+    fields[key] = runExposure(items.filter(x => x.modes.includes(mode)));
+  const {candidates,overLimit,unretained,incomplete,capture,original,batch,assembled} = fields;
+  check([overLimit,unretained,incomplete,capture,original,batch,assembled].reduce((n,x) => n+x.spans,0) ===
+    candidates.spans,'run accounting');
+  const accepted = groups.assembled.filter(x => x.modes.includes(mode));
+  const leading = items => describeRun(items.reduce((best,x) => stronger(x,best) ? x : best,null));
+  const fused = accepted.filter(x => x.span.fused);
+  const growth = accepted.map(x => x.metrics.moduleGrowth);
+  return {...fields,interior:runExposure(accepted.filter(x => x.span.start > 0)),
+    fourOrMore:runExposure(accepted.filter(x => x.span.math >= 4)),withFused:runExposure(fused),
+    moduleGrowth:growth.length ? [Math.min(...growth),Math.max(...growth)] : null,
+    leading:leading(accepted),leadingFused:leading(fused)};
+}
+
+// Each candidate changes exactly one span in an otherwise identical
+// five-pass owner. The two screens can overlap and must never be summed.
+// Trace the leading assembled run in the selected scene. Use B by
+// default because it had the largest projected volume of overwrites.
+export async function replayScalarRuns(args,context) {
+  const results = [];
+  const trace = context.output && (args[4] ?? 'B');
+  check([4,5].includes(args.length),'run arguments');
+  for (const capture of captures(args,context.worker,'runs')) {
+    const {report,pending,selection,overLimit,unretained} = capture;
+    const groups = {candidates:selection.candidates,emitterRefused:selection.refused,overLimit,
+      unretained,incomplete:[],capture:[],original:[],batch:[],assembled:[]};
+    const verifiedTableSites = {fres:0,frsqrte:0};
+    let leading;
+    for (const owner of pending) {
+      if (!completeScalarSource(owner.target)) {
+        groups.incomplete.push(...owner.items);
+        continue;
+      }
+      const {compileRun,tables} = await rebuild(owner,capture,context);
+      verifiedTableSites.fres += tables.fres;
+      verifiedTableSites.frsqrte += tables.frsqrte;
+      for (const item of owner.items) {
+        const {refusal,before,after,metrics} = compileRun(item);
+        if (refusal) groups[refusal].push(item);
+        else {
+          const result = {...item,metrics};
+          groups.assembled.push(result);
+          if (report.scene === trace && stronger(result,leading?.item))
+            leading = {item:result,before:before.bytes,after:after.bytes};
+        }
+      }
+    }
+    const result = {...report,verifiedTableSites,runs:runSummary(groups,'runs'),
+      arithmetic:runSummary(groups,'arithmetic')};
+    if (report.scene === trace) {
+      check(leading,'assembled trace');
+      const {output} = context;
+      mkdirSync(output,{mode:0o700});
+      result.trace = {selection:describeRun(leading.item),
+        before:await inspect(output,'control',capture.browser,leading.before),
+        after:await inspect(output,'candidate',capture.browser,leading.after)};
+    }
+    results.push(result);
   }
   return results;
 }

@@ -55,6 +55,8 @@ const lab = new WebAssembly.Module(readFileSync(new URL('../paired_worker.wasm',
 const callRegion = new WebAssembly.Module(readFileSync(new URL('call_region.wasm', worker)));
 const save = new WebAssembly.Module(readFileSync(new URL('register_save.wasm', worker)));
 const wordReturn = new WebAssembly.Module(readFileSync(new URL('word_return.wasm', worker)));
+const scalarRun = () => new WebAssembly.Module(readFileSync(new URL(
+  '../../compiler/target/research/wasm32-unknown-unknown/release/examples/scalar_prefix.wasm',import.meta.url)));
 const compile = analysisCompiler(analysis);
 assert.equal(probeRelaxedMadd(), 'fused');
 const core = await loadAotCore(pathToFileURL('libretro-build/browser-probe-region-analysis/'));
@@ -210,6 +212,16 @@ for (const fprf of [0, 1]) {
     if (process.argv[2]) continue;
   }
 
+  if (process.argv[2] === '--scalar-run' || (!process.argv[2] && process.env.DOLPHIN_SCALAR_RUN === '1')) {
+    const {checkScalarRun} = await import('./scalar-run-oracle.mjs');
+    const {checkScalarBatch} = await import('./scalar-batch-oracle.mjs');
+    const context = {core,pc,asm,base,translate,claimEntries,identity,regionHash,
+      cppRegion,snapshot,fprf,worker:scalarRun()};
+    await checkScalarRun(context);
+    await checkScalarBatch(context);
+    if (process.argv[2]) continue;
+  }
+
   if (!process.argv[2] || process.argv[2] === '--scalar-prefix') {
     const {checkScalarPrefix} = await import('./scalar-prefix-oracle.mjs');
     await checkScalarPrefix({core,pc,asm,base,translate,claimEntries,identity,regionHash,
@@ -265,18 +277,20 @@ for (const fprf of [0, 1]) {
     break;
   }
 
-  if (['--scalar-replay','--scalar-coverage'].includes(process.argv[2])) {
-    const coverage = process.argv[2] === '--scalar-coverage';
+  if (['--scalar-replay','--scalar-coverage','--scalar-runs'].includes(process.argv[2])) {
+    const runs = process.argv[2] === '--scalar-runs';
+    const coverage = runs || process.argv[2] === '--scalar-coverage';
     try {
-      assert.ok((coverage ? [7,8] : [8,9]).includes(process.argv.length));
-      const {replayScalar,replayScalarCoverage} = await import('./scalar-replay.mjs');
-      const run = coverage ? replayScalarCoverage : replayScalar;
-      const report = await run(process.argv.slice(3),{core,translate,identity,regionHash,
-        worker:new WebAssembly.Module(readFileSync(new URL('scalar_prefix.wasm',worker))),
+      assert.ok((runs ? [7,8,9] : coverage ? [7,8] : [8,9]).includes(process.argv.length));
+      const {replayScalar,replayScalarCoverage,replayScalarRuns} = await import('./scalar-replay.mjs');
+      const run = runs ? replayScalarRuns : coverage ? replayScalarCoverage : replayScalar;
+      const report = await run(process.argv.slice(3,runs ? 8 : undefined),{core,translate,identity,regionHash,
+        worker:runs ? scalarRun() : new WebAssembly.Module(readFileSync(new URL('scalar_prefix.wasm',worker))),
+        output:runs ? process.argv[8] : undefined,
         claimEntries,assembleRegion,coreAssembleOptions,patchRegionHeap});
       for (const row of coverage ? report : [report]) console.log(JSON.stringify(row));
     } catch (error) {
-      const tail = coverage ? '[SCENE]' : 'SCENE [TRACE]';
+      const tail = runs ? '[SCENE [TRACE]]' : coverage ? '[SCENE]' : 'SCENE [TRACE]';
       console.error(/^(?:Scalar replay failed at [a-z ]+|Paired replay failed at [a-z ]+|Could not verify block screen for scene [A-E])$/.test(error.message) ?
         error.message : 'Scalar replay failed. Expected REFERENCE PLACED ORIGINAL MULTI '+tail+'.');
       process.exitCode = 1;
