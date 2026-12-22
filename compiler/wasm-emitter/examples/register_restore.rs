@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Isolated register restore emitter for the linked synthetic oracle.
+//! Isolated register restore scanner and emitter for linked comparisons.
 #![cfg_attr(target_arch = "wasm32", no_std)]
 
 #[cfg(target_arch = "wasm32")]
@@ -14,8 +14,34 @@ mod wasm {
 
     #[link(wasm_import_module = "region")]
     unsafe extern "C" {
-        fn read(data: *mut u32, count: usize);
+        // Counts are in elements of the input view, output lengths in bytes.
+        fn read(data: *mut u8, count: usize);
         fn publish(data: *const u8, length: usize);
+    }
+
+    /// Check the unassembled frame and locate the exact expression to wrap.
+    // SAFETY: This standalone module defines the Wasm export exactly once.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn register_restore_slot_v1(length: usize, pc: u32) -> u32 {
+        const HEADER: usize = 22 * size_of::<u32>();
+        let mut input = [0; HEADER + 262144];
+        if !(1..=input.len() - HEADER).contains(&length) {
+            return 0;
+        }
+        // SAFETY: The host copies the little-endian words and code bytes
+        // synchronously without retaining the address or reentering.
+        unsafe { read(input.as_mut_ptr(), HEADER + length) };
+        let (header, code) = input[..HEADER + length].split_at(HEADER);
+        let words = core::array::from_fn(|i| {
+            let at = 4 * i;
+            u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
+        });
+        let Some(slot) = region_lowering::register_restore_slot(code, pc, &words) else {
+            return 0;
+        };
+        // SAFETY: The host copies the three initialized words synchronously.
+        unsafe { publish(slot.as_ptr().cast(), core::mem::size_of_val(&slot)) };
+        1
     }
 
     /// Read guest words, then publish offsets and the unassembled prefix.
@@ -29,7 +55,7 @@ mod wasm {
         }
         // SAFETY: The host copies count aligned words synchronously into
         // the bounded buffer and neither reenters nor retains the pointer.
-        unsafe { read(words.as_mut_ptr(), count) };
+        unsafe { read(words.as_mut_ptr().cast(), count) };
         let mut output = [0; HEADER + 32768];
         let mut calls = [0; RegisterRestore::MAX_WORDS];
         let Some(code) = wasm_emitter::emit_register_restore(

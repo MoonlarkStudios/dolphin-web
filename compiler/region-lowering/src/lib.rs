@@ -30,6 +30,8 @@ mod lower;
 mod multi_entry;
 mod paired;
 mod paths;
+#[cfg(feature = "research")]
+mod register_restore;
 mod registers;
 mod repeat;
 mod scalar;
@@ -66,6 +68,8 @@ pub use load_group::expression_loads;
 pub use lower::{Summary, lower, lower_branches, lower_guards, lower_tables};
 pub use multi_entry::multi_entry;
 pub use paired::paired_slot;
+#[cfg(feature = "research")]
+pub use register_restore::register_restore_slot;
 pub use repeat::lower_repeat;
 pub use scalar::{ScalarSlot, scalar_guarded_slot, scalar_slot};
 pub use swap::lower_swap;

@@ -29,6 +29,78 @@ pub(crate) struct Dispatch {
 }
 
 impl Dispatch {
+    /// Recognize only a complete integer table from the batch pass. The
+    /// C++ parser rejects tables spanning more than four words per label.
+    /// Mixed tables with sparse outliers and FP gates remain unsupported.
+    #[cfg(feature = "research")]
+    pub(crate) fn parse_compact(code: &[u8]) -> Option<Self> {
+        let [2 | 3, 0x7f, ..] = code.strip_prefix(LOCALS)? else {
+            return None;
+        };
+        let mut head = Head {
+            code,
+            ops: instructions(code)?,
+            at: LOCALS.len() + 2,
+        };
+        if head.frame()?.fp {
+            return None;
+        }
+        head.exact(&[2, 0x40, 3, 0x40, 2, 0x40])?;
+        let mut count = 0;
+        while head.starts(&[2, 0x40]) {
+            head.exact(&[2, 0x40])?;
+            count += 1;
+        }
+        if !(6..=MAX_BLOCKS).contains(&count) {
+            return None;
+        }
+        let labels_end = head.at;
+        let base = head.pc()?;
+        head.exact(&[0x6b, 0x41, 2, 0x78])?;
+        let table = head.next()?;
+        if table.opcode != 0x0e {
+            return None;
+        }
+        let (&default, payload) = code[table.start + 1..table.end].split_last()?;
+        let (span, labels) = match payload {
+            [lo, rest @ ..] if *lo < 128 => (usize::from(*lo), rest),
+            [lo, hi, rest @ ..] if (1..=5).contains(hi) => {
+                (usize::from(lo & 127) + 128 * usize::from(*hi), rest)
+            }
+            _ => return None,
+        };
+        // An original row is at most eleven bytes. Table::choose must
+        // save at least one byte per label, even with five-byte PCs.
+        if usize::from(default) != count
+            || span != labels.len()
+            || span <= 4 * count
+            || head.at - labels_end + count > 11 * count + 2
+            || labels[0] == default
+            || labels[span - 1] == default
+        {
+            return None;
+        }
+        let mut entries = [EMPTY; MAX_BLOCKS];
+        for (word, &label) in labels.iter().enumerate() {
+            if label != default {
+                let entry = entries[..count].get_mut(usize::from(label))?;
+                if *entry != EMPTY {
+                    return None;
+                }
+                *entry = base.checked_add(4 * word as u32)?;
+            }
+        }
+        head.exact(&[0x0b])?;
+        (head.at < code.len() && !entries[..count].contains(&EMPTY)).then_some(Self {
+            entries,
+            count,
+            labels_end,
+            main_start: labels_end,
+            body_start: head.at,
+            guarded: 0,
+        })
+    }
+
     /// Recognize the prefix through the end of $b0. The lowering pass must
     /// still decode the bodies and validate the block containing each edit.
     pub(crate) fn parse(code: &[u8]) -> Option<Self> {
