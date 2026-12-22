@@ -903,7 +903,7 @@ async function run(target) {
     ? observe(body.toString()) : body);
   const mode = placementProbe ? 'placementProbe' : privateReturn ? 'placementReturn' : registerRun ? 'placementRun' :
     loadGroup ? 'placementLoad' : joint ? 'placementCumulativeLoad' : vectors?.lanes ? 'placementLanes' :
-    vectors ? 'placementEndian' :
+    vectors?.bias ? 'placementBias' : vectors ? 'placementEndian' :
     gather ? 'placementGather' : registerTransfer || pairedCall ? 'placementDirect' : placedCall ? 'placementCall' :
     profilePlacement ? (rust === 'machine' ? 'placementMachine' : 'placementTransfer') :
     placement ? 'placement' : tiers ? 'tiers' : rust;

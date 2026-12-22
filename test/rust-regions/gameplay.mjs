@@ -122,7 +122,7 @@ export function build(candidate) {
   if (['loadGroup','cumulativeLoad'].includes(candidate)) extra.push(...loadInputs,analysisPath,censusPath,
     ...placementInputs,directWorkerPath,
     'compiler/target/wasm32-unknown-unknown/release/examples/word_spans.wasm');
-  const vectors = candidate === 'endian' || candidate === 'lanes';
+  const vectors = ['endian','lanes','bias'].includes(candidate);
   if (vectors || ['publicPair','cumulativeLoad'].includes(candidate)) extra.push(...publicPairInputs);
   if (vectors) extra.push(...endianInputs,researchWorkerPath,'test/rust-regions/endian-evidence.mjs',
     'test/rust-regions/public-pair-evidence.mjs','test/rust-regions/gather-study.mjs',

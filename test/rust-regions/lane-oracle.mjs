@@ -114,7 +114,7 @@ export async function checkLanes({core, pc, asm, base, translate, claimEntries, 
         const adapter = bindEndian({HEAPU8:core.module.HEAPU8,_malloc:n => {
           assert.equal(n,16);
           return ptr;
-        }},worker,'H',instrumentSites,direct.entry,true);
+        }},worker,'H',instrumentSites,direct.entry,'lanes');
         const [protectedOwner, marked] = adapter.lower([direct,body]);
         assert.equal(protectedOwner,direct);
         const report = adapter.report();

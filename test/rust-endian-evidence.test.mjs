@@ -5,14 +5,15 @@ import {endianEvidence} from './rust-regions/endian-evidence.mjs';
 import {bindEndian} from './rust-regions/endian.js';
 
 const digest = '1'.repeat(64), source = '2'.repeat(64), input = '3'.repeat(64), output = '4'.repeat(64);
-function fixture(laneStudy = false) {
+function fixture(firstPass) {
+  const laneStudy = Boolean(firstPass);
   const proof = {digest,entries:20,members:12,fragments:12,claimed:11,continuations:0,bytes:2000,relocations:90};
   const tables = {digest,fres:0,frsqrte:0}, audit = {net:500}, plan = {digest,moved:2};
   const batch = {digest,fragments:11,inputBytes:1900,outputBytes:1700};
   const regions = {entries:20,compiled:3,modules:3,total:3,refused:0,deferred:0,codeBytes:2900,bytes:3300};
   const config = {combined:true,weighted:{proof,plan,planDigest:digest,regions,batch},
     evidence:{...audit,tables},outputTables:tables};
-  const verify = endianEvidence({config},{source},laneStudy);
+  const verify = endianEvidence({config},{source},firstPass);
   return (id,mutate = () => {}) => {
     const probe = id === 'P' || id === 'H';
     const both = 'DH'.includes(id) || laneStudy && id === 'C';
@@ -24,9 +25,10 @@ function fixture(laneStudy = false) {
     const changed = laneBodies && vectorBodies ? 7 : vectorBodies+laneBodies;
     const marked = id === 'H' ? (laneStudy ? 9 : 7)*19 : 0;
     const endian = {id,fragments:11,skipped:1,changed,loads,others,loadBodies,otherBodies,marked,
-      bodyBytes:0,hintBytes:0,setupMs:1.2,...(laneStudy && {lanes,laneBodies,vectorBodies})};
+      bodyBytes:0,hintBytes:0,setupMs:1.2,...(firstPass === 'bias' ? {biases:lanes,biasBodies:laneBodies,vectorBodies} :
+        laneStudy && {lanes,laneBodies,vectorBodies})};
     const added = 401;
-    const growth = added+420+(probe ? 76 : 0)+marked+10*vectorBodies-7*loads-11*others-5*lanes;
+    const growth = added+420+(probe ? 76 : 0)+marked+10*vectorBodies-7*loads-11*others-(firstPass === 'bias' ? 0 : 5*lanes);
     const codeBytes = regions.codeBytes+growth;
     const placement = {applied:true,plan,batch,proof:{...proof,...(probe && {tables})},
       ...(probe && {audit,outputTables:tables})};
@@ -43,8 +45,21 @@ function fixture(laneStudy = false) {
   };
 }
 
+test('signed guards keep the same body size and edit counts in both compositions',() => {
+  const run = fixture('bias');
+  run('P');
+  assert.throws(() => run('H',p => p.endian.biases = 0));
+  assert.throws(() => run('H',p => { p.endian.lanes = p.endian.biases; delete p.endian.biases; }));
+  run('H');
+  assert.throws(() => run('B',p => { p.endian.bodyBytes--;p.endian.hintBytes++; }),/fixed width/);
+  assert.throws(() => run('B',p => p.endian.biases--),/selection/);
+  assert.throws(() => run('C',p => p.endian.biases++));
+  assert.throws(() => run('D',p => p.endian.biasBodies++),/selection/);
+  for (const id of 'BADCCDAB') assert.equal(run(id),undefined);
+});
+
 test('lane study holds each class of edits fixed with and without the other class',() => {
-  const run = fixture(true);
+  const run = fixture('lanes');
   assert.deepEqual(run('P'),[50,2,3,1]);
   for (const edit of [p => p.endian.lanes = 0,p => p.endian.vectorBodies++,
     p => p.endian.laneBodies = 9,p => p.endian.changed = 5,p => delete p.endian.lanes,

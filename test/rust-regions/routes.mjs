@@ -210,7 +210,8 @@ window.rustHits = counters.snapshot;
 
 export function rustRoutes(routes, mode, pass) {
   if (mode === 'placementEndian') return endianRoutes(routes,directWorkerPath,researchWorkerPath,pass);
-  if (mode === 'placementLanes') return endianRoutes(routes,directWorkerPath,researchWorkerPath,pass,true);
+  if (mode === 'placementLanes') return endianRoutes(routes,directWorkerPath,researchWorkerPath,pass,'lanes');
+  if (mode === 'placementBias') return endianRoutes(routes,directWorkerPath,researchWorkerPath,pass,'bias');
   if (mode === 'placementCumulativeLoad')
     return cumulativeLoadRoutes(routes,directWorkerPath,analysisPath,censusPath,pass);
   if (mode === 'placementProbe') {

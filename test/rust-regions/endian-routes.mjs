@@ -19,14 +19,16 @@ export function endianArm(id) {
 // reject diagnostics. Never let an inherited switch alter either control.
 export function endianSelection(env) {
   const lanes = env.BENCH_LANES !== undefined;
-  if (lanes && env.BENCH_ENDIAN !== undefined) throw Error('Expected one vector study');
-  const id = lanes ? env.BENCH_LANES : env.BENCH_ENDIAN;
+  const bias = env.BENCH_BIAS !== undefined;
+  if (Number(lanes)+Number(bias)+Number(env.BENCH_ENDIAN !== undefined) > 1)
+    throw Error('Expected one vector study');
+  const id = lanes ? env.BENCH_LANES : bias ? env.BENCH_BIAS : env.BENCH_ENDIAN;
   if (id === undefined) return;
   const arm = endianArm(id);
   if (['PLACEMENT_PROBE','LOAD_GROUP','PRIVATE_RETURN','REGISTER_RUN','CUMULATIVE_LOAD',
     'PUBLIC_PAIR','GATHER_STORE','PLACEMENT_AUDIT','FALLBACK_STUDY'].some(k => env['BENCH_'+k] !== undefined))
     throw Error('Expected one endian arm');
-  return {id,...arm,...(lanes && {lanes})};
+  return {id,...arm,...(lanes && {lanes}),...(bias && {bias})};
 }
 
 function valid(row,length) {
@@ -49,8 +51,9 @@ export function endianHits(id,pairs,visits) {
   return hits;
 }
 
-export function endianRoutes(routes,worker,research,id,lanes = false) {
+export function endianRoutes(routes,worker,research,id,firstPass) {
   const {probe,pair} = endianArm(id);
+  if (![undefined,'lanes','bias'].includes(firstPass)) throw Error('Unknown endian prepass');
   routes.set('/player/endian.js',adapter);
   routes.set('/player/endian.wasm',research);
   const setup = ownerImports(routes,probe)+`
@@ -62,7 +65,7 @@ delete window.endianSelection;
 `+publicPairSetup(routes,pair)+`
 const endianCompiler = await WebAssembly.compileStreaming(fetch('/player/endian.wasm'));
 window.endianStudy = bindEndian(window.EJS_emulator.Module,endianCompiler,'${id}',
-  ${id === 'H' ? 'instrumentSites' : 'undefined'},pairEntry${lanes ? ',true' : ''});
+  ${id === 'H' ? 'instrumentSites' : 'undefined'},pairEntry${firstPass ? ','+JSON.stringify(firstPass) : ''});
 window.cumulativeEndianStudy = {
   capture:window.publicPairStudy.capture,
   lower(claimed,lowered) {
