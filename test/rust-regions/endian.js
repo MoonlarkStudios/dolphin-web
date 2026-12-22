@@ -35,11 +35,16 @@ function hints(source, output) {
   return delta;
 }
 
-export function bindEndian(core, module, id, instrumentSites, entry) {
+// The lane study varies FPR stores in B/D and the complete reversal
+// pass in C/D. H observes one site per class per owner. Insert the first
+// counter before the second pass so no pre-rewrite offsets are reused.
+export function bindEndian(core, module, id, instrumentSites, entry, laneStudy = false) {
   const probe = id === 'H';
-  check(['A','B','C','D','P','H'].includes(id) && Number.isInteger(entry) &&
+  check(typeof laneStudy === 'boolean' && ['A','B','C','D','P','H'].includes(id) && Number.isInteger(entry) &&
     (probe ? typeof instrumentSites === 'function' : instrumentSites === undefined), 'selection');
   const run = lowerEndian(module);
+  const fuse = laneStudy && ['B','D','H'].includes(id) && new RegionWorker(module,'lanes');
+  const mode = laneStudy ? ['C','D','H'].includes(id) && 'both' : modes[id];
   const pointer = probe ? core._malloc(16) >>> 0 : 0;
   const buffer = core.HEAPU8.buffer;
   check(buffer instanceof SharedArrayBuffer && (!probe ||
@@ -48,7 +53,14 @@ export function bindEndian(core, module, id, instrumentSites, entry) {
   if (probe) counters.fill(0n);
   let failed = false, sealed = false;
   const totals = {id, fragments:0, skipped:0, changed:0, loads:0, others:0,
-    loadBodies:0, otherBodies:0, marked:0, bodyBytes:0, hintBytes:0, setupMs:0};
+    loadBodies:0, otherBodies:0, marked:0, bodyBytes:0, hintBytes:0, setupMs:0,
+    ...(laneStudy && {lanes:0,laneBodies:0,vectorBodies:0})};
+
+  function mark(fragment, markers) {
+    const output = instrumentSites({...fragment,sites:markers});
+    totals.marked += output.code.length - fragment.code.length;
+    return output;
+  }
 
   function edit(source) {
     ++totals.fragments;
@@ -56,24 +68,34 @@ export function bindEndian(core, module, id, instrumentSites, entry) {
       ++totals.skipped;
       return source;
     }
-    if (!modes[id]) return source;
-    const {fragment, loads, others, sites} = run(source, modes[id]);
-    if (fragment === source) return source;
-    ++totals.changed;
-    totals.loads += loads;
-    totals.others += others;
-    totals.loadBodies += Number(loads > 0);
-    totals.otherBodies += Number(others > 0);
-    let output = fragment;
-    if (probe) {
-      // One site per class per body bounds installation overhead. These
-      // are dynamic witnesses, not counts of all reversals in the game.
-      const markers = [];
-      if (loads) markers.push({offset:sites.loads[0],address:pointer});
-      if (others) markers.push({offset:sites.others[0],address:pointer+8});
-      output = instrumentSites({...fragment, sites:markers.sort((a,b) => a.offset - b.offset)});
-      totals.marked += output.code.length - fragment.code.length;
+    let output = source;
+    if (fuse) {
+      const {fragment,stats} = fuse.run(source);
+      if (stats) {
+        totals.lanes += stats.lanes;
+        ++totals.laneBodies;
+        output = probe ? mark(fragment,[{offset:stats.laneSites[0],address:pointer}]) : fragment;
+      }
     }
+    if (mode) {
+      const {fragment,loads,others,sites} = run(output,mode);
+      if (loads || others) {
+        totals.loads += loads;
+        totals.others += others;
+        totals.loadBodies += Number(loads > 0);
+        totals.otherBodies += Number(others > 0);
+        if (laneStudy) ++totals.vectorBodies;
+        output = fragment;
+        if (probe) {
+          const first = [sites.loads[0],sites.others[0]].filter(Number.isInteger).sort((a,b) => a-b);
+          const markers = laneStudy ? [{offset:first[0],address:pointer+8}] :
+            first.map(offset => ({offset,address:offset === sites.loads[0] ? pointer : pointer+8}));
+          output = mark(fragment,markers);
+        }
+      }
+    }
+    if (output === source) return source;
+    ++totals.changed;
     totals.bodyBytes += width(output.code.length) - width(source.code.length);
     totals.hintBytes += hints(source,output);
     return output;

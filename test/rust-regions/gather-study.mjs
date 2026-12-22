@@ -8,6 +8,8 @@
 // paired body. P/H count its execution in B/D with gather off/on.
 // Endian keeps the paired body and FIFO on. B/D vectorize word loads,
 // C/D the other scalar reversals. P/H observe the A/D configurations.
+// Lanes keeps the same control. B/D fuse duplicate FPR stores and C/D
+// apply both reversal templates. H counts visits to both classes of edit.
 // The register pilot on scene E is nested: separate, joint, scalar, SIMD.
 // It fixes the five passes and does not enable either prior experiment.
 import {execFileSync} from 'node:child_process';
@@ -38,7 +40,8 @@ import {publicPairCounts,publicPairEvidence} from './public-pair-evidence.mjs';
 
 const modes = {A:'control',B:'timing',C:'control',D:'timing',P:'probe',H:'hits'};
 const batch = id => ['C','D','P','H'].includes(id);
-const usesPairRecipe = design => design === 'publicPair' || design === 'endian';
+const vectors = design => design === 'endian' || design === 'lanes';
+const usesPairRecipe = design => design === 'publicPair' || vectors(design);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const fingerprint = value => hash(JSON.stringify(value));
 const check = (ok,stage) => { if (!ok) throw Error('Gather study failed at '+stage); };
@@ -77,11 +80,13 @@ export function publicPairEnvironment({id,scene},paths,profile,parent = process.
     BENCH_PUBLIC_PAIR:['P','H'].includes(id) ? 'hits' : modes[id]};
 }
 
-export function endianEnvironment({id,scene},paths,profile,parent = process.env) {
+export function endianEnvironment({id,scene},paths,profile,parent = process.env,lanes = false) {
   endianArm(id);
   check(typeof scene === 'string' && /^[A-E]$/.test(scene),'endian arm');
-  return {...weighted(paths,profile,parent),BENCH_PLACEMENT_BATCH:'1',BENCH_ENDIAN:id};
+  return {...weighted(paths,profile,parent),BENCH_PLACEMENT_BATCH:'1',[lanes ? 'BENCH_LANES' : 'BENCH_ENDIAN']:id};
 }
+
+export const laneEnvironment = (trial,paths,profile,parent) => endianEnvironment(trial,paths,profile,parent,true);
 
 export function dispatchEnvironment({id,scene},paths,profile,parent = process.env) {
   check(Object.hasOwn(modes,id) && /^[ABCDE]$/.test(scene),'dispatch arm');
@@ -115,7 +120,7 @@ export function executeArm(trial,paths,profile,design) {
     return nativeReplay({...process.env,GAMECUBE_DISC:paths[0],GAMECUBE_STATE:paths[1]},cpus);
   const environment = {gather:gatherEnvironment,dispatch:dispatchEnvironment,
     registerRun:registerRunEnvironment,publicPair:publicPairEnvironment,privateReturn:returnEnvironment,
-    loadGroup:loadEnvironment,cumulativeLoad:cumulativeLoadEnvironment,endian:endianEnvironment}[design];
+    loadGroup:loadEnvironment,cumulativeLoad:cumulativeLoadEnvironment,endian:endianEnvironment,lanes:laneEnvironment}[design];
   const env = environment(trial,paths,profile);
   return JSON.parse(execFileSync('taskset',['-c',cpus,process.execPath,'test/benchmark.mjs',target],
     {env,timeout:600000,maxBuffer:16<<20,stdio:['ignore','pipe','pipe']}));
@@ -129,7 +134,7 @@ export function matchedComparison(references,verify,study,design) {
     const {scene,id,pass} = trial, native = id === 'N', probe = pass === 0;
     // Historical references may predate adapter receipts. Every new
     // endian replay must supply one. replayHistory checks its format and identity.
-    if (design === 'endian' && !native) check(row.gpu?.adapterDigest !== undefined,'endian adapter');
+    if (vectors(design) && !native) check(row.gpu?.adapterDigest !== undefined,'endian adapter');
     record(row,native);
     const g = native ? nativeGuest(row,trial) : row.guest;
     if (!guests.has(scene)) guests.set(scene,g);
@@ -163,7 +168,7 @@ export function matchedComparison(references,verify,study,design) {
     hosts.get(id)(trial,row,{rustHits:probe,returnMode:returns ? returnArms[id] : undefined,
       loadMode:design === 'loadGroup' ? loadArms[id] : undefined,
       cumulativeLoad:design === 'cumulativeLoad' ? id : undefined,
-      endian:design === 'endian' ? id : undefined});
+      endian:vectors(design) ? id : undefined,lanes:design === 'lanes'});
     const counts = verify[scene](trial,row);
     if (probe) return {scene,id,pass,counts:publicCounts(counts,design,id)};
     check(counts === undefined,'timing counters');
@@ -177,7 +182,7 @@ export function matchedComparison(references,verify,study,design) {
 
 // Only these fixed aggregate counters may leave a diagnostic record.
 function publicCounts(value,design,id) {
-  if (design === 'endian') {
+  if (vectors(design)) {
     const size = id === 'P' ? 4 : 6;
     check(Array.isArray(value) && value.length === size && Object.keys(value).length === size,'endian totals');
     endianHits(id,value.slice(0,4),id === 'H' ? value.slice(4) : undefined);
@@ -239,16 +244,16 @@ export function scoreGather(rows,trials,probeOnly = false,design = 'gather') {
     (probes[scene] ??= {})[id] = publicCounts(row.counts,design,id);
   }
   if (probeOnly) return {probes};
-  if (design === 'endian') check(rows.slice(prefix).every(row => !('counts' in row)),'timing counters');
-  const setup = {publicPair:'pairSetupMs',endian:'pairSetupMs',registerRun:'registerSetupMs'}[design];
+  if (vectors(design)) check(rows.slice(prefix).every(row => !('counts' in row)),'timing counters');
+  const setup = usesPairRecipe(design) ? 'pairSetupMs' : design === 'registerRun' ? 'registerSetupMs' : undefined;
   if (design === 'registerRun')
     return {probes,...scoreNested(rows.slice(prefix),trials.slice(prefix),setup)};
   const result = scoreFactorial(rows.slice(prefix),trials.slice(prefix),setup);
   // The shared scorer uses grouping for B/A and D/C, batch for C/A and D/B.
   const rename = ({interaction}) => {
-    if (design === 'endian') {
-      interaction.loadPoints = interaction.groupingPoints;
-      interaction.otherPoints = interaction.batchPoints;
+    if (vectors(design)) {
+      interaction[design === 'lanes' ? 'lanePoints' : 'loadPoints'] = interaction.groupingPoints;
+      interaction[design === 'lanes' ? 'endianPoints' : 'otherPoints'] = interaction.batchPoints;
       delete interaction.batchPoints;
     } else if (design === 'dispatch' || design === 'publicPair') {
       interaction[design+'Points'] = interaction.groupingPoints;
@@ -310,7 +315,10 @@ export async function gatherStudy(out,reference,inputs,selection = 'all',probeOn
       stamp = selected.stamp;
       profiles[scene] = {...profiles[scene],publicPair:selected.recipe};
     }
-    evidence = design === 'endian' ? (await import('./endian-evidence.mjs')).endianEvidence : publicPairEvidence;
+    if (vectors(design)) {
+      const {endianEvidence} = await import('./endian-evidence.mjs');
+      evidence = (ref,recipe) => endianEvidence(ref,recipe,design === 'lanes');
+    } else evidence = publicPairEvidence;
   }
   const validator = () => matchedComparison(references,byScene(s => evidence(references[s],profiles[s].publicPair)),history.study,design);
   const verify = validator();
@@ -391,7 +399,7 @@ export function independentOrders(first,second) {
       seen.push(row);
       if (row.target !== 'desktop') {
         const current = row.gpu?.adapterDigest ?? 'legacy';
-        if (study.identity.design === 'endian')
+        if (vectors(study.identity.design))
           check(typeof current === 'string' && /^[a-f0-9]{64}$/.test(current),'repeat endian adapter');
         presenter ??= current;
         check(presenter === current,'repeat browser adapter');
@@ -416,7 +424,7 @@ async function repeatStudy(design,directories,reference,captures) {
 }
 
 async function main(args) {
-  const design = ['dispatch','registerRun','publicPair','endian'].includes(args[0]) ? args.shift() : 'gather';
+  const design = ['dispatch','registerRun','publicPair','endian','lanes'].includes(args[0]) ? args.shift() : 'gather';
   const [action,out,reference] = args;
   const register = design === 'registerRun', pair = usesPairRecipe(design);
   const dirs = register ? {dispatch:args[3],captures:args[4]} : pair && {captures:args[3]};
@@ -440,7 +448,7 @@ async function main(args) {
   } catch (error) {
     if (error instanceof NativeReplayError) console.error(error.message);
     else if (action === 'repeat') console.error('Expected two independent, rotated five-scene studies. '+
-      'Use repeat FIRST SECOND REFERENCE and CAPTURES_DIR for publicPair or endian.');
+      'Use repeat FIRST SECOND REFERENCE and CAPTURES_DIR for publicPair, endian or lanes.');
     else if (register) console.error('Study failed. Expected registerRun probe|run DIR REFERENCE DISPATCH_DIR '+
       'CAPTURES_DIR INPUTS, recover NEW_DIR REFERENCE DISPATCH_DIR CAPTURES_DIR INPUTS INTERRUPTED_DIR '+
       'or check DIR REFERENCE DISPATCH_DIR CAPTURES_DIR.');

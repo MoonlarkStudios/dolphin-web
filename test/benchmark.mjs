@@ -902,7 +902,8 @@ async function run(target) {
   const transform = observe && ((route, body) => route === '/player/devices/audio-worklet-processor.js'
     ? observe(body.toString()) : body);
   const mode = placementProbe ? 'placementProbe' : privateReturn ? 'placementReturn' : registerRun ? 'placementRun' :
-    loadGroup ? 'placementLoad' : joint ? 'placementCumulativeLoad' : vectors ? 'placementEndian' :
+    loadGroup ? 'placementLoad' : joint ? 'placementCumulativeLoad' : vectors?.lanes ? 'placementLanes' :
+    vectors ? 'placementEndian' :
     gather ? 'placementGather' : registerSave || pairedCall ? 'placementDirect' : placedCall ? 'placementCall' :
     profilePlacement ? (rust === 'machine' ? 'placementMachine' : 'placementTransfer') :
     placement ? 'placement' : tiers ? 'tiers' : rust;

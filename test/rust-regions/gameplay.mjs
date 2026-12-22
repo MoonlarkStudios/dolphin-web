@@ -120,12 +120,13 @@ export function build(candidate) {
   if (['loadGroup','cumulativeLoad'].includes(candidate)) extra.push(...loadInputs,analysisPath,censusPath,
     ...placementInputs,directWorkerPath,
     'compiler/target/wasm32-unknown-unknown/release/examples/word_spans.wasm');
-  if (['publicPair','cumulativeLoad','endian'].includes(candidate)) extra.push(...publicPairInputs);
-  if (candidate === 'endian') extra.push(...endianInputs,researchWorkerPath,'test/rust-regions/endian-evidence.mjs',
+  const vectors = candidate === 'endian' || candidate === 'lanes';
+  if (vectors || ['publicPair','cumulativeLoad'].includes(candidate)) extra.push(...publicPairInputs);
+  if (vectors) extra.push(...endianInputs,researchWorkerPath,'test/rust-regions/endian-evidence.mjs',
     'test/rust-regions/public-pair-evidence.mjs','test/rust-regions/gather-study.mjs',
     'test/rust-regions/placement-study.mjs','test/rust-regions/placement-match.mjs','test/gpr-traffic/emit.js');
   if (Object.hasOwn(researchCounters, candidate)) extra.push(researchWorkerPath);
-  if (['gather','dispatch','publicPair','cumulativeLoad','endian'].includes(candidate)) extra.push(...gatherInputs,...placementInputs,directWorkerPath,
+  if (vectors || ['gather','dispatch','publicPair','cumulativeLoad'].includes(candidate)) extra.push(...gatherInputs,...placementInputs,directWorkerPath,
     'test/rust-regions/placement-routes.mjs','test/rust-regions/routes.mjs');
   if (placed) extra.push('test/rust-regions/leaf-region.js');
   if (placed || candidate === 'placement') extra.push(...placementInputs);

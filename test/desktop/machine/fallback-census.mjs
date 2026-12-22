@@ -225,7 +225,7 @@ export function readSites(code, imports, hints, classifyFp = false, onCall, onDi
 
 // The label heads and all instruction boundaries come from the same walk.
 // The top-level callback includes the closing end, but no nested arms.
-export function walkSites(code, imports, hints, {classifyFp, onCall, onDirect, onTop, onFp, onF64Store}) {
+export function walkSites(code, imports, hints, {classifyFp, onCall, onDirect, onTop, onFp, onF64Store, onInstruction}) {
   const r = reader(code);
   for (let n = r.uint(); n; --n) { r.uint(); r.byte(); }
   const counts = {}, tails = new Set(), blocks = [];
@@ -241,6 +241,7 @@ export function walkSites(code, imports, hints, {classifyFp, onCall, onDirect, o
     const at = r.position(), op = r.byte(), arg = immediate(r, op);
     const top = stack.at(-1), hint = hints.get(at);
     requireShape(top);
+    onInstruction?.(active,at,op,arg,r.position());
     if (active && stack.length === bodyDepth) onTop?.(active,at,op,arg,r.position());
     if (hint !== undefined) {
       requireShape((op === 4 || op === 13) && typeof hint === 'boolean');

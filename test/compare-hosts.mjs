@@ -138,7 +138,7 @@ export function hostComparison() {
   const scenes = new Map();
   let browser;
   return ({scene, arm, target, pass, cpus, cadence, refill}, row,
-    {sampled = false, gpr = false, rustHits = false, returnMode, loadMode, cumulativeLoad, endian} = {}) => {
+    {sampled = false, gpr = false, rustHits = false, returnMode, loadMode, cumulativeLoad, endian, lanes = false} = {}) => {
     const {guest:g, preparation:p, profile} = row;
     const variant = compilerProbes.get(arm);
     const direct = target === 'direct';
@@ -146,8 +146,8 @@ export function hostComparison() {
     const vectors = endian !== undefined;
     if (vectors ? sampled || gpr || joint || returnMode !== undefined || loadMode !== undefined ||
         target !== 'emulatorjs-worker' || arm !== 'continue' || refill !== 'normal' ||
-        !endianChannels(row,endian,rustHits) :
-        'rustEndian' in row || Object.hasOwn(p?.prepared ?? {},'endian'))
+        !endianChannels(row,endian,rustHits) || lanes !== Object.hasOwn(p.prepared.endian,'lanes') :
+        lanes || 'rustEndian' in row || Object.hasOwn(p?.prepared ?? {},'endian'))
       throw Error('Expected isolated endian evidence');
     if (joint && (sampled || gpr || returnMode !== undefined || loadMode !== undefined ||
         scene !== 'D' || target !== 'emulatorjs-worker' || arm !== 'continue' || refill !== 'normal' ||

@@ -18,13 +18,15 @@ export function endianArm(id) {
 // The ordinary owner-study checks still require the weighted batch and
 // reject diagnostics. Never let an inherited switch alter either control.
 export function endianSelection(env) {
-  const id = env.BENCH_ENDIAN;
+  const lanes = env.BENCH_LANES !== undefined;
+  if (lanes && env.BENCH_ENDIAN !== undefined) throw Error('Expected one vector study');
+  const id = lanes ? env.BENCH_LANES : env.BENCH_ENDIAN;
   if (id === undefined) return;
   const arm = endianArm(id);
   if (['PLACEMENT_PROBE','LOAD_GROUP','PRIVATE_RETURN','REGISTER_RUN','CUMULATIVE_LOAD',
     'PUBLIC_PAIR','GATHER_STORE','PLACEMENT_AUDIT','FALLBACK_STUDY'].some(k => env['BENCH_'+k] !== undefined))
     throw Error('Expected one endian arm');
-  return {id,...arm};
+  return {id,...arm,...(lanes && {lanes})};
 }
 
 function valid(row,length) {
@@ -47,7 +49,7 @@ export function endianHits(id,pairs,visits) {
   return hits;
 }
 
-export function endianRoutes(routes,worker,research,id) {
+export function endianRoutes(routes,worker,research,id,lanes = false) {
   const {probe,pair} = endianArm(id);
   routes.set('/player/endian.js',adapter);
   routes.set('/player/endian.wasm',research);
@@ -60,7 +62,7 @@ delete window.endianSelection;
 `+publicPairSetup(routes,pair)+`
 const endianCompiler = await WebAssembly.compileStreaming(fetch('/player/endian.wasm'));
 window.endianStudy = bindEndian(window.EJS_emulator.Module,endianCompiler,'${id}',
-  ${id === 'H' ? 'instrumentSites' : 'undefined'},pairEntry);
+  ${id === 'H' ? 'instrumentSites' : 'undefined'},pairEntry${lanes ? ',true' : ''});
 window.cumulativeEndianStudy = {
   capture:window.publicPairStudy.capture,
   lower(claimed,lowered) {

@@ -12,27 +12,43 @@ function check(ok,stage) {
   if (!ok) throw Error('Invalid endian evidence at '+stage);
 }
 
-function validateEdits(id,{endian:e,placement:{batch,proof}}) {
+function validateEdits(id,{endian:e,placement:{batch,proof}},laneStudy) {
   const {fragments,skipped,changed,loads,others,loadBodies,otherBodies,marked,bodyBytes,hintBytes,setupMs} = e;
   const active = id !== 'P' && id !== 'A';
-  const markers = id === 'H' ? loadBodies+otherBodies : 0;
-  check(e.id === id && Object.keys(e).length === 12 && skipped === 1 && fragments === batch.fragments &&
+  const {lanes,laneBodies,vectorBodies} = laneStudy ? e : {lanes:0,laneBodies:0,vectorBodies:changed};
+  const witnesses = laneStudy ? laneBodies+vectorBodies : loadBodies+otherBodies;
+  const markers = id === 'H' ? witnesses : 0;
+  check(e.id === id && Object.keys(e).length === (laneStudy ? 15 : 12) && skipped === 1 && fragments === batch.fragments &&
     [fragments,changed,loads,others,loadBodies,otherBodies,marked].every(count) &&
-    changed < fragments && changed <= loadBodies+otherBodies && changed >= Math.max(loadBodies,otherBodies) &&
+    [lanes,laneBodies,vectorBodies].every(count) && lanes >= laneBodies && !!lanes === !!laneBodies &&
+    !!lanes === (laneStudy && active && id !== 'C') && changed < fragments &&
+    changed <= laneBodies+vectorBodies && changed >= Math.max(laneBodies,vectorBodies) &&
+    vectorBodies <= loadBodies+otherBodies && vectorBodies >= Math.max(loadBodies,otherBodies) &&
     loads >= loadBodies && others >= otherBodies && !!loads === !!loadBodies && !!others === !!otherBodies &&
-    !!loads === (active && id !== 'C') && !!others === (active && id !== 'B') &&
-    loads+others >= 2*changed && 28*loads+23*others <= batch.outputBytes &&
+    !!loads === (active && id !== (laneStudy ? 'B' : 'C')) && !!others === (active && id !== 'B') &&
+    loads+others >= 2*vectorBodies && 28*loads+23*others+16*lanes <= batch.outputBytes &&
     Number.isFinite(setupMs) && setupMs >= 0,'template counts');
   check(marked >= markers*13 && marked <= markers*21 && marked%2 === markers%2 &&
     Number.isSafeInteger(bodyBytes) && Math.abs(bodyBytes) <= 2*changed && (marked || bodyBytes <= 0) &&
     Number.isSafeInteger(hintBytes) && Math.abs(hintBytes) <= (active ? 2*proof.relocations : 0),'framing');
-  return {changed,loads,others,loadBodies,otherBodies};
+  return {changed,loads,others,loadBodies,otherBodies,lanes,laneBodies,vectorBodies};
+}
+
+// These templates are disjoint. The combined arm must keep all edits
+// from each individual arm even when they occur in the same body.
+function checkComposition(id,counts,both) {
+  const lane = id === 'B' || id === 'D', swap = id === 'C' || id === 'D';
+  for (const key of ['lanes','laneBodies'])
+    check(counts[key] === (lane ? both[key] : 0),'FPR selection');
+  for (const key of ['loads','others','loadBodies','otherBodies','vectorBodies'])
+    check(counts[key] === (swap ? both[key] : 0),'reversal selection');
+  check(id !== 'D' || counts.changed === both.changed,'combined coverage');
 }
 
 // Pair imports, FIFO helpers, placement, source and pre-vector batch must
 // all agree. Body and hint offset widths are observed at assembly input.
 // Each affected module can also cross a code or hint section length boundary.
-export function endianEvidence({config},recipe) {
+export function endianEvidence({config},recipe,laneStudy = false) {
   check(config.combined && digest(recipe?.source),'recipe');
   const base = config.weighted.regions;
   const arms = new Map();
@@ -55,8 +71,8 @@ export function endianEvidence({config},recipe) {
     const installed = publicPairLayout(p,regions,base,true);
     const inputs = {original,applied,plan,batch,planDigest,edit,helpers:g.helpers,sites:g.sites,roster:g.digest};
     check(!first || same(first.inputs,inputs),'changed compiler input');
-    const counts = validateEdits(id,p);
-    const delta = 10*e.changed-7*e.loads-11*e.others+e.marked+e.bodyBytes+e.hintBytes;
+    const counts = validateEdits(id,p,laneStudy);
+    const delta = 10*counts.vectorBodies-7*e.loads-11*e.others-5*counts.lanes+e.marked+e.bodyBytes+e.hintBytes;
     const unmarked = installed-delta-pair.marked-pair.hintBytes-width(pair.after+pair.marked)+width(pair.after);
     const shape = {counts,installed,added:g.added,bodyBytes:e.bodyBytes,hintBytes:e.hintBytes};
     check(!arms.has(id) || same(arms.get(id),shape),'repeat');
@@ -75,7 +91,8 @@ export function endianEvidence({config},recipe) {
     } else {
       check(!('tables' in proof) && !('audit' in placement) && !('outputTables' in placement),'timing diagnostics');
       const both = arms.get('H').counts;
-      check(id === 'D' ? same(both,counts) : Object.keys(counts).every(k => counts[k] <= both[k]),'selection');
+      if (laneStudy) checkComposition(id,counts,both);
+      else check(id === 'D' ? same(both,counts) : Object.keys(counts).every(k => counts[k] <= both[k]),'selection');
     }
     if (id !== 'P') {
       const bound = id === 'A' ? 1 + Number(first.hintBytes > 0) : 2*Math.min(p.modules,e.changed+1);
