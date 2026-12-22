@@ -136,6 +136,28 @@ increments can include work charged on a later scheduler tick. These
 describe activity around a stall. Field CPU time remains unknown. Keep
 profiles out of timing comparisons and symbols out of the player.
 
+On Linux add `ROMD_TRANSITION_PROFILE=compile` to stop CPU sampling
+after worker discovery and before restore. Compare scheduler activity
+with `v8.wasm` events on the emulation thread. Count events crossing a
+window boundary separately. Durations may overlap. These events cannot
+establish what compiled on other threads or account for all worker CPU.
+Check `coverage` across the whole trace before interpreting a zero.
+Without a matching event elsewhere on the worker, coverage for that
+event type is unknown. Run-queue time is null if the counter never
+advanced during the capture.
+
+Compare with `ROMD_TRANSITION_PROFILE=compile-warm` in the same setup.
+This diagnostic changes one verified module in memory. Resume leaves
+the scratch compilation worker active until preparation completes.
+The worker still stops on timeout, failure or session close. The
+harness requires an acknowledged restore and at least one warmed
+module. This is a modified control. Exclude it from package acceptance.
+
+Both compilation modes record the first five seconds of Web Audio
+coverage after the harness confirms resumed output. This interval can
+overlap preparation and excludes initial silence before that check.
+The four gameplay windows still start at the separate slot restore.
+
 On Linux the hardware controller can additionally constrain a quality
 run. Display diagnostics accept only the unloaded reference profile.
 Use distinct physical cores, one logical CPU per core.

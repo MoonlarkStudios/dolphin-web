@@ -9,6 +9,9 @@ test('unmarked VI edges only report the work between observed task readings',() 
   assert.deepEqual(result.inside,{minSpanMs:959,maxSpanMs:961,cpuMs:680,runQueueMs:30,
     slices:28,voluntary:19,involuntary:9});
   assert.equal(result.enclosing.cpuMs,720);
+  const noWait = observedWork(data.map(row => ({...row,wait:0})),first,last);
+  assert.equal(noWait.enclosing.runQueueMs,null);
+  assert.equal(noWait.inside.cpuMs,680);
   assert.equal(observedWork([data[0],data[2],data[4]],first,last).inside,null);
   assert.throws(() => observedWork(data.slice(1),first,last),/brackets/);
   assert.throws(() => observedWork(data,last,first),/interval/);

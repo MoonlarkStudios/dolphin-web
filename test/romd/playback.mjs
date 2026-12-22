@@ -76,6 +76,32 @@ export async function observePlayback(page,display,transition = false) {
   }
 }
 
+// Evaluate inside the player after Resume has produced guest output.
+// Use the same Web Audio context and restore epoch through the sample.
+export function beginResumeAudio() {
+  const core = window.EJS_emulator.Module;
+  const context = core.AL.currentCtx.audioCtx;
+  const stats = core.presentation.stats;
+  const epoch = stats.epoch;
+  const from = context.currentTime;
+  const start = performance.now();
+  let interrupted = false;
+  const stop = () => { interrupted = true; };
+  context.addEventListener('statechange',stop);
+  window.finishResumeAudio = () => {
+    const elapsed = context.currentTime-from;
+    if (core.AL.currentCtx?.audioCtx !== context || !epoch ||
+        stats.epoch !== epoch || stats.appliedEpoch !== epoch ||
+        context.state !== 'running' || interrupted ||
+        Math.abs(performance.now()-start - 1000*elapsed) > 250)
+      throw Error('Resume audio clock changed');
+    if (elapsed < 5) return false;
+    context.removeEventListener('statechange',stop);
+    delete window.finishResumeAudio;
+    return window.enduranceCoverage({from,to:from+5,intervals:window.scheduledAudio(context)});
+  };
+}
+
 async function sampleWindow(frame,index) {
   let deadline;
   try {

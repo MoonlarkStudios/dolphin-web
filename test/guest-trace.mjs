@@ -5,7 +5,7 @@ import {summarizeAdmission} from './guest-admission.mjs';
 
 // User Timing instant events carry Chromium's monotonic wall and thread
 // clocks in microseconds. Keep only these test marks in the fresh browser.
-export async function beginGuestTrace(browser) {
+export async function beginGuestTrace(browser,compiler) {
   const session = await browser.newBrowserCDPSession();
   const marks = [];
   session.on('Tracing.dataCollected', ({value}) => {
@@ -15,7 +15,14 @@ export async function beginGuestTrace(browser) {
     }
   });
   try {
-    await cdpDeadline(session.send('Tracing.start', {categories:'-*,blink.user_timing', transferMode:'ReportEvents'}));
+    if (compiler) {
+      const {categories} = await cdpDeadline(session.send('Tracing.getCategories'));
+      if (!categories.includes('v8.wasm')) throw Error('Missing Wasm tracing');
+      session.on('Tracing.dataCollected',compiler.collect);
+    }
+    await cdpDeadline(session.send('Tracing.start', {
+      categories:compiler ? '-*,blink.user_timing,v8.wasm' : '-*,blink.user_timing',transferMode:'ReportEvents'
+    }));
   } catch (error) {
     await cdpDeadline(session.detach());
     throw error;

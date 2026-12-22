@@ -9,6 +9,31 @@ const begin = mark(restoreMarks.start, 1000);
 const end = mark(restoreMarks.end, 8000);
 const task = {name:'wasm.TopTierCompilation', cat:'v8.wasm', ph:'X', pid:8, ts:1000, dur:7000, tdur:5100};
 
+test('worker lazy compilation wall time clips and unions nested and disjoint events',() => {
+  const trace = compilerWindow({pid:8,tid:7});
+  const lazy = {...task,tid:7,name:'wasm.CompileLazy'};
+  trace.collect({value:[{...lazy,ts:7000},{...lazy,ts:3000,dur:1000},{...lazy,dur:4000}]});
+  const window = trace.interval(2000,8000);
+  assert.equal(window.lazy.completed,1);
+  assert.equal(window.lazy.crossing,2);
+  assert.equal(window.lazyWallMs,4);
+  assert.equal(window.lazyOverlaps,1);
+});
+
+test('worker intervals retain only matching thread events and never prorate CPU time',() => {
+  const trace = compilerWindow({pid:8,tid:7});
+  const sync = {...task,tid:7,name:'wasm.SyncCompile'};
+  trace.collect({value:[sync,{...sync,pid:9},{...sync,tid:6},{...sync,ts:999}]});
+  assert.deepEqual(trace.interval(999.5,8000.1).sync,
+    {completed:1,crossing:1,missingClock:0,cpuMs:5.1});
+  assert.equal(trace.interval(1000.5,8000).sync.crossing,2);
+  trace.collect({value:[{...sync,ph:'B'},{...sync,name:'unknown'},{...sync,ts:9000}]});
+  assert.deepEqual(trace.interval(999,8000).coverage,
+    {topTier:0,lazy:0,sync:3,otherName:1,otherPhase:1});
+  assert.throws(() => compilerWindow().interval(1000,8000),/interval/);
+  assert.throws(() => trace.interval(5000,4000),/interval/);
+});
+
 test('restore compiler counts thread CPU time inside marks, ignoring enclosing and unrelated work', () => {
   const trace = compilerWindow();
   trace.collect({value:[end, task, {...task, pid:2}, {...task, ph:'B'}, {...task, ts:8000},

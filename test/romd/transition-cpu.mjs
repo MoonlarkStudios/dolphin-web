@@ -8,7 +8,8 @@ import {cdpDeadline} from '../guest-cdp.mjs';
 import {beginGuestCpu} from '../guest-worker.mjs';
 import {beginGuestTrace} from '../guest-trace.mjs';
 import {startGuestScheduler} from '../guest-scheduler.mjs';
-import {transitionSamples} from './transition-samples.mjs';
+import {compilerWindow} from '../restore-compiler.mjs';
+import {transitionClock,transitionSamples} from './transition-samples.mjs';
 
 // Use the five members from one pristine regular link. A symbol map from
 // a profiling or experimental build can give unrelated names to indices.
@@ -26,7 +27,7 @@ export function linkSymbols(directory,files,expectedMap) {
 
 // Discover the active worker before restore. Keep discovery and teardown
 // outside all four windows so they never extend a steering input.
-export async function sampleTransition(frame,link,capture,identify) {
+export async function sampleTransition(frame,link,capture,identify,compile) {
   const page = frame.page();
   const browser = page.context().browser();
   const session = await cdpDeadline(page.context().newCDPSession(page));
@@ -35,10 +36,17 @@ export async function sampleTransition(frame,link,capture,identify) {
   let stage = 'worker identification';
   try {
     const origin = new URL(frame.url()).origin;
-    let bounds, marks, cpu, start, finish, worker, scheduler, stopCpu;
+    let bounds, marks, cpu, start, finish, worker, scheduler, stopCpu, compiler;
     try {
       stopCpu = await beginGuestCpu(browser,session,link.symbols,'emulatorjs-worker',origin);
       if (process.platform === 'linux') worker = identify(stopCpu.targetId);
+      if (compile) {
+        // Stop V8 sampling before restore after the short discovery.
+        const stop = stopCpu;
+        stopCpu = undefined;
+        await stop();
+        compiler = compilerWindow(worker);
+      }
       if (worker) {
         stage = 'worker scheduling counters';
         const system = await cdpDeadline(browser.newBrowserCDPSession());
@@ -46,7 +54,7 @@ export async function sampleTransition(frame,link,capture,identify) {
         finally { await cdpDeadline(system.detach()); }
       }
       stage = 'worker timing marks';
-      const stopTrace = await beginGuestTrace(browser);
+      const stopTrace = await beginGuestTrace(browser,compiler);
       try {
         start = await anchor('start');
         stage = 'worker profile replay';
@@ -65,6 +73,11 @@ export async function sampleTransition(frame,link,capture,identify) {
     stage = 'worker profile alignment';
     if (!bounds) throw Error('Missing transition profile interval');
     const work = scheduler && ((a,b) => scheduler.report({...worker,ts:a},{...worker,ts:b}));
+    if (compiler) {
+      const {begin,end,driftMs} = transitionClock(marks,{start,finish},bounds);
+      return {mapDigest:link.mapDigest,driftMs,scheduler:work(begin,end),
+        compilation:compiler.interval(begin,end)};
+    }
     return {mapDigest:link.mapDigest,...transitionSamples(cpu,marks,{start,finish},bounds,work)};
   } catch {
     throw Error('ROMD qualification failed at ' + stage);

@@ -7,7 +7,7 @@ import {join,resolve} from 'node:path';
 import {chromium} from 'playwright';
 import {chromiumOptions,requireHardware} from '../chromium.mjs';
 import {openRomd,checkUnavailable,switchPlan} from './session.mjs';
-import {observePlayback,playback,windowCount} from './playback.mjs';
+import {beginResumeAudio,observePlayback,playback,windowCount} from './playback.mjs';
 import {failureSignal} from '../endurance.mjs';
 import {installExecutionMarkers,readExecutionMarkers} from './execution.mjs';
 import {installProbe} from './probe.mjs';
@@ -26,6 +26,10 @@ const unavailable = action === 'unavailable';
 const recover = action === 'resume' || quality;
 const diagnostic = action === 'execution';
 const env = process.env;
+const warm = env.ROMD_TRANSITION_PROFILE === 'compile-warm';
+const compile = warm || env.ROMD_TRANSITION_PROFILE === 'compile';
+const diagnosticLabel = env.ROMD_TRANSITION_LINK ?
+  {diagnostic:warm ? 'resume-warmup' : compile ? 'worker-compilation' : 'worker-profile'} : {};
 let step = 'setup';
 let context;
 
@@ -136,8 +140,7 @@ async function run() {
       hardware.isolation.lowSiblingActivity && hardware.isolation.pressureObserved !== false &&
       hardware.contendersStopped);
   } else await exercise();
-  console.log(JSON.stringify({status:'passed',mode,action,
-    ...(env.ROMD_TRANSITION_LINK && {diagnostic:'worker-profile'})}));
+  console.log(JSON.stringify({status:'passed',mode,action,...diagnosticLabel}));
 }
 
 async function launch(page,root,player,path,dolphin,visit) {
@@ -187,16 +190,28 @@ async function launch(page,root,player,path,dolphin,visit) {
   }
   const count = quality && windowCount(env.ROMD_SECONDS);
   if (transition) requireCheck(count === 4);
-  let profiler, finishLookup, identify;
-  if (env.ROMD_TRANSITION_LINK !== undefined || env.ROMD_TRANSITION_MAP_SHA256 !== undefined) {
+  let profiler, finishLookup, identify, verifyWarmup;
+  if (env.ROMD_TRANSITION_LINK !== undefined || env.ROMD_TRANSITION_MAP_SHA256 !== undefined ||
+      env.ROMD_TRANSITION_PROFILE !== undefined) {
     step = 'matching transition core';
     requireCheck(transition && env.ROMD_TRANSITION_LINK && !env.ROMD_HARDWARE);
+    requireCheck(env.ROMD_TRANSITION_PROFILE === undefined || (compile && process.platform === 'linux'));
+    if (warm) {
+      // Test the existing scratch worker after Resume. Preserve the
+      // normal limits, error handling, preparation and shutdown cleanup.
+      verifyWarmup = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
+        'data/cores/dolphin-webgpu/',['region-session.js'],(_,source) => {
+          const parts = source.split('stopWarmup:warmup.close');
+          requireCheck(parts.length === 2);
+          return parts.join('stopWarmup:() => {}');
+        });
+    }
     const {linkSymbols,sampleTransition,workerLookup} = await import('./transition-cpu.mjs');
     const link = linkSymbols(env.ROMD_TRANSITION_LINK,(await response.json()).files,env.ROMD_TRANSITION_MAP_SHA256);
     if (process.platform === 'linux') fixture.beforeStart = async () => {
       finishLookup = await workerLookup(page.context().browser());
     };
-    profiler = (frame,capture) => sampleTransition(frame,link,capture,identify);
+    profiler = (frame,capture) => sampleTransition(frame,link,capture,identify,compile);
   }
   if (quality) await observePlayback(page,display,transition);
   let aborted = 0;
@@ -221,6 +236,7 @@ async function launch(page,root,player,path,dolphin,visit) {
   finally { if (finishLookup) identify = await finishLookup(); }
   const launchMs = Math.round(performance.now()-started);
   const {frame} = session;
+  if (compile) await frame.evaluate(beginResumeAudio);
   step = 'region preparation';
   await frame.waitForFunction(() => {
     const r = window.EJS_emulator.Module.dolphinRegions?.();
@@ -238,6 +254,14 @@ async function launch(page,root,player,path,dolphin,visit) {
   });
   const first = await sample();
   page.off('response',observed);
+  if (compile) {
+    step = 'Resume audio coverage';
+    const pending = await frame.waitForFunction(() => window.finishResumeAudio(),null,
+      {polling:100,timeout:10000});
+    const audio = await pending.jsonValue();
+    await pending.dispose();
+    console.log(JSON.stringify({event:'resume',...diagnosticLabel,audio}));
+  }
   const prefix = 'data/cores/dolphin-webgpu/';
   const rust = mode === 'default';
   if (diagnostic) {
@@ -251,8 +275,7 @@ async function launch(page,root,player,path,dolphin,visit) {
     await session.quit({save:false});
     return;
   }
-  const label = profiler ? {diagnostic:'worker-profile'} : {};
-  console.log(JSON.stringify({version:dolphin.version,mode,action,...label,launchMs,first,
+  console.log(JSON.stringify({version:dolphin.version,mode,action,...diagnosticLabel,launchMs,first,
     compilerFetch:loaded.has(prefix+'compiler/region-worker.wasm'),
     directFetch:loaded.has(prefix+'compiler/paired-worker.wasm')}));
   requireCheck(first.state === 'ready' && first.rejected === 0 && first.chains > 0 &&
@@ -265,8 +288,10 @@ async function launch(page,root,player,path,dolphin,visit) {
     (rust || !loaded.has(prefix+'compiler/paired-worker.wasm')));
   if (quality) {
     verifyDisplay?.();
+    verifyWarmup?.();
+    if (warm) requireCheck(first.restored && first.warmed > 0);
     step = 'playback';
-    const emit = row => console.log(JSON.stringify({...row,...label}));
+    const emit = row => console.log(JSON.stringify({...row,...diagnosticLabel}));
     const capture = onGap => playback(session,count,display,emit,transition,onGap);
     if (profiler) emit({event:'worker',...await profiler(frame,capture)});
     else await capture();

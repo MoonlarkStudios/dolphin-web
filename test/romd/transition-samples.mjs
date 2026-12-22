@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {sampleWindow} from '../guest-cpu.mjs';
 
-function transitionClock(marks,{start,finish},{from,to}) {
+export function transitionClock(marks,{start,finish},{from,to}) {
   function mark(side) {
     const found = marks.filter(m => m.name === 'dolphin.transition.' + side);
     if (found.length !== 1 || ![found[0].pid,found[0].tid,found[0].ts].every(Number.isSafeInteger))

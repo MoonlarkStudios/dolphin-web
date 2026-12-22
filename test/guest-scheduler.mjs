@@ -55,9 +55,10 @@ export function observedWork(samples, first, last) {
   const inner = samples.filter(s => s.start > first.ts && s.end < last.ts);
   if (!a || !d || first.ts-a.start > 100000 || d.end-last.ts > 100000)
     throw Error('Missing scheduler brackets');
+  const waitObserved = samples.at(-1).wait > samples[0].wait;
   function delta(x,y) {
     return {minSpanMs:(y.start-x.end)/1000,maxSpanMs:(y.end-x.start)/1000,
-      cpuMs:(y.cpu-x.cpu)/1e6,runQueueMs:(y.wait-x.wait)/1e6,slices:y.slices-x.slices,
+      cpuMs:(y.cpu-x.cpu)/1e6,runQueueMs:waitObserved ? (y.wait-x.wait)/1e6 : null,slices:y.slices-x.slices,
       voluntary:y.voluntary-x.voluntary,involuntary:y.involuntary-x.involuntary};
   }
   return {inside:inner.length > 1 ? delta(inner[0],inner.at(-1)) : null,enclosing:delta(a,d)};
