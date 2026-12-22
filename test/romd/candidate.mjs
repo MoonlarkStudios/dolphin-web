@@ -14,6 +14,7 @@ import {installProbe} from './probe.mjs';
 import {installPacing,pacingExposure,verifyPacingSample} from './pacing.mjs';
 import {batchSource,verifyBatchStages} from './batch-slicing.mjs';
 import {verifiedReport} from './diagnostics.mjs';
+import {imagePin,readImagePin} from './image-pin.mjs';
 import {profiles,withHardware} from '../qualification/hardware/index.mjs';
 
 function requireCheck(ok) {
@@ -144,7 +145,9 @@ async function run() {
     player.origin === urls.player && Number(player.port) >= 1024);
   const port = Number(env.ROMD_IMAGE_PORT);
   requireCheck(Number.isInteger(port) && port >= 1024 && port <= 65535);
-  const {dolphin} = json(join(root,'web/tools/emulatorjs/pin.json'));
+  step = 'image source revision';
+  const dolphin = imagePin(json(join(root,'web/tools/emulatorjs/pin.json')),env.ROMD_IMAGE_REVISION,
+    revision => readImagePin(root,revision));
   const path = '/dolphin/' + dolphin.version + '/';
   mkdirSync('test-results',{recursive:true,mode:0o700});
   const base = realpathSync('test-results');

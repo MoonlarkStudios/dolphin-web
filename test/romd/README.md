@@ -49,6 +49,16 @@ downloaded revision, package, compiler and preparation data against
 the expected inputs and live player. Legacy schema 1 remains readable
 for upgrade checks of `4.2.3-16` through `4.2.3-18`.
 
+For a comparison on a fixed source portal, select each local image by
+its own `ROMD_IMAGE_PORT` and full `ROMD_IMAGE_REVISION`. Both commits
+must be available in the portal's local Git repository. The harness
+reads the expected manifest digest from that commit. It refuses changes
+to the surrounding EmulatorJS pin or reuse of the current package version
+with different digests. Keep the registry of images and their revisions
+private. The source checkout still controls account, media and save access.
+Without an image revision, checks that do not need a diagnostic download
+use the checkout's current pin.
+
 To investigate an intermittent slot failure, use `default reloads`
 and `cpp reloads` with the same disposable profile. Each visit resumes,
 loads slot 1 twelve times through the pause menu and requires successive

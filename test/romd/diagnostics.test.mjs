@@ -2,6 +2,33 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {verifiedReport} from './diagnostics.mjs';
+import {imagePin} from './image-pin.mjs';
+
+test('an immutable image may change only the versioned Dolphin pin',() => {
+  const revision = 'e'.repeat(40);
+  const dolphin = {version:'4.2.3-20',manifestSha256:'a'.repeat(64),
+    archiveSha256:'b'.repeat(64),sourceCommit:'c'.repeat(40)};
+  const local = {schemaVersion:2,version:'4.2.3',cores:['dolphin','mgba'],dolphin};
+  const next = {...dolphin,version:'4.2.3-21',manifestSha256:'d'.repeat(64)};
+  assert.equal(imagePin(local),dolphin);
+  assert.equal(imagePin(local,revision,() => local),dolphin);
+  assert.equal(imagePin(local,revision,id => {
+    assert.equal(id,revision);
+    return {...local,dolphin:next};
+  }),next);
+  for (const id of ['HEAD','',revision.slice(1),revision+'~1',null]) {
+    let read = false;
+    assert.throws(() => imagePin(local,id,() => { read = true; return local; }));
+    assert.equal(read,false);
+  }
+  for (const pin of [{...local,cores:['dolphin']},{...local,version:'4.2.4'},
+    {...local,schemaVersion:3},{...local,dolphin:null},
+    ...[{version:dolphin.version},{sourceCommit:'bad'},{archiveSha256:''},
+      {manifestSha256:'bad'},{extra:true},{version:'4.2.3-21/other'}]
+      .map(overrides => ({...local,dolphin:{...next,...overrides}}))])
+    assert.throws(() => imagePin(local,revision,() => pin));
+  assert.throws(() => imagePin(local,revision,() => { throw Error('Missing commit'); }));
+});
 
 test('a private release report requires exact, independent image and runtime identities',() => {
   const revision = 'b'.repeat(40);
