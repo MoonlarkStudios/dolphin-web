@@ -79,6 +79,14 @@ survive. The usual player checks then require a restored slot, running
 frames, compiler evidence, pause and resume, and Quit without saving.
 Exclude these deliberately delayed launches from performance results.
 
+Use `resume-discovery` with the same two compiler settings and slot to
+interrupt the earlier player configuration fetch on the title page.
+The portal must offer **Check playability** and fetch the configuration
+successfully in the same document. One click must lead to **Resume**
+before any grant or disc request. This separate diagnostic
+uses a network failure without delaying or intercepting the manifest.
+It also disables the browser HTTP cache for the visit.
+
 To investigate an intermittent slot failure, use `default reloads`
 and `cpp reloads` with the same disposable profile. Each visit resumes,
 loads slot 1 twelve times through the pause menu and requires successive

@@ -8,6 +8,7 @@ import {chromium} from 'playwright';
 import {chromiumOptions,requireHardware} from '../chromium.mjs';
 import {openRomd,checkUnavailable,switchPlan} from './session.mjs';
 import {interruptManifest} from './manifest-retry.mjs';
+import {interruptDiscovery} from './discovery-retry.mjs';
 import {beginResumeAudio,observePlayback,playback,windowCount} from './playback.mjs';
 import {failureSignal} from '../endurance.mjs';
 import {installExecutionMarkers,readExecutionMarkers} from './execution.mjs';
@@ -35,7 +36,7 @@ const sliced = action === 'resume-sliced';
 const pacing = action === 'resume-paced' || action === 'resume-unpaced' || slicing;
 const paced = action === 'resume-paced';
 const startup = action === 'resume-audio' || action === 'resume-audio-warm' || pacing;
-const retry = action === 'resume-retry';
+const retry = action === 'resume-retry' || action === 'resume-discovery';
 const recover = action === 'resume' || retry || action === 'reloads' || quality || startup;
 const env = process.env;
 const warm = action === 'resume-audio-warm' || env.ROMD_TRANSITION_PROFILE === 'compile-warm';
@@ -242,7 +243,8 @@ async function launch(page,root,player,path,dolphin,visit) {
   const fixture = {root,diagnostics:false,recover:visit ? visit.action === 'resume' : recover,
     fingerprint:env.QUAL_FINGERPRINT,titleId:visit?.titleId ?? env.QUAL_TITLE,timeoutMs:120000};
   if (action === 'reloads' || retry) fixture.timings = [];
-  if (retry) fixture.beforeHandoff = await interruptManifest(page);
+  if (action === 'resume-retry') fixture.beforeHandoff = await interruptManifest(page);
+  if (action === 'resume-discovery') fixture.beforePlayability = await interruptDiscovery(page,player.origin);
   if (unavailable || refuseWebGL) {
     let transferred = false;
     await page.route('**/*',route => {

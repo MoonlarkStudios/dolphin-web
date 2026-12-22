@@ -188,10 +188,11 @@ async function handoffStage(page) {
 }
 
 async function launch(page, {origin, player}, path, recover, timeout, stage,
-    {diagnostics = true,beforeStart,beforeHandoff,startup = false}) {
+    {diagnostics = true,beforeStart,beforePlayability,beforeHandoff,startup = false}) {
   const check = button(page,'Check playability');
   const play = recover ? button(page,'Resume') : page.getByRole('link',{name:/^(Play Now|Start normally)$/});
-  await stage('playability',async () => {
+  if (beforePlayability) await stage('interrupted discovery retry',() => beforePlayability(check,play));
+  else await stage('playability',async () => {
     await check.or(play).waitFor({timeout});
     if (await check.isVisible()) await check.click({timeout});
   });
