@@ -34,7 +34,8 @@ const diagnosticLabel = startup ? {diagnostic:action} : env.ROMD_TRANSITION_LINK
 let step = 'setup';
 let context;
 
-async function checkDownload(page,frame,version,rust,compiler) {
+async function checkDownload(page,frame,dolphin,rust,first) {
+  const {compiler} = first;
   step = 'diagnostic download';
   const panel = frame.locator('details.romd-diagnostics');
   await page.mouse.move(1230,666);
@@ -43,10 +44,27 @@ async function checkDownload(page,frame,version,rust,compiler) {
     panel.getByRole('button',{name:'Download diagnostics'}).click({timeout:10000})]);
   requireCheck(download.suggestedFilename() === 'romd-gamecube-diagnostics.json');
   const report = json(await download.path());
-  requireCheck(report.packageVersion === version && report.rustEnabled === rust &&
+  requireCheck(report.packageVersion === dolphin.version && report.rustEnabled === rust &&
     report.compiler.queuedFragments.rewritten === compiler.rewritten &&
     report.compiler.queuedFragments.direct === compiler.direct &&
     report.regions.state === 'ready' && report.regions.chainingObserved);
+  if (report.schemaVersion === 2) {
+    requireCheck(report.packageManifestSha256 === dolphin.manifestSha256 &&
+      report.emulatorJsVersion === dolphin.version.split('-')[0] &&
+      /^[a-f0-9]{40}$/.test(report.romdPlayerRevision) &&
+      (!env.ROMD_IMAGE_REVISION || report.romdPlayerRevision === env.ROMD_IMAGE_REVISION) &&
+      Number.isSafeInteger(report.gpuStartupMs) && report.gpuStartupMs >= 0 &&
+      Number.isSafeInteger(report.wasmMemoryBytes) && report.wasmMemoryBytes > 0 &&
+      typeof report.blockJit.tableFull === 'boolean' &&
+      [report.blockJit.engineRejections,report.blockJit.transientRejections,
+        report.presentation.stalePicturesHeld,report.presentation.stalePicturesHeldAcrossLoad]
+        .every(value => Number.isSafeInteger(value) && value >= 0) &&
+      Number.isSafeInteger(report.audioDriver?.rateHz) && report.audioDriver.rateHz > 0 &&
+      ['submittedFrames','suspendedFrames','rejectedFrames','restarts','resets'].every(name =>
+        Number.isSafeInteger(report.audioDriver[name]) && report.audioDriver[name] >= 0) &&
+      report.regions.preparationMs === first.ms && report.regions.modules === first.modules &&
+      report.regions.warmed === first.warmed);
+  } else requireCheck(report.schemaVersion === 1 && /^4\.2\.3-1[6-8]$/.test(dolphin.version));
   await download.delete();
   await panel.locator('summary').click({timeout:10000});
 }
@@ -318,7 +336,7 @@ async function launch(page,root,player,path,dolphin,visit) {
     await session.quit({save:false});
     return;
   }
-  await checkDownload(page,frame,dolphin.version,rust,first.compiler);
+  await checkDownload(page,frame,dolphin,rust,first);
   await lifecycle(page,session,sample,visit?.action ?? action);
 }
 

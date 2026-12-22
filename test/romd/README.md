@@ -41,6 +41,13 @@ A browser-local resolver rule directs the configured player port to the
 specified nginx port. Check the returned server, config and manifest before
 launch. Keep the separate full HTTPS packaged rehearsal mandatory.
 
+For new builds, pass the full ROMD commit ID as the
+`ROMD_SOURCE_REVISION` build argument. Set `ROMD_IMAGE_REVISION` to
+the same ID when running the lifecycle checks. They compare the
+downloaded revision, package, compiler and preparation data against
+the expected inputs and live player. Legacy schema 1 remains readable
+for upgrade checks of `4.2.3-16` through `4.2.3-18`.
+
 ## Playback
 
 Start each comparison at the same slot. Keep the disk profile above and
