@@ -5,6 +5,12 @@ The [EmulatorJS worker](../emulatorjs/README.md#automatic-compilation-on-the-web
 and [direct host](../browser/README.md#experimental-region-compilation)
 use Rust to bound the module transfers they submit to the CPU.
 
+**Batch preparation, December 22.** The [worker replay](live-regions.md#faster-five-pass-preparation)
+matched every intermediate result across 22,671 recorded fragments.
+In the private player's adapter, median paired CPU time fell 53.49%
+and 58.03% in two sequences. This is preparation cost. It leaves the
+measured five-scene gameplay result below unchanged.
+
 **Floating-point register stores, December 22.** Replacing two
 identical scalar writes with one [vector store](lanes.md) increased
 median emulation CPU by 1.22% on the cumulative control and 0.78%
