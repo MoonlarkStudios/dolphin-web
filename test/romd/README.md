@@ -70,6 +70,15 @@ script requesting runtime files that have been retired. Retain the failed
 visit and check the HTML and configuration cache headers before retrying.
 Never clear site data to make a save compatibility check pass.
 
+Run `default resume-retry` and `cpp resume-retry` on a disposable
+profile with a known save. Only these diagnostics hold the first
+launch manifest request. The portal must time out without fetching
+media or opening the player, then issue a fresh request for the same
+release when the harness clicks **Try again**. The document must
+survive. The usual player checks then require a restored slot, running
+frames, compiler evidence, pause and resume, and Quit without saving.
+Exclude these deliberately delayed launches from performance results.
+
 To investigate an intermittent slot failure, use `default reloads`
 and `cpp reloads` with the same disposable profile. Each visit resumes,
 loads slot 1 twelve times through the pause menu and requires successive

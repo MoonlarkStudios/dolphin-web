@@ -5,6 +5,7 @@ import {summarizePresentation} from './presentation.mjs';
 import {runInNewContext} from 'node:vm';
 import {observeSubmissions,windowCount} from './romd/playback.mjs';
 import './romd/session.test.mjs';
+import './romd/manifest-retry.test.mjs';
 import './romd/diagnostics.test.mjs';
 import './romd/playback.test.mjs';
 import './romd/pacing.test.mjs';

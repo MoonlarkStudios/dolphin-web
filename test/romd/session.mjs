@@ -188,7 +188,7 @@ async function handoffStage(page) {
 }
 
 async function launch(page, {origin, player}, path, recover, timeout, stage,
-    {diagnostics = true,beforeStart,startup = false}) {
+    {diagnostics = true,beforeStart,beforeHandoff,startup = false}) {
   const check = button(page,'Check playability');
   const play = recover ? button(page,'Resume') : page.getByRole('link',{name:/^(Play Now|Start normally)$/});
   await stage('playability',async () => {
@@ -198,6 +198,7 @@ async function launch(page, {origin, player}, path, recover, timeout, stage,
   await stage('play or resume click',() => play.click({timeout}));
   await stage('play route',() => page.waitForURL(url => url.origin === origin &&
     url.pathname.startsWith(path+'/releases/') && url.pathname.endsWith('/play'),{timeout}));
+  if (beforeHandoff) await stage('interrupted manifest retry',beforeHandoff);
   const iframe = page.locator('[data-testid="player-stage"] iframe[data-ready="true"]');
   const alert = page.locator('[data-testid="player-launch"] [role="alert"]').first();
   let refusal, timedOut;

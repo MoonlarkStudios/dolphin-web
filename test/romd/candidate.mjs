@@ -7,6 +7,7 @@ import {join,resolve} from 'node:path';
 import {chromium} from 'playwright';
 import {chromiumOptions,requireHardware} from '../chromium.mjs';
 import {openRomd,checkUnavailable,switchPlan} from './session.mjs';
+import {interruptManifest} from './manifest-retry.mjs';
 import {beginResumeAudio,observePlayback,playback,windowCount} from './playback.mjs';
 import {failureSignal} from '../endurance.mjs';
 import {installExecutionMarkers,readExecutionMarkers} from './execution.mjs';
@@ -34,7 +35,8 @@ const sliced = action === 'resume-sliced';
 const pacing = action === 'resume-paced' || action === 'resume-unpaced' || slicing;
 const paced = action === 'resume-paced';
 const startup = action === 'resume-audio' || action === 'resume-audio-warm' || pacing;
-const recover = action === 'resume' || action === 'reloads' || quality || startup;
+const retry = action === 'resume-retry';
+const recover = action === 'resume' || retry || action === 'reloads' || quality || startup;
 const env = process.env;
 const warm = action === 'resume-audio-warm' || env.ROMD_TRANSITION_PROFILE === 'compile-warm';
 const compile = ['compile-warm','compile'].includes(env.ROMD_TRANSITION_PROFILE);
@@ -155,7 +157,7 @@ async function run() {
     requireCheck(action === 'reloads' && ['reduce','no-preference'].includes(motion));
   if (slicing) requireCheck(mode === 'default');
   requireCheck(process.argv.length === 4 && (unavailable ? ['default','disabled'].includes(mode) :
-    ['default','cpp'].includes(mode) && (['smoke','save','resume','reloads','switch'].includes(action) || quality || startup ||
+    ['default','cpp'].includes(mode) && (['smoke','save','resume','reloads','switch'].includes(action) || quality || startup || retry ||
     ((diagnostic || fallback || refuseWebGL) && mode === 'default'))));
   const root = realpathSync(env.ROMD_ROOT);
   const {urls} = json(join(root,'.data/dev/session.json'));
@@ -239,7 +241,8 @@ async function launch(page,root,player,path,dolphin,visit) {
     settings.dolphinRustEnabled === (mode === 'disabled' ? undefined : mode === 'default'));
   const fixture = {root,diagnostics:false,recover:visit ? visit.action === 'resume' : recover,
     fingerprint:env.QUAL_FINGERPRINT,titleId:visit?.titleId ?? env.QUAL_TITLE,timeoutMs:120000};
-  if (action === 'reloads') fixture.timings = [];
+  if (action === 'reloads' || retry) fixture.timings = [];
+  if (retry) fixture.beforeHandoff = await interruptManifest(page);
   if (unavailable || refuseWebGL) {
     let transferred = false;
     await page.route('**/*',route => {
