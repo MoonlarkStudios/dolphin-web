@@ -199,7 +199,10 @@ and outer bounds use observed pairs of audio and browser timestamps.
 Missing bounds are unknown. Timer counts and fence overlap help separate
 empty queues from late callbacks. The producer deltas cover increments
 observed between samples inside the longest VI gap or just outside its
-edges. Work can start earlier and report later. Shader and pipeline
+edges. The steering record brackets the scheduled 65-second axis change
+with observed browser times and surrounding guest output ordinals.
+These measure the host input update. Guest polling can occur later.
+Work can start earlier and report later. Shader and pipeline
 times can overlap, so do not add them. This diagnostic changes timing
 and allocates counters. Exclude it from CPU and memory qualification.
 
@@ -242,7 +245,11 @@ profiles out of timing comparisons and symbols out of the player.
 
 On Linux add `ROMD_TRANSITION_PROFILE=compile` to stop CPU sampling
 after worker discovery and before restore. Compare scheduler activity
-with `v8.wasm` events on the emulation thread. Count events crossing a
+with `v8.wasm` events on the emulation thread. Compare `worker.compilation`
+for the peak guest video interval with `worker.freshCompilation` across
+the entire longest fresh-picture hold. These intervals may overlap.
+Do not add their totals. A clipped interval or an unknown picture tag
+leaves the latter measurement unavailable. Count events crossing a
 window boundary separately. Durations may overlap. These events cannot
 establish what compiled on other threads or account for all worker CPU.
 Check `coverage` across the whole trace before interpreting a zero.

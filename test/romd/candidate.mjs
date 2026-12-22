@@ -427,7 +427,8 @@ async function launch(page,root,player,path,dolphin,visit) {
     (!first.compiler.direct || loaded.has(prefix+'compiler/paired-worker.wasm')) &&
     (rust || !loaded.has(prefix+'compiler/paired-worker.wasm')));
   verifyWarmup?.();
-  if (warm) requireCheck(first.restored && first.warmed > 0);
+  if (compile || warm) requireCheck(first.restored && Number.isSafeInteger(first.warmed) &&
+    first.warmed >= (warm ? 1 : 0) && first.warmed <= first.modules);
   if (startup) {
     verifyAck();
     requireCheck(first.restored);

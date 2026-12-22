@@ -131,10 +131,18 @@ export function startGameplay(windowCount) {
   window.enduranceWindow = async index => {
     const direction = index % 2 ? -1 : 1;
     let samples = 0, changes = 0, longest = 0;
+    let steering;
     // Reverse each 30-second pattern so the expected SI stick alternates.
     // Absolute deadlines keep CDP/memory sampling inside continuous play.
     for (const [step, x] of [0, -direction, 0, direction].entries()) {
-      probe('stick', () => steer(x));
+      if (index === 2 && step === 1 && window.finishTransition) {
+        // Bracket the existing two axis updates on the presentation clock.
+        // These timestamps do not tell us when the guest polled its input.
+        const deadline = performance.timeOrigin + (start + (nextSecond - 1) * 1000);
+        const before = performance.timeOrigin + performance.now();
+        probe('stick', () => steer(x));
+        steering = {deadline,before,after:performance.timeOrigin + performance.now()};
+      } else probe('stick', () => steer(x));
       const end = index * 30 + [5, 12, 21, 30][step];
       while (nextSecond <= end) {
         const target = start + nextSecond++ * 1000;
@@ -155,7 +163,7 @@ export function startGameplay(windowCount) {
     const intervals = window.scheduledAudio(audio);
     const coverage = probe('schedule', () => window.enduranceCoverage({from:before.sound, to:after.sound, intervals}));
     const trace = index === 0 ? window.finishAudioRestore?.(after.sound) : undefined;
-    const transition = window.finishTransition?.(after.sound, intervals);
+    const transition = window.finishTransition?.(after.sound, intervals, steering);
     prune(after.sound);
     const driver = {};
     for (const key of ['submitted','rejected','restarts','resets','suspended'])
