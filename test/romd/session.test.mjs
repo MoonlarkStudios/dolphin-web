@@ -4,7 +4,16 @@ import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {openRomd,switchPlan,watchRestore} from './session.mjs';
+import {launchAlertStage,openRomd,switchPlan,watchRestore} from './session.mjs';
+
+test('portal alerts distinguish incomplete manifests without exposing private text',() => {
+  const detail = ' Disc: private.rvz?grant=sensitive';
+  assert.equal(launchAlertStage('This release needs a complete, supported single-disc launch target.'+detail),
+    'incomplete disc launch manifest');
+  assert.equal(launchAlertStage('Choose one complete disc image or a single CUE with its BIN tracks.'+detail),
+    'disc layout');
+  assert.equal(launchAlertStage(detail),'portal launch alert');
+});
 
 test('title switching requires two distinct explicit selections and returns to the first',() => {
   for (const id of [undefined,null,'','a','../b','a/b']) assert.throws(() => switchPlan('a',id));

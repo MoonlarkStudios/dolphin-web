@@ -135,6 +135,16 @@ async function selectTitle(page, {origin,titles}, timeout) {
   throw Error('No verified GameCube title');
 }
 
+// Error text can contain file names and grants. Recognize known portal
+// messages only and never include any part of the original text in logs.
+export function launchAlertStage(message) {
+  if (message.includes('This release needs a complete, supported single-disc launch target.'))
+    return 'incomplete disc launch manifest';
+  if (message.includes('Choose one complete disc image or a single CUE with its BIN tracks.'))
+    return 'disc layout';
+  return 'portal launch alert';
+}
+
 async function launch(page, {origin, player}, path, recover, timeout, diagnostics, beforeStart, startup = false) {
   const check = button(page,'Check playability');
   const play = recover ? button(page,'Resume') : page.getByRole('link',{name:/^(Play Now|Start normally)$/});
@@ -146,13 +156,19 @@ async function launch(page, {origin, player}, path, recover, timeout, diagnostic
       url.pathname.endsWith('/play'),{timeout});
   });
   const iframe = page.locator('[data-testid="player-stage"] iframe[data-ready="true"]');
-  const frame = await stage('player ready',async () => {
+  const alert = page.locator('[data-testid="player-launch"] [role="alert"]').first();
+  await stage('verified media handoff',() => iframe.or(alert).first().waitFor({timeout}));
+  if (await alert.isVisible()) {
+    const reason = await stage('player alert',() => alert.innerText({timeout}));
+    throw Error('ROMD qualification failed at ' + launchAlertStage(reason));
+  }
+  const frame = await stage('player origin',async () => {
     const target = await (await iframe.elementHandle({timeout})).contentFrame();
     requireMatch(target && new URL(target.url()).origin === player);
     if (beforeStart) await beforeStart(target);
-    await button(target,recover ? 'Resume game' : 'Start game').click({timeout});
     return target;
   });
+  await stage('player start button',() => button(frame,recover ? 'Resume game' : 'Start game').click({timeout}));
   await stage('player startup',async () => {
     await frame.locator('body[data-playing="true"]').waitFor({timeout});
     await page.locator('[data-testid="player-launch"][data-playing="true"]').waitFor({timeout});
