@@ -4,11 +4,11 @@ import {checkRefillTrace, largestAudioGap, observeRefillTrace, summarizeRefillTr
 import {armRestoreFields, fieldReport} from './restore-fields.mjs';
 
 // HarnessLoadStats v2. The header occupies word zero.
-const producerKeys = [
+export const producerKeys = Object.freeze([
   'texLoads', 'texBytes', 'texDecodeUs', 'texCopyPushUs', 'shaderCompiles',
   'shaderGenUs', 'shaderXlatPushUs', 'pipelineMisses', 'pipelineUs',
   'xlatGlslangUs', 'xlatNagaUs', 'xlatPushUs', 'xlatWgslBytes', 'xlatDuplicates', 'xlatUntracked'
-];
+]);
 
 const usesCounters = mode => mode === 'producer' || mode === 'fields';
 export const prefixSeconds = mode => mode === 'early' ? 15 :

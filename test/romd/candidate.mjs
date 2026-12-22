@@ -18,7 +18,8 @@ function requireCheck(ok) {
 }
 const json = path => JSON.parse(readFileSync(path,'utf8'));
 const [mode,action] = process.argv.slice(2);
-const display = action === 'display';
+const transition = action === 'transition';
+const display = action === 'display' || transition;
 const quality = action === 'quality' || display;
 const fallback = action === 'fallback';
 const unavailable = action === 'unavailable';
@@ -184,7 +185,8 @@ async function launch(page,root,player,path,dolphin,visit) {
       });
   }
   const count = quality && windowCount(env.ROMD_SECONDS);
-  if (quality) await observePlayback(page,display);
+  if (transition) requireCheck(count === 4);
+  if (quality) await observePlayback(page,display,transition);
   let aborted = 0;
   if (fallback) {
     await page.route(player.origin+path+'data/cores/dolphin-webgpu/compiler/region-worker.wasm',
@@ -249,7 +251,7 @@ async function launch(page,root,player,path,dolphin,visit) {
   if (quality) {
     verifyDisplay?.();
     step = 'playback';
-    await playback(session,count,display,row => console.log(JSON.stringify(row)));
+    await playback(session,count,display,row => console.log(JSON.stringify(row)),transition);
     await session.quit({save:false});
     return;
   }

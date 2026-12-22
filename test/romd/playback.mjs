@@ -5,6 +5,10 @@ import {observeAudioSchedule,audioCoverage} from '../audio-schedule.mjs';
 import {startGameplay} from '../endurance-session.mjs';
 import {rss,summarize} from '../endurance.mjs';
 import {summarizePresentation} from '../presentation.mjs';
+import {producerKeys} from '../audio-restore.mjs';
+import {observeRefillTrace} from '../refill-trace.mjs';
+import {beginTransition,transitionReport} from './transition.mjs';
+import {installTransitionVi} from './transition-vi.mjs';
 
 export function windowCount(value = '30') {
   if (!['30','120','900','1800','3600'].includes(value)) throw Error('Invalid duration');
@@ -38,7 +42,8 @@ export function observeSubmissions() {
             const durations = tasks.filter(t => t.at >= from && t.at <= to).map(t => t.ms);
             const mainThread = observer ?
               {longTasks:durations.length,longestMs:Math.max(0,...durations)} : null;
-            const sample = {from,to,frames:frames.filter(f => f.at <= to),mainThread};
+            const sample = {from,to,frames:frames.filter(f => f.at <= to),mainThread,
+              ...(observer && {tasks:tasks.filter(t => t.at <= to)})};
             frames = frames.filter(f => f.at > to);
             tasks = tasks.filter(t => t.at > to);
             from = to;
@@ -58,10 +63,14 @@ export function observeSubmissions() {
   };
 }
 
-export async function observePlayback(page,display) {
+export async function observePlayback(page,display,transition = false) {
   await page.addInitScript(observeAudioSchedule);
   await page.addInitScript({content:'window.enduranceCoverage = ' + audioCoverage.toString()});
   if (display) await page.addInitScript(observeSubmissions);
+  if (transition) {
+    await page.addInitScript(installTransitionVi);
+    await page.addInitScript({content:'window.transitionRefill = ' + observeRefillTrace.toString()});
+  }
 }
 
 async function sampleWindow(frame,index) {
@@ -78,7 +87,8 @@ async function sampleWindow(frame,index) {
   }
 }
 
-export async function playback(session,count,display,emit) {
+export async function playback(session,count,display,emit,transition = false) {
+  if (transition && (!display || count !== 4)) throw Error('Invalid transition window');
   if (display && count > 4) throw Error('Presentation tracing is limited to two minutes');
   await session.restore();
   const {frame} = session;
@@ -92,11 +102,14 @@ export async function playback(session,count,display,emit) {
     emit({event:'restored',...start,...await memory()});
     const windows = [];
     for (let i = 0; i < count; ++i) {
+      if (transition && i === 2) await frame.evaluate(beginTransition,producerKeys.length);
       const row = await sampleWindow(frame,i);
       if (display) {
         const sample = await frame.evaluate(() => window.finishSubmissions());
         row.submissions = summarizePresentation(sample,{extended:true});
         row.mainThread = sample.mainThread;
+        if (transition && i === 2) row.transition = transitionReport(row.transition,sample);
+        else if (row.transition !== undefined) throw Error('Unexpected transition trace');
       }
       Object.assign(row.memory,await memory());
       windows.push(row);

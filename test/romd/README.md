@@ -79,6 +79,26 @@ in the GPU or emulation workers are outside that signal. Neither this
 diagnostic nor the audio observer establishes
 uninstrumented CPU savings.
 
+To investigate the interruption after a minute of gameplay, repeat a
+120-second display run with `ROMD_SECONDS=120 node test/romd/candidate.mjs default transition`.
+Repeat with the C++ port and mode against the same disposable slot. Keep
+the ordinary quality and display controls. This additional trace enables
+the valid video output ring and graphics counters for the third window,
+without requesting GPU capture or another guest fence. Use a fresh player
+process. It rejects an already active ring or allocated counters.
+
+All host offsets are relative to the third display window. Read the
+longest gap between valid guest video outputs alongside its guest time
+and overlap with the longest fresh submission gap. A held picture alone
+does not establish a CPU stall. The audio clock is independent. Inner
+and outer bounds use observed pairs of audio and browser timestamps.
+Missing bounds are unknown. Timer counts and fence overlap help separate
+empty queues from late callbacks. The producer deltas cover increments
+observed between samples inside the longest VI gap or just outside its
+edges. Work can start earlier and report later. Shader and pipeline
+times can overlap, so do not add them. This diagnostic changes timing
+and allocates counters. Exclude it from CPU and memory qualification.
+
 On Linux the hardware controller can additionally constrain a quality
 run. Display diagnostics accept only the unloaded reference profile.
 Use distinct physical cores, one logical CPU per core.

@@ -155,6 +155,7 @@ export function startGameplay(windowCount) {
     const intervals = window.scheduledAudio(audio);
     const coverage = probe('schedule', () => window.enduranceCoverage({from:before.sound, to:after.sound, intervals}));
     const trace = index === 0 ? window.finishAudioRestore?.(after.sound) : undefined;
+    const transition = window.finishTransition?.(after.sound, intervals);
     prune(after.sound);
     const driver = {};
     for (const key of ['submitted','rejected','restarts','resets','suspended'])
@@ -167,6 +168,7 @@ export function startGameplay(windowCount) {
       video:{samples, changes, longestUnchangedMs:Math.round(Math.max(longest, after.at - lastChange))},
       ...(display && {display:display.finishWindow()}),
       ...(trace && {trace}),
+      ...(transition && {transition}),
       ...(regionTrial && {regionTrial}),
       audio:{...coverage, driver}
     };
