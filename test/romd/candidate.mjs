@@ -371,14 +371,20 @@ async function launch(page,root,player,path,dolphin,visit) {
     finally { await pending.dispose(); }
     verifyPacingSample(passive);
   }
-  step = 'region preparation';
-  await frame.waitForFunction(() => {
+  step = 'region readiness and chaining';
+  const ready = await frame.waitForFunction(() => {
     const r = window.EJS_emulator.Module.dolphinRegions?.();
     return r && r.state !== 'preparing' && (r.state !== 'ready' || r.chained > 0);
   },null,{polling:200,timeout:120000});
-  const sample = () => frame.evaluate(() => {
+  await ready.dispose();
+  const sample = async () => {
+    const result = await frame.evaluate(readPlayerState);
+    if (!result) throw Error('ROMD qualification failed at field fence');
+    return result;
+  };
+  function readPlayerState() {
     const c = window.EJS_emulator.Module;
-    if (!c._DolphinWeb_SyncField()) throw Error('No field fence');
+    if (!c._DolphinWeb_SyncField()) return null;
     const r = c.dolphinRegions();
     const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
     const declined = count(r.declined), invalid = count(r.invalid), stale = count(r.stale);
@@ -390,7 +396,8 @@ async function launch(page,root,player,path,dolphin,visit) {
       audio:c.AL?.currentCtx?.audioCtx?.state,presenting:c.presentation.stats.active,
       restored:c.presentation.stats.epoch > 0 &&
         c.presentation.stats.epoch === c.presentation.stats.appliedEpoch};
-  });
+  }
+  step = 'initial player snapshot';
   const first = await sample();
   page.off('response',observed);
   if (compile || (startup && !pacing)) {
@@ -418,6 +425,7 @@ async function launch(page,root,player,path,dolphin,visit) {
   console.log(JSON.stringify({version:dolphin.version,mode,action,...diagnosticLabel,launchMs,first,
     compilerFetch:loaded.has(prefix+'compiler/region-worker.wasm'),
     directFetch:loaded.has(prefix+'compiler/paired-worker.wasm')}));
+  step = 'region installation and compiler checks';
   requireCheck(first.state === 'ready' && first.rejected === 0 && first.chains > 0 &&
     first.presenting && first.compiler.policy && first.compiler.requested === rust &&
     first.compiler.fallbacks === Number(fallback) && aborted === Number(fallback) &&
