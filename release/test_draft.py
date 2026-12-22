@@ -5,8 +5,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from draft import (committed_files, encoded, player, read_template, relative,
+from draft import (ASSEMBLER, ASSEMBLY_SOURCES, committed_files, encoded, player, read_template, relative,
                    update_metadata, update_sources, write_archive)
 from git_packs import git
 
@@ -85,6 +86,26 @@ class DraftTest(unittest.TestCase):
                 update_sources(dict(self.files), {**self.next, name: b'changed'}, pin(2)['version'])
         with self.assertRaisesRegex(ValueError, 'prior source inventory'):
             update_sources({**self.files, 'source/compiler/main.rs': b'changed'}, self.next, pin(2)['version'])
+
+    def test_assembler_inputs_are_reviewed_together(self):
+        root = Path(__file__).resolve().parents[1]
+        files = dict(self.files)
+        sources = {**self.next, **{name: (root / name).read_bytes() for name in ASSEMBLY_SOURCES}}
+        with self.assertRaisesRegex(ValueError, 'assembler'):
+            update_sources(dict(files), sources, pin(2)['version'])
+        upstream = b'synthetic original'
+        files['source/' + ASSEMBLER] = upstream
+        expected = sha256(upstream).hexdigest()
+        files['source.json'] = encoded({**json.loads(files['source.json']), ASSEMBLER: expected})
+        with patch('draft.UPSTREAM_ASSEMBLER_SHA256', expected):
+            updates = update_sources(dict(files), sources, pin(2)['version'])
+            self.assertTrue(ASSEMBLY_SOURCES.keys() <= set(updates))
+            for name in ASSEMBLY_SOURCES:
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'assembler'):
+                    update_sources(dict(files), {**sources, name: sources[name] + b' '}, pin(2)['version'])
+            with self.assertRaisesRegex(ValueError, 'Review source'):
+                update_sources(dict(files), {**sources, 'emulatorjs/patches/other.js.patch': b'new'},
+                               pin(2)['version'])
 
     def test_packaging_change(self):
         name = 'scripts/player-package.mjs'

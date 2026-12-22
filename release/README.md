@@ -155,6 +155,9 @@ in the player packaging script. Updating dependencies,
 source selection, toolchains, notice inputs, recipient scripts or the
 package layout requires a new inventory review. This procedure allows
 only a narrow set of compiler, harness and maintainer source changes.
+The region assembler patch requires the original source from the previous
+archive and the exact reviewed patch and two staging scripts listed in
+`draft.py`. A change to any of those bytes requires a fresh review.
 Even within that set, verify any new credits, linked code and generated
 assets. Reproduce the archive in a second directory and compare the bytes.
 Verify the checksums and follow the enclosed README from a fresh environment

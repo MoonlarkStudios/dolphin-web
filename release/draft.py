@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Draft a recipient archive for a compiler-only update of a pinned player."""
+"""Draft a recipient archive for a compiler or assembler update of a pinned player."""
 
 import argparse
 import gzip
@@ -14,6 +14,17 @@ import tarfile
 from git_packs import git
 from notice_inputs import verify_external
 from source_kit import digest, verify_player
+
+
+# The existing source subset includes the exact upstream assembler. Only
+# these reviewed staging changes can reuse its inventory without a new pin.
+ASSEMBLER = 'vendor/wasm-dolphin/src/aot-region-module.js'
+UPSTREAM_ASSEMBLER_SHA256 = 'd94db9653c81c2dff73d5fa715118c21a5c5f0c00a39c2b1ade0095db8a5e340'
+ASSEMBLY_SOURCES = {
+    'emulatorjs/patches/aot-region-module.js.patch': '42a91b028e607d0e815323d60c1038bad1805f80cea2c4aa382d978058b94002',
+    'scripts/region-assets.mjs': 'd4cfd12ea27580feb02232ffe12cf9a14fd79ba487009d818700238f13baffd3',
+    'scripts/stage_sources.py': '2d2e7893e66aa4b9aceee61210f592a68472280cadb988ba0656122ef92524a7',
+}
 
 
 def player(pin):
@@ -93,14 +104,21 @@ def update_sources(files, sources, version):
             previous[package].replace(before, after) != sources.get(package)):
         raise ValueError('Review changes to the player packaging contract')
     changed = []
+    if any(sources.get(path) != previous.get(path) for path in ASSEMBLY_SOURCES):
+        if (hashes.get(ASSEMBLER) != UPSTREAM_ASSEMBLER_SHA256
+                or any(sha256(sources.get(path, b'')).hexdigest() != expected
+                       for path, expected in ASSEMBLY_SOURCES.items())):
+            raise ValueError('Review assembler source and staging inputs')
     for name in sorted(sources.keys() | {k for k in previous if not k.startswith('vendor/')}):
         if sources.get(name) == previous.get(name):
             continue
         # A new build recipe, dependency, notice or file type needs a fresh review.
-        if not re.fullmatch(r'browser/compiler/.+\.js|compiler/.+\.rs|compiler/README\.md|'
-                            r'release/(?:(?:test_)?(?:draft|notice_inputs)\.py|README\.md)|'
-                            r'emulatorjs/patches/.+\.cpp\.patch|scripts/player-package\.mjs|'
-                            r'test/.+\.(?:md|mjs)', name) or name not in sources:
+        permitted = name in ASSEMBLY_SOURCES or re.fullmatch(
+            r'browser/compiler/.+\.js|compiler/.+\.rs|compiler/README\.md|'
+            r'release/(?:(?:test_)?(?:draft|notice_inputs)\.py|README\.md)|'
+            r'emulatorjs/patches/.+\.cpp\.patch|scripts/player-package\.mjs|'
+            r'test/.+\.(?:md|mjs)', name)
+        if not permitted or name not in sources:
             raise ValueError(f'Review source and notice inventory for {name}')
         body = sources[name]
         if '\0' in body.decode():
