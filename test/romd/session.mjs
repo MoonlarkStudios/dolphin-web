@@ -6,10 +6,20 @@ import {join} from 'node:path';
 
 // Playwright diagnostics can include form values, grant URLs and private paths.
 // Report only static stage names, including for read and navigation failures.
-async function stage(name, run) {
-  try { return await run(); }
-  catch { throw Error('ROMD qualification failed at ' + name); }
+function sessionStages(timings) {
+  return async (name, run) => {
+    const start = timings && performance.now();
+    let outcome = 'passed';
+    try { return await run(); }
+    catch (error) {
+      outcome = error?.name === 'TimeoutError' ? 'timeout' : 'failed';
+      throw Error('ROMD qualification failed at ' + name);
+    } finally {
+      timings?.push({stage:name,ms:Math.round(performance.now()-start),outcome});
+    }
+  };
 }
+const prerequisite = sessionStages();
 
 function requireMatch(condition) {
   if (!condition) throw Error('Unexpected ROMD fixture or session');
@@ -147,22 +157,31 @@ export function launchAlertStage(message) {
   return 'portal launch alert';
 }
 
-async function launch(page, {origin, player}, path, recover, timeout, diagnostics, beforeStart, startup = false) {
+async function launch(page, {origin, player}, path, recover, timeout, stage,
+    {diagnostics = true,beforeStart,startup = false}) {
   const check = button(page,'Check playability');
   const play = recover ? button(page,'Resume') : page.getByRole('link',{name:/^(Play Now|Start normally)$/});
   await stage('playability',async () => {
     await check.or(play).waitFor({timeout});
     if (await check.isVisible()) await check.click({timeout});
-    await play.click({timeout});
-    await page.waitForURL(url => url.origin === origin && url.pathname.startsWith(path+'/releases/') &&
-      url.pathname.endsWith('/play'),{timeout});
   });
+  await stage('play or resume click',() => play.click({timeout}));
+  await stage('play route',() => page.waitForURL(url => url.origin === origin &&
+    url.pathname.startsWith(path+'/releases/') && url.pathname.endsWith('/play'),{timeout}));
   const iframe = page.locator('[data-testid="player-stage"] iframe[data-ready="true"]');
   const alert = page.locator('[data-testid="player-launch"] [role="alert"]').first();
-  await stage('verified media handoff',() => iframe.or(alert).first().waitFor({timeout}));
-  if (await alert.isVisible()) {
-    const reason = await stage('player alert',() => alert.innerText({timeout}));
-    throw Error('ROMD qualification failed at ' + launchAlertStage(reason));
+  let refusal;
+  try {
+    await stage('verified media handoff',async () => {
+      await iframe.or(alert).first().waitFor({timeout});
+      if (await alert.isVisible()) {
+        refusal = launchAlertStage(await alert.innerText({timeout}));
+        throw Error('Media unavailable');
+      }
+    });
+  } catch (error) {
+    if (refusal) throw Error('ROMD qualification failed at ' + refusal);
+    throw error;
   }
   const frame = await stage('player origin',async () => {
     const target = await (await iframe.elementHandle({timeout})).contentFrame();
@@ -171,10 +190,9 @@ async function launch(page, {origin, player}, path, recover, timeout, diagnostic
     return target;
   });
   await stage('player start button',() => button(frame,recover ? 'Resume game' : 'Start game').click({timeout}));
-  await stage('player startup',async () => {
-    await frame.locator('body[data-playing="true"]').waitFor({timeout});
-    await page.locator('[data-testid="player-launch"][data-playing="true"]').waitFor({timeout});
-  });
+  await stage('frame playing',() => frame.locator('body[data-playing="true"]').waitFor({timeout}));
+  await stage('portal playing',() =>
+    page.locator('[data-testid="player-launch"][data-playing="true"]').waitFor({timeout}));
   // Only a cold diagnostic can observe a player before its first picture.
   // Checkpoint, resume and timing callers still require guest output.
   if (startup) {
@@ -202,10 +220,12 @@ export function watchRestore(view = window) {
   if (!emulator.paused || !stats.active || stats.epoch !== stats.appliedEpoch)
     throw Error('Restore requires an idle paused player');
   const target = stats.epoch+1;
+  const armed = view.performance.now();
   let result;
   function observe() {
     if (!stats.active || stats.epoch !== target || stats.appliedEpoch !== target) return;
     result = {epoch:stats.epoch,appliedEpoch:stats.appliedEpoch,pausedAtAck:emulator.paused,
+      armedToAckMs:Math.round(view.performance.now()-armed),
       silentAtAck:emulator.Module.AL?.currentCtx?.gain?.gain?.value === 0};
   }
   resetEvents.addEventListener('change',observe);
@@ -216,10 +236,10 @@ export function watchRestore(view = window) {
 }
 
 async function titlePage(page,options,timeout) {
-  const demo = await stage('fixture validation',() => fixture(options));
-  const login = async target => stage('local consumer sign-in',() => signIn(target,demo,options.password,timeout));
+  const demo = await prerequisite('fixture validation',() => fixture(options));
+  const login = async target => prerequisite('local consumer sign-in',() => signIn(target,demo,options.password,timeout));
   await login(page);
-  const path = await stage('GameCube selection',() => selectTitle(page,demo,timeout));
+  const path = await prerequisite('GameCube selection',() => selectTitle(page,demo,timeout));
   return {demo,login,path};
 }
 
@@ -237,7 +257,7 @@ export async function checkUnavailable(page,options,reason) {
     });
   }
   await titlePage(page,options,timeout);
-  await stage('unsupported browser feedback',async () => {
+  await prerequisite('unsupported browser feedback',async () => {
     if (refuseWebGL || (reason === 'unavailable' && await page.evaluate(() => Boolean(navigator.gpu)))) {
       const available = await page.evaluate(async () => Boolean(await navigator.gpu.requestAdapter()));
       requireMatch(available === refuseWebGL);
@@ -257,39 +277,45 @@ export async function checkUnavailable(page,options,reason) {
 // Own no process or browser. The caller supplies a fresh dedicated context
 // and can reuse it for a second tab, or reopen the same disk profile.
 export async function openRomd(page, options) {
-  const {timeoutMs:timeout = 120_000, recover = false, diagnostics = true} = options;
+  const {timeoutMs:timeout = 120_000, recover = false} = options;
+  const stage = sessionStages(options.timings);
   const {demo,login,path} = await titlePage(page,options,timeout);
-  let frame = await launch(page,demo,path,recover,timeout,diagnostics,options.beforeStart,options.startup);
+  let frame = await launch(page,demo,path,recover,timeout,stage,options);
   const menu = () => page.getByRole('dialog',{name:'Paused',exact:true});
   const paused = value => frame.waitForFunction(expected =>
     window.EJS_emulator?.paused === expected,value,{timeout});
   async function pause() {
-    if (!await menu().isVisible()) await page.keyboard.press('Escape');
-    await menu().waitFor({timeout});
-    await paused(true);
-    const back = button(menu(),'Back to pause menu');
-    if (await back.isVisible()) await back.click({timeout});
+    await stage('pause request',async () => {
+      if (!await menu().isVisible()) await page.keyboard.press('Escape');
+    });
+    await stage('pause menu',() => menu().waitFor({timeout}));
+    await stage('player paused',() => paused(true));
+    await stage('pause menu back',async () => {
+      const back = button(menu(),'Back to pause menu');
+      if (await back.isVisible()) await back.click({timeout});
+    });
   }
   async function saves(slot) {
-    requireMatch(['1','2','3','4'].includes(slot));
+    await stage('slot selection',() => requireMatch(['1','2','3','4'].includes(slot)));
     await pause();
-    await menu().locator('[data-item="saves"]').click({timeout});
-    return menu().locator('[data-row="'+slot+'"]');
+    return stage('paused slot menu',async () => {
+      await menu().locator('[data-item="saves"]').click({timeout});
+      return menu().locator('[data-row="'+slot+'"]');
+    });
   }
   return {
     get frame() { return frame; },
-    pause:() => stage('pause',pause),
+    pause,
     resume:() => stage('resume',async () => {
       await menu().locator('[data-item="resume"]').click({timeout});
       await paused(false);
     }),
     save:async (slot = '1') => {
-      const {row,before} = await stage('empty slot selection',async () => {
-        const row = await saves(slot);
+      const row = await saves(slot);
+      const before = await stage('empty slot selection',async () => {
         requireMatch(await row.getAttribute('aria-expanded',{timeout}) === null);
-        const before = await frame.evaluate(() =>
+        return frame.evaluate(() =>
           window.EJS_emulator.Module.dolphinRegions?.()?.state === 'preparing');
-        return {row,before};
       });
       await stage('empty slot save',async () => {
         await row.click({timeout});
@@ -308,7 +334,7 @@ export async function openRomd(page, options) {
       });
     },
     async restore(slot = '1') {
-      const row = await stage('paused slot menu',() => saves(slot));
+      const row = await saves(slot);
       await stage('paused slot availability',async () => {
         requireMatch(await row.getAttribute('aria-expanded',{timeout}) === 'false');
       });
@@ -332,15 +358,17 @@ export async function openRomd(page, options) {
       await stage('silence at acknowledgement',() => requireMatch(result.silentAtAck));
       return result;
     },
-    quit:({save = true} = {}) => stage('quit',async () => {
+    async quit({save = true} = {}) {
       await pause();
-      await menu().locator('[data-item="quit"]').click({timeout});
-      const dialog = page.getByRole('dialog',{name:'Leave this game?',exact:true});
-      await button(dialog,save ? 'Save & quit' : 'Leave without saving').click({timeout});
-      await page.waitForURL(url => at(url,demo.origin,path),{timeout});
-      requireMatch(frame.isDetached());
+      await stage('quit click',() => menu().locator('[data-item="quit"]').click({timeout}));
+      await stage('quit confirmation',async () => {
+        const dialog = page.getByRole('dialog',{name:'Leave this game?',exact:true});
+        await button(dialog,save ? 'Save & quit' : 'Leave without saving').click({timeout});
+      });
+      await stage('quit navigation',() => page.waitForURL(url => at(url,demo.origin,path),{timeout}));
+      await stage('quit frame detachment',() => requireMatch(frame.isDetached()));
       frame = null;
-    }),
+    },
     recover:(nextPage = page) => stage('checkpoint recovery',async () => {
       requireMatch(!frame && nextPage.context() === page.context());
       if (nextPage !== page) {
@@ -348,7 +376,7 @@ export async function openRomd(page, options) {
         await nextPage.goto(demo.origin+path,{waitUntil:'domcontentloaded',timeout});
         page = nextPage;
       }
-      frame = await launch(page,demo,path,true,timeout,diagnostics,options.beforeStart);
+      frame = await launch(page,demo,path,true,timeout,stage,{...options,startup:false});
       return frame;
     })
   };

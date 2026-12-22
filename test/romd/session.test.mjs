@@ -99,6 +99,94 @@ test('only the matching local UI gets the demo input, browser exceptions remain 
   assert.deepEqual(filled,[email,'synthetic-only']);
 });
 
+// Exercise the normal wrapper with synthetic locators. No browser, media,
+// real credentials or active developer session are required.
+function sessionPage(stop) {
+  const calls = [];
+  const act = target => {
+    calls.push(target);
+    if (target === stop) {
+      const error = Error('private.rvz?grant=never-report');
+      error.name = 'TimeoutError';
+      throw error;
+    }
+  };
+  const byRole = (_, {name}) => locator(name);
+  const locator = name => ({
+    locator,getByRole:byRole,or() { return this; },first() { return this; },
+    click:() => act(name),isVisible:() => name === 'Account' || name === 'Paused' ||
+      (stop === 'refused' && name === '[data-testid="player-launch"] [role="alert"]'),
+    innerText:() => 'ROMD cannot deliver this disc. private.rvz?grant=never-report',
+    waitFor:() => act(name),getAttribute:() => 'false',
+    elementHandle:() => ({contentFrame:() => frame})
+  });
+  const frame = {
+    getByRole:byRole,locator,url:() => 'http://localhost:31002/',isDetached:() => true,
+    waitForFunction:() => {},
+    evaluateHandle:() => ({
+      evaluate:() => {
+        if (stop === 'Load') throw Error('secondary observer failure');
+        return {epoch:5,pausedAtAck:true,silentAtAck:true,armedToAckMs:30};
+      },
+      dispose:() => act('disposed')
+    })
+  };
+  let observe, url;
+  const page = {
+    request:{get:() => ({status:() => 200,json:() => ({instanceId:'loopback'})})},
+    getByRole:byRole,locator,url:() => url,
+    on(_,listener) { observe = listener; },off() { observe = undefined; },
+    goto(path) {
+      url = path;
+      observe?.({url:() => origin+'/api/me',status:() => 200,json:() => ({email,roles:['User']})});
+    },
+    waitForResponse:() => ({status:() => 200,json:() => ({id:'test',system:{key:'gc'}})}),
+    waitForURL:() => {}
+  };
+  return {page,calls};
+}
+
+test('a portal refusal fails the handoff without returning any alert content',async t => {
+  const {root} = await checkout(t);
+  const {page} = sessionPage('refused');
+  const timings = [];
+  await assert.rejects(openRomd(page,{root,timings,recover:true}),
+    {message:'ROMD qualification failed at disc delivery unavailable'});
+  assert.equal(timings.at(-1).stage,'verified media handoff');
+  assert.equal(timings.at(-1).outcome,'failed');
+  assert.doesNotMatch(JSON.stringify(timings),/private|grant|localhost|\.rvz/);
+});
+
+test('reload timing separates verified media, action click, Load, observer cleanup and Quit',async t => {
+  const {root} = await checkout(t);
+  const handoff = '[data-testid="player-stage"] iframe[data-ready="true"]';
+  for (const [stop,label] of [[handoff,'verified media handoff'],['[data-row="1"]','paused slot actions'],
+    ['Load','paused slot load'],['Leave without saving','quit confirmation'],[null,null]]) {
+    const {page,calls} = sessionPage(stop);
+    const timings = [];
+    const run = async () => {
+      const session = await openRomd(page,{root,timings,recover:true});
+      await session.restore();
+      await session.quit({save:false});
+    };
+    if (stop) {
+      await assert.rejects(run(),{message:'ROMD qualification failed at '+label});
+      assert.equal(timings.find(row => row.outcome === 'timeout').stage,label);
+    } else {
+      await run();
+      assert.ok(timings.every(row => row.outcome === 'passed'));
+      assert.equal(timings.at(-1).stage,'quit frame detachment');
+    }
+    assert.ok(timings.every(row => Number.isSafeInteger(row.ms) && row.ms >= 0));
+    assert.doesNotMatch(JSON.stringify(timings),/private|grant|localhost|secondary|\.rvz|data-row/);
+    if (label === 'paused slot actions') assert.ok(!calls.includes('Load'));
+    if (stop === 'Load') {
+      assert.ok(calls.includes('disposed'));
+      assert.equal(timings.find(row => row.outcome === 'failed').stage,'restore observer result');
+    }
+  }
+});
+
 function player() {
   const stats = {active:true,epoch:4,appliedEpoch:4};
   const resetEvents = new EventTarget();
@@ -106,8 +194,10 @@ function player() {
   const emulator = {paused:true,Module:{
     presentation:{stats,resetEvents},AL:{currentCtx:{gain:{gain:listener}}}
   }};
+  let now = 10;
   return {emulator,stats,listener,notify:() => resetEvents.dispatchEvent(new Event('change')),
-    watch:() => watchRestore({EJS_emulator:emulator})};
+    advance:ms => { now += ms; },
+    watch:() => watchRestore({EJS_emulator:emulator,performance:{now:() => now}})};
 }
 
 test('pause and listener silence are observed at the actual worker acknowledgement',() => {
@@ -117,10 +207,12 @@ test('pause and listener silence are observed at the actual worker acknowledgeme
   p.listener.value = 0;
   p.notify();
   ++p.stats.appliedEpoch;
+  p.advance(13);
   p.notify();
+  p.advance(2500);
   p.listener.value = 1;
   p.emulator.paused = false;
-  assert.deepEqual(finish(),{epoch:5,appliedEpoch:5,pausedAtAck:true,silentAtAck:true});
+  assert.deepEqual(finish(),{epoch:5,appliedEpoch:5,pausedAtAck:true,silentAtAck:true,armedToAckMs:13});
   assert.throws(p.watch);
 });
 

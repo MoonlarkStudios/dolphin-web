@@ -76,6 +76,37 @@ loads slot 1 twelve times through the pause menu and requires successive
 worker epochs with pause and listener silence at every acknowledgement.
 Check progress after the final load and leave without saving. Preserve
 the original failure even if the subsequent repetitions succeed.
+
+The reload diagnostic buffers Node timings for launch, pause, each
+restore and Quit. Keep the `session-stages` rows, including failed
+operations. Each records fixed stage names, rounded milliseconds
+and an outcome of `passed`, `timeout` or `failed`. A click includes
+Playwright's wait for the element to become actionable. In particular,
+`paused slot actions` opens the row before the Load command. A timeout
+there says nothing about whether the emulator can restore the file.
+The failure duration excludes the later check for an alert. The overall
+`launchMs` includes sign-in and title selection. Stage timing begins
+at playability, after those prerequisites.
+
+On success, compare total `ms` with `armedToAckMs` on the `reloaded`
+row. The latter starts in the player immediately before the Load click
+and ends when the target epoch is acknowledged. It includes the click
+and delivery time and overlaps the Node stages. Do not add it to them
+or interpret it as isolated worker CPU time. The `slot resume` stage
+waits for unpause. The later acknowledgement checks inspect observations
+already made in the player. Keep launch and shutdown failures separate
+from failures during a slot load.
+
+To isolate the effect of the portal's motion preference on these UI
+operations, run the same `reloads` command with
+`ROMD_RELOAD_MOTION=no-preference` and `ROMD_RELOAD_MOTION=reduce`.
+Hold the player, compiler, profile and slot fixed. Reverse the order
+and keep both visits. The `reload-motion` record distinguishes an
+emulated preference from the browser default. Both use ordinary clicks
+and the same acknowledgement and cleanup requirements. The emulation
+applies to the page. It cannot isolate an individual animation, measure
+physical controller latency or substitute for default-settings checks.
+
 This diagnostic observes GameManager loads and successful removal
 of the temporary state file outside a write before the corresponding
 core acceptance. It reports only a fixed event name. A removal can

@@ -57,7 +57,14 @@ async function checkDownload(page,frame,dolphin,rust,first) {
   await panel.locator('summary').click({timeout:10000});
 }
 
-async function lifecycle(page,session,sample,action) {
+// Buffer fixed labels and monotonic durations until each UI operation
+// finishes. Never serialize Playwright errors, locators or page content.
+function reportStages(timings,operation,index) {
+  if (timings?.length)
+    console.log(JSON.stringify({event:'session-stages',operation,index,stages:timings.splice(0)}));
+}
+
+async function lifecycle(page,session,sample,action,timings) {
   const {frame} = session;
   let prematureRemovals = 0;
   if (action === 'reloads') {
@@ -90,8 +97,10 @@ async function lifecycle(page,session,sample,action) {
     });
   }
   step = 'pause and resume';
-  await session.pause();
-  await session.resume();
+  try {
+    await session.pause();
+    await session.resume();
+  } finally { reportStages(timings,'pause'); }
   if (action === 'save') {
     step = 'save';
     await session.save();
@@ -103,20 +112,26 @@ async function lifecycle(page,session,sample,action) {
     const count = action === 'reloads' ? 12 : 2;
     for (let index = 1; index <= count; ++index) {
       const started = performance.now();
-      const {epoch} = await session.restore().catch(async error => {
+      const {epoch,armedToAckMs} = await session.restore().catch(async error => {
+        const ms = Math.round(performance.now()-started);
+        const detached = frame.isDetached();
+        reportStages(timings,'restore',index);
         const alert = await page.locator('[data-testid="player-launch"] [role="alert"]').first()
           .innerText({timeout:2000}).catch(() => '');
-        console.error(JSON.stringify({event:'restore-failure',index,detached:frame.isDetached(),
-          ms:Math.round(performance.now()-started),
+        console.error(JSON.stringify({event:'restore-failure',index,detached,ms,
           reason:alert.includes('Dolphin could not confirm') ? 'acknowledgement' :
             alert.includes('Dolphin stopped') ? 'stopped' :
             alert.includes('working WebGPU adapter') ? 'graphics' : alert ? 'other' : 'unknown'}));
         throw error;
       });
+      const ms = Math.round(performance.now()-started);
+      reportStages(timings,'restore',index);
       requireCheck(!previous || epoch === previous + 1);
       previous = epoch;
-      if (action === 'reloads') console.log(JSON.stringify({event:'reloaded',index,
-        ms:Math.round(performance.now()-started)}));
+      if (action === 'reloads') {
+        requireCheck(Number.isSafeInteger(armedToAckMs) && armedToAckMs >= 0);
+        console.log(JSON.stringify({event:'reloaded',index,ms,armedToAckMs}));
+      }
     }
   }
   step = 'guest progress';
@@ -128,12 +143,16 @@ async function lifecycle(page,session,sample,action) {
   step = 'temporary state lifetime';
   requireCheck(!prematureRemovals);
   step = 'quit';
-  await session.quit({save:action === 'save' || action === 'resume'});
+  try { await session.quit({save:action === 'save' || action === 'resume'}); }
+  finally { reportStages(timings,'quit'); }
   console.log(JSON.stringify({event:'shutdown',mode,action,fields:b.frame-a.frame,
     audio:b.audio,restored:b.restored,download:true,detached:frame.isDetached()}));
 }
 
 async function run() {
+  const motion = env.ROMD_RELOAD_MOTION;
+  if (motion !== undefined)
+    requireCheck(action === 'reloads' && ['reduce','no-preference'].includes(motion));
   if (slicing) requireCheck(mode === 'default');
   requireCheck(process.argv.length === 4 && (unavailable ? ['default','disabled'].includes(mode) :
     ['default','cpp'].includes(mode) && (['smoke','save','resume','reloads','switch'].includes(action) || quality || startup ||
@@ -177,6 +196,13 @@ async function run() {
   step = 'hardware';
   if (mode !== 'default' || !unavailable) await requireHardware(context.browser(),true);
   const page = context.pages()[0];
+  if (action === 'reloads') {
+    step = 'reload motion';
+    if (motion) await page.emulateMedia({reducedMotion:motion});
+    const reduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
+    requireCheck(!motion || reduced === (motion === 'reduce'));
+    console.log(JSON.stringify({event:'reload-motion',reduced,emulated:Boolean(motion)}));
+  }
   const exercise = async () => {
     if (action !== 'switch') return launch(page,root,player,path,dolphin);
     for (const visit of switchPlan(env.QUAL_TITLE,env.QUAL_SECOND_TITLE)) {
@@ -213,6 +239,7 @@ async function launch(page,root,player,path,dolphin,visit) {
     settings.dolphinRustEnabled === (mode === 'disabled' ? undefined : mode === 'default'));
   const fixture = {root,diagnostics:false,recover:visit ? visit.action === 'resume' : recover,
     fingerprint:env.QUAL_FINGERPRINT,titleId:visit?.titleId ?? env.QUAL_TITLE,timeoutMs:120000};
+  if (action === 'reloads') fixture.timings = [];
   if (unavailable || refuseWebGL) {
     let transferred = false;
     await page.route('**/*',route => {
@@ -318,11 +345,14 @@ async function launch(page,root,player,path,dolphin,visit) {
   let session;
   try { session = await openRomd(page,fixture); }
   catch (error) {
+    page.off('response',observed);
+    reportStages(fixture.timings,'launch');
     if (staleEntry) throw Error('ROMD qualification failed at player entry revision');
     throw error;
   }
   finally { if (finishLookup) identify = await finishLookup(); }
   const launchMs = Math.round(performance.now()-started);
+  reportStages(fixture.timings,'launch');
   const {frame} = session;
   step = 'player entry revision';
   requireCheck(!staleEntry && frame.url() === entry);
@@ -422,7 +452,7 @@ async function launch(page,root,player,path,dolphin,visit) {
     return;
   }
   await checkDownload(page,frame,dolphin,rust,first);
-  await lifecycle(page,session,sample,visit?.action ?? action);
+  await lifecycle(page,session,sample,visit?.action ?? action,fixture.timings);
 }
 
 try {
