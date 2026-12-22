@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Offline register traffic at complete native-matched call/return paths.
+// Offline register traffic with and without a matching native round trip.
 // A Wasm copy is a candidate, never proof of a machine load or store.
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -169,9 +169,59 @@ function owners(control,roster,scan) {
   };
 }
 
+// This is a vocabulary screen, not a memory-safety proof. Recognize a
+// positive subset of memory operations. Unknown words never establish
+// that a target is memory-free. Inspect only the exact returning entry.
+export function leafRequirements(block,integer) {
+  check(block.at(-1) === 0x4e800020);
+  const words = block.slice(0,-1);
+  const simple = w => [32,34,36,38,40,42,44].includes(w >>> 26);
+  const memory = words.some(w => {
+    const op = w >>> 26;
+    return (op >= 32 && op <= 57) || op === 60 || op === 61 ||
+      (op === 31 && (w >>> 1 & 1023) === 535);
+  });
+  const integerOnly = words.length > 0 && words.every(w => integer(w));
+  const integerMemory = words.some(simple) && words.every(w => simple(w) || integer(w));
+  const registerTail = words.length === 3 && [32,36].includes(words[0] >>> 26) &&
+    words.every((w,i) => w >>> 26 === words[0] >>> 26 && (w >>> 21 & 31) === 29+i &&
+      (w >>> 16 & 31) === 11 && (w << 16 >> 16) === 4*(i-3));
+  const shortPaired = words.length <= 12 && words.some(w => w >>> 26 === 4);
+  return {memory,integerOnly,integerMemory,registerTail,shortPaired};
+}
+
+// The transfer reader has verified the source and local target labels.
+// Separate calls without a verified native round trip. A matching browser exit
+// does not imply that JIT64 kept the caller and callee in one trace.
+export function additionalTrips(roster,trips) {
+  const labels = new Map(), known = new Set(trips.map(r => r.site.pc));
+  for (const [id,b] of roster.entries()) {
+    if (b.ops) for (const pc of b.entries) labels.set(pc,id);
+  }
+  const extra = [];
+  for (const [from,a] of roster.entries()) {
+    if (!a.ops) continue;
+    for (const site of a.sites) {
+      if (site.kind !== 'direct' || !site.local || site.invoked < 100_000 ||
+          known.has(site.pc) || !a.entries.includes(site.lr)) continue;
+      const to = labels.get(site.target);
+      if (to === undefined || to === from) continue;
+      const b = roster[to], block = source(b,b.entries.indexOf(site.target));
+      if (block.at(-1) !== 0x4e800020) continue;
+      extra.push({from,to,site});
+    }
+  }
+  return extra;
+}
+
 export function registerScreen() {
   const uri = new URL('../../../compiler/target/wasm32-unknown-unknown/release/examples/region_census.wasm',import.meta.url);
   const scan = registerCopies(new WebAssembly.Module(readFileSync(uri)));
+  const profile = new WebAssembly.Module(readFileSync(new URL('source_profile.wasm',uri)));
+  const {integer_op_v1:integer} = new WebAssembly.Instance(profile,{
+    source:{read() { throw Error('Unexpected source range read'); }}
+  }).exports;
+  check(typeof integer === 'function');
   const paired = new WebAssembly.Module(readFileSync(new URL('paired_guard.wasm',uri)));
   const emit = transfer(paired,'guard','publish','paired_body_v1',2,() => true);
   let reference;
@@ -194,35 +244,56 @@ export function registerScreen() {
         ([14,15].includes(w >>> 26) && w >>> 16 === reference[i] >>> 16));
       kernels.set(body.id,{...weights.get(body.id),different,sameForm});
     }
-    const local = trips.filter(({site:s}) => s.local && s.resumed > s.redispatched);
-    const stable = local.filter(({site:s}) => s.invoked === s.resumed+s.propagated+s.mismatched &&
-      s.resumed-s.redispatched >= s.invoked*0.99);
-    const retained = [], linked = [];
-    for (const r of stable) {
-      const a = roster[r.from], b = roster[r.to];
-      const from = read(a), to = read(b);
-      if (!from || !to) continue;
-      retained.push(r);
-      const matches = matchCopies(a,b,r.site,from.blocks,to.blocks,to.index);
-      if (!matches) continue;
-      linked.push({...r,...matches,kernel:kernels.has(r.to)});
-    }
     function group(rows) {
       const ids = new Set(rows.flatMap(r => [r.from,r.to]));
-      const percent = [...ids].reduce((n,id) => n+(weights.get(id)?.percent ?? 0),0);
+      const targets = new Set(rows.map(r => r.to));
+      const percent = keys => [...keys].reduce((n,id) => n+(weights.get(id)?.percent ?? 0),0);
       const sum = fn => rows.reduce((n,r) => n+fn(r),0);
-      return {sites:rows.length,percent,invoked:sum(r => r.site.invoked),
+      return {sites:rows.length,percent:percent(ids),targets:targets.size,
+        missingTargets:[...targets].filter(id => !weights.has(id)).length,
+        targetPercent:percent(targets),invoked:sum(r => r.site.invoked),
         resumes:sum(r => r.site.resumed-r.site.redispatched)};
     }
-    const matches = linked.filter(r => r.args || r.results);
-    const used = matches.filter(r => r.usedArgs || r.usedResults);
+    function screen(rows) {
+      const local = rows.filter(({site:s}) => s.local && s.resumed > s.redispatched);
+      const stable = local.filter(({site:s}) => s.invoked === s.resumed+s.propagated+s.mismatched &&
+        s.resumed-s.redispatched >= s.invoked*0.99);
+      const retained = [], linked = [];
+      for (const r of stable) {
+        const a = roster[r.from], b = roster[r.to];
+        const from = read(a), to = read(b);
+        if (!from || !to) continue;
+        retained.push(r);
+        const matches = matchCopies(a,b,r.site,from.blocks,to.blocks,to.index);
+        if (!matches) continue;
+        const leaf = leafRequirements(source(b,b.entries.indexOf(r.site.target)),integer);
+        linked.push({...r,...matches,kernel:kernels.has(r.to),leaf});
+      }
+      const matches = linked.filter(r => r.args || r.results);
+      const used = matches.filter(r => r.usedArgs || r.usedResults);
+      // Data-flow coverage is incomplete for some instructions accepted
+      // by the Rust decoder. Report all matched exits independently.
+      function requirements(subset) {
+        return {
+          memory:group(subset.filter(r => r.leaf.memory)),
+          integerOnly:group(subset.filter(r => r.leaf.integerOnly)),
+          integerMemory:group(subset.filter(r => r.leaf.integerMemory)),
+          untriedMemory:group(subset.filter(r => r.leaf.integerMemory && !r.leaf.registerTail)),
+          shortPaired:group(subset.filter(r => r.leaf.shortPaired))
+        };
+      }
+      return {linked,used,summary:{local:group(local),stable:group(stable),retained:group(retained),
+        linked:group(linked),matches:group(matches),used:group(used),
+        linkedLeaves:requirements(linked),leaves:requirements(used)}};
+    }
+    const {linked,used,summary} = screen(trips);
+    const additional = screen(additionalTrips(roster,trips)).summary;
     const leaders = linked.filter(r => r.usedArgs || r.usedResults || r.through)
       .map(({from,to,site,returns,length,...row}) => ({...row,
       caller:weights.get(from) ?? null,callee:weights.get(to) ?? null,
       resumes:site.resumed-site.redispatched})).sort((a,b) => b.resumes-a.resumes);
-    return {local:group(local),stable:group(stable),retained:group(retained),linked:group(linked),
-      matches:group(matches),args:group(used.filter(r => r.usedArgs)),
-      results:group(used.filter(r => r.usedResults)),used:group(used),
+    return {...summary,additional,args:group(used.filter(r => r.usedArgs)),
+      results:group(used.filter(r => r.usedResults)),
       complete:group(used.filter(r => r.complete)),through:group(linked.filter(r => r.through)),
       kernel:group(used.filter(r => r.kernel)),publicKernels:[...kernels.values()],leaders};
   };

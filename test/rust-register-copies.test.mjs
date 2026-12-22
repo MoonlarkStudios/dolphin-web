@@ -2,12 +2,41 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {copyRecords} from './rust-regions/register-copies.js';
-import {matchCopies,ownerCopies} from './desktop/machine/call-registers.mjs';
+import {additionalTrips,leafRequirements,matchCopies,ownerCopies} from './desktop/machine/call-registers.mjs';
 import {checkLinkedBody} from './rust-regions/paired-replay.mjs';
 
 const load = [32,0,40,2,144,1,33,39]; // r31
 const publish = [32,0,32,8,54,2,20]; // r0
 const mask = 0x80000000;
+
+test('leaf requirements separate register-only assignments, simple memory and exact save tails', () => {
+  const ret = 0x4e800020, add = 0x38630001;
+  const classify = (...words) => leafRequirements([...words,ret],w => w === add);
+  assert.equal(classify(add).integerOnly,true);
+  assert.equal(classify().integerOnly,false);
+  assert.equal(classify(add,0).integerOnly,false);
+  assert.equal(classify(add,0x80630004).integerMemory,true);
+  assert.equal(classify(add,0x84630004).integerMemory,false); // update
+  assert.equal(classify(0x7c002c2e).memory,true); // lfsx
+  assert.equal(classify(0x10000000).shortPaired,true);
+  const stores = [0x93abfff4,0x93cbfff8,0x93ebfffc];
+  assert.equal(classify(...stores).registerTail,true);
+  assert.equal(classify(...stores.map(w => w-0x10000000)).registerTail,true);
+  for (const delta of [1,65536,0x200000,0x10000000])
+    assert.equal(classify(...stores.with(1,stores[1]-delta)).registerTail,false);
+  assert.throws(() => leafRequirements([add],() => true));
+});
+
+test('additional sample requires a verified returning entry and excludes native round trips', () => {
+  const site = {kind:'direct',pc:16,target:68,lr:20,local:true,invoked:100_000};
+  const a = {entries:[16,20],lengths:[1,1],ops:[[16,0x48000035],[20,0x4e800020]],sites:[site]};
+  const b = {entries:[64,68],lengths:[1,1],ops:[[64,0x48000004],[68,0x4e800020]],sites:[]};
+  assert.deepEqual(additionalTrips([a,b],[]),[{from:0,to:1,site}]);
+  assert.deepEqual(additionalTrips([a,b],[{site}]),[]);
+  for (const diff of [{target:64},{target:20},{lr:24},{kind:'indirect'},{local:false},{invoked:99_999}])
+    assert.deepEqual(additionalTrips([{...a,sites:[{...site,...diff}]},b],[]),[]);
+  assert.deepEqual(additionalTrips([a,{...b,ops:null}],[]),[]);
+});
 
 test('offline paired replay checks the entire control and both link kinds', () => {
   const pad = [128,128,128,128,0];

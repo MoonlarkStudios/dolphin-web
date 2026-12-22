@@ -140,6 +140,50 @@ register publications and shortens the loop and frame reload on a
 matching return. It includes local calls outside the native-matched
 subset above, so the two screens have different denominators.
 
+### Which callees can an integer-only compiler cover?
+
+Use the same `--copies` command. Separate the verified native round
+trips from other frequent local calls with a browser continuation.
+The latter may include a native call without a captured return.
+Both sets require the same register-copy evidence, direct target,
+plain return, matching continuation and stable counters. Classify
+only the ordered target entry, excluding the final return. Use the
+Rust `IntegerOp` decoder for assignments. An unknown operation
+cannot establish a memory-free target.
+
+Report `linkedLeaves` before filtering for source-level arguments
+or results. The flow analysis does not recognize every assignment
+accepted by the decoder. Report `leaves` after that filter. The
+memory screen recognizes a subset of positive memory opcodes. Every
+one of the 91 native-matched boundaries and 97 of 98 additional
+boundaries contained a recognized memory operation. Neither group
+had any nonempty assignment-only targets, including on D and E
+repeats. Do not infer that the remaining target is memory-free.
+
+For a second screen, allow non-updating integer D-form loads and
+stores alongside assignments. The table uses only source matches.
+In the CPU columns exclude the previously studied r29–r31 save and
+restore tails. Sum each sampled target owner once per column, across
+all of its entries and paths. Parentheses count target owners missing
+from the CPU profile. A missing owner contributes no sample and has
+unknown cost. The two columns can share targets.
+
+| Scene | Native sites | Sampled target CPU (missing) | Additional sites | Sampled target CPU (missing) |
+| --- | ---: | ---: | ---: | ---: |
+| A | 3 | 0.069% (0) | 5 | 0.045% (1) |
+| B | 8 | 0.265% (1) | 3 | 0.168% (1) |
+| C | 4 | 0.364% (0) | 7 | 0.340% (3) |
+| D | 3 | 0.053% (1) | 1 | No sample (1) |
+| E | 8 | 0.066% (1) | 11 | 0.081% (3) |
+
+Retire the assignment-only call experiment. The simple memory
+extension has little measured target CPU in these historical
+captures. It also requires precise faults and alias handling.
+The stronger lead is four short paired-single target owners in C
+with 2.84% of thread CPU. Both screens find them. Count that share
+only once and measure removable work before expanding coverage.
+None of these totals price caller exits, nor predict a speedup.
+
 ## One public paired-single callee across five scenes
 
 Independently scan all sampled functions with one entry against the

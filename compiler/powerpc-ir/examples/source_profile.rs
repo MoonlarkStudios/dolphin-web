@@ -16,6 +16,13 @@ mod wasm {
         fn read(words: *mut u32, count: usize);
     }
 
+    /// Reuse the exact single-GPR assignment vocabulary in offline call studies.
+    // SAFETY: This standalone Wasm module defines the export exactly once.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn integer_op_v1(word: u32) -> u32 {
+        u32::from(powerpc_ir::IntegerOp::decode(word).is_some())
+    }
+
     /// The host supplies numeric words, never a pointer into guest memory.
     // SAFETY: This standalone Wasm module defines the export exactly once.
     #[unsafe(no_mangle)]

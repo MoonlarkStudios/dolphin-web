@@ -9,6 +9,15 @@ const worker = new WebAssembly.Module(readFileSync(new URL('../../' + sourcePath
 const entry = 0x8000_0000;
 const direct = Uint32Array.of(0x3863_0001, 0x4182_000c, 0x3863_ffff, 0x4800_0010);
 
+test('single-register classifier excludes Rc, OE, memory and control flow without imports', () => {
+  const {integer_op_v1: decode} = new WebAssembly.Instance(worker, {
+    source:{read() { assert.fail('unexpected range read'); }}
+  }).exports;
+  for (const w of [direct[0], 0x7c63_2214]) assert.equal(decode(w), 1);
+  for (const w of [0x7c63_2215, 0x7c63_2614, 0x8063_0004, direct[1], 0x4e80_0020])
+    assert.equal(decode(w), 0);
+});
+
 test('source classifier reads private numeric copies and never publishes a fragment', () => {
   assert.deepEqual(WebAssembly.Module.imports(worker), [{module:'source', name:'read', kind:'function'}]);
   const inspect = classifier(worker);
