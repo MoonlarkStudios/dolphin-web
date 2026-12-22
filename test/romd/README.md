@@ -347,6 +347,45 @@ within the first five seconds and the longest single interval.
 These are page clock durations. They cannot
 establish compiler CPU time or physical audio continuity.
 
+### Delaying background compilation after Resume
+
+Use the private image, dedicated browser profile and one numbered slot
+from the packaged checks. Compare `off` and `delayed` with the same
+compiler in both orders. Run each command in a fresh browser.
+
+```sh
+ROMD_WARMUP_STUDY=off node test/romd/candidate.mjs default resume-unpaced
+ROMD_WARMUP_STUDY=delayed node test/romd/candidate.mjs default resume-unpaced
+ROMD_WARMUP_STUDY=off ROMD_SECONDS=120 node test/romd/candidate.mjs default transition
+ROMD_WARMUP_STUDY=delayed ROMD_SECONDS=120 node test/romd/candidate.mjs default transition
+```
+
+The [test adapter](delayed-warmup.mjs) changes the verified session
+module in memory. Both arms observe every offer. They require no offers
+before the restore request, one acknowledged restore and closed warmup
+at the end of preparation. The control keeps the ordinary stop. In
+`delayed` the existing worker can receive a new offer only after five
+seconds from the applied restore and with at least 17 ms of contiguous
+scheduled audio. The test takes a sample at each offer. It never keeps
+skipped modules, starts a timer or waits to install a region. Existing
+worker byte, queue, stall and termination limits remain in effect.
+The slot reload follows preparation and worker shutdown.
+
+Inspect the `warmup` event for offers awaiting acknowledgement, early
+offers, low or unavailable audio lead, eligible modules, attempts and
+completions. An attempt can consume time even if the worker never
+replies. A run with no attempts tests eligibility only. Compare module,
+direct and rewrite counts, refused and deferred work, assembly fallback,
+version, slot and hardware calibration before comparing timing.
+
+Use `resume-unpaced` for the passive 45 seconds and the 5–15 second
+interval in particular. Use `transition` for the subsequent steering
+change, or `quality` for a longer or constrained visit. These last two
+record the initial five seconds from the applied restore and then reload
+the slot for gameplay. They omit the intervening period. Do not combine
+the study with CPU tracing or use it for release acceptance. Unset
+`ROMD_WARMUP_STUDY` to return to the unmodified player.
+
 ### Constrained playback
 
 On Linux the hardware controller can constrain a quality run or either

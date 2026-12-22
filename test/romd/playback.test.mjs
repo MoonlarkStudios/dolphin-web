@@ -3,7 +3,26 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {audioCoverage} from '../audio-schedule.mjs';
-import {beginResumeAudio} from './playback.mjs';
+import {beginResumeAudio,captureAtRestore} from './playback.mjs';
+
+test('a missing Resume clock fails the diagnostic without suppressing reset notification',() => {
+  const source = 'stats.appliedEpoch = data.epoch; notifyReset();';
+  const stats = {}, data = {epoch:1}, events = [];
+  const window = {captureResume() {
+    events.push('capture');
+    throw Error('missing context');
+  }};
+  const run = () => runInNewContext(captureAtRestore(source),
+    {stats,data,window,notifyReset:() => events.push('notify')});
+  run();
+  assert.equal(stats.appliedEpoch,1);
+  assert.throws(() => window.finishResumeAudio(),/Cannot attach/);
+  data.epoch = 2;
+  run();
+  assert.deepEqual(events,['capture','notify','notify']);
+  assert.throws(() => captureAtRestore(source+source));
+  assert.throws(() => captureAtRestore(''));
+});
 
 function start() {
   const context = Object.assign(new EventTarget(),{currentTime:10,state:'running'});

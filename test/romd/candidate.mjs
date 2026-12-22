@@ -9,12 +9,13 @@ import {chromiumOptions,requireHardware} from '../chromium.mjs';
 import {openRomd,checkNes,checkUnavailable,switchPlan} from './session.mjs';
 import {interruptManifest} from './manifest-retry.mjs';
 import {interruptDiscovery} from './discovery-retry.mjs';
-import {beginResumeAudio,observePlayback,playback,windowCount} from './playback.mjs';
+import {beginResumeAudio,captureAtRestore,observePlayback,playback,windowCount} from './playback.mjs';
 import {failureSignal} from '../endurance.mjs';
 import {installExecutionMarkers,readExecutionMarkers} from './execution.mjs';
 import {installProbe} from './probe.mjs';
 import {installPacing,pacingExposure,verifyPacingSample} from './pacing.mjs';
 import {batchSource,verifyBatchStages} from './batch-slicing.mjs';
+import {warmupEvidence,warmupSource} from './delayed-warmup.mjs';
 import {verifiedReport} from './diagnostics.mjs';
 import {imagePin,playerEntry,readImagePin} from './image-pin.mjs';
 import {profiles,withHardware} from '../qualification/hardware/index.mjs';
@@ -39,9 +40,11 @@ const startup = action === 'resume-audio' || action === 'resume-audio-warm' || p
 const retry = action === 'resume-retry' || action === 'resume-discovery';
 const recover = action === 'resume' || retry || action === 'reloads' || quality || startup;
 const env = process.env;
+const warmupArm = env.ROMD_WARMUP_STUDY;
+const study = warmupArm !== undefined;
 const warm = action === 'resume-audio-warm' || env.ROMD_TRANSITION_PROFILE === 'compile-warm';
 const compile = ['compile-warm','compile'].includes(env.ROMD_TRANSITION_PROFILE);
-const diagnosticLabel = startup ? {diagnostic:action} : env.ROMD_TRANSITION_LINK ?
+const diagnosticLabel = study ? {diagnostic:'delayed-warmup',warmupArm} : startup ? {diagnostic:action} : env.ROMD_TRANSITION_LINK ?
   {diagnostic:warm ? 'resume-warmup' : compile ? 'worker-compilation' : 'worker-profile'} : {};
 let step = 'setup';
 let context;
@@ -153,6 +156,10 @@ async function lifecycle(page,session,sample,action,timings) {
 }
 
 async function run() {
+  if (study) requireCheck(['off','delayed'].includes(warmupArm) &&
+    (action === 'resume-unpaced' || action === 'quality' || transition) &&
+    [env.ROMD_TRANSITION_LINK,env.ROMD_TRANSITION_MAP_SHA256,env.ROMD_TRANSITION_PROFILE]
+      .every(value => value === undefined));
   const motion = env.ROMD_RELOAD_MOTION;
   if (motion !== undefined)
     requireCheck(action === 'reloads' && ['reduce','no-preference'].includes(motion));
@@ -277,10 +284,13 @@ async function launch(page,root,player,path,dolphin,visit) {
     await installExecutionMarkers(page,player.origin,dolphin.version,(await response.json()).files);
   }
   let verifyDisplay;
-  if (display) {
+  if (display || (study && quality)) {
     step = 'presentation probe';
+    if (study) await page.addInitScript({content:'window.captureResume = ' + beginResumeAudio.toString()});
     verifyDisplay = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
       'data/cores/dolphin-webgpu/',['host.js'],(_,source) => {
+        if (study) source = captureAtRestore(source);
+        if (!display) return source;
         const parts = source.split('diagnostics = false, WorkerClass');
         requireCheck(parts.length === 2);
         return parts.join('diagnostics = true, WorkerClass');
@@ -302,12 +312,7 @@ async function launch(page,root,player,path,dolphin,visit) {
     step = 'first restore acknowledgement';
     await page.addInitScript({content:'window.captureResume = ' + beginResumeAudio.toString()});
     verifyAck = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
-      'data/cores/dolphin-webgpu/',['host.js'],(_,source) => {
-        const line = 'stats.appliedEpoch = data.epoch;';
-        const parts = source.split(line);
-        requireCheck(parts.length === 2);
-        return parts.join(line + ' if (data.epoch === 1) window.captureResume();');
-      });
+      'data/cores/dolphin-webgpu/',['host.js'],(_,source) => captureAtRestore(source));
   }
   if (env.ROMD_TRANSITION_LINK !== undefined || env.ROMD_TRANSITION_MAP_SHA256 !== undefined ||
       env.ROMD_TRANSITION_PROFILE !== undefined) {
@@ -321,7 +326,11 @@ async function launch(page,root,player,path,dolphin,visit) {
     };
     profiler = (frame,capture) => sampleTransition(frame,link,capture,identify,compile);
   }
-  if (warm) {
+  if (study) {
+    step = 'delayed warmup probe';
+    verifyWarmup = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
+      'data/cores/dolphin-webgpu/',['region-session.js'],(_,source) => warmupSource(source,warmupArm));
+  } else if (warm) {
     // Test the existing scratch worker after Resume. Preserve the
     // normal limits, error handling, preparation and shutdown cleanup.
     verifyWarmup = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
@@ -396,6 +405,10 @@ async function launch(page,root,player,path,dolphin,visit) {
     const declined = count(r.declined), invalid = count(r.invalid), stale = count(r.stale);
     const rejected = [declined,invalid,stale].includes(null) ? null : count(declined+invalid+stale);
     return {state:r.state,chains:r.chained,ms:r.ms,modules:r.modules,warmed:r.warmed,
+      ...(r.warmupStudy && {warmupStudy:r.warmupStudy,warmupAnchor:c.presentation.stats.active &&
+        c.presentation.stats.epoch === 1 && c.presentation.stats.appliedEpoch === 1 &&
+        Number.isFinite(c.presentation.stats.firstAppliedAt) && c.presentation.stats.firstAppliedAt >= 0 &&
+        c.presentation.stats.firstAppliedAt <= performance.now() && !document.hidden}),
       deferred:count(r.deferred),refused:count(r.refused),declined,invalid,stale,rejected,
       assemblyFallback:typeof r.assemblyFallback === 'boolean' ? r.assemblyFallback : null,
       compiler:c.dolphinCompiler(),frame:c._GetFrame()>>>0,
@@ -406,14 +419,14 @@ async function launch(page,root,player,path,dolphin,visit) {
   step = 'initial player snapshot';
   const first = await sample();
   page.off('response',observed);
-  if (compile || (startup && !pacing)) {
+  if (compile || (startup && !pacing) || (study && quality)) {
     step = 'Resume audio coverage';
     const pending = await frame.waitForFunction(() => window.finishResumeAudio(),null,
       {polling:100,timeout:10000});
     const audio = await pending.jsonValue();
     await pending.dispose();
     console.log(JSON.stringify({event:'resume',...diagnosticLabel,
-      anchor:startup ? 'applied' : 'output',audio}));
+      anchor:startup || study ? 'applied' : 'output',audio}));
   }
   const prefix = 'data/cores/dolphin-webgpu/';
   const rust = mode === 'default';
@@ -441,6 +454,10 @@ async function launch(page,root,player,path,dolphin,visit) {
     (!first.compiler.direct || loaded.has(prefix+'compiler/paired-worker.wasm')) &&
     (rust || !loaded.has(prefix+'compiler/paired-worker.wasm')));
   verifyWarmup?.();
+  if (study) {
+    step = 'delayed warmup accounting';
+    console.log(JSON.stringify({event:'warmup',...diagnosticLabel,...warmupEvidence(warmupArm,first)}));
+  }
   if (compile || warm) requireCheck(first.restored && Number.isSafeInteger(first.warmed) &&
     first.warmed >= (warm ? 1 : 0) && first.warmed <= first.modules);
   if (startup) {

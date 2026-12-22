@@ -76,7 +76,19 @@ export async function observePlayback(page,display,transition = false) {
   }
 }
 
-// Evaluate inside the player after Resume has produced guest output.
+// A failed clock attachment must not interrupt normal reset listeners.
+export function captureAtRestore(source) {
+  const line = 'stats.appliedEpoch = data.epoch;';
+  const parts = source.split(line);
+  if (parts.length !== 2) throw Error('Unexpected restore acknowledgement');
+  return parts.join(line + `
+    if (data.epoch === 1) {
+      try { window.captureResume(); }
+      catch { window.finishResumeAudio = () => { throw Error('Cannot attach Resume audio'); }; }
+    }`);
+}
+
+// Evaluate at the applied restore or when output is first confirmed.
 // Use the same Web Audio context and restore epoch through the sample.
 export function beginResumeAudio() {
   const core = window.EJS_emulator.Module;
