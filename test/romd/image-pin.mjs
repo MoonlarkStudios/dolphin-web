@@ -8,18 +8,31 @@ function requirePin(ok) {
   if (!ok) throw Error('Incompatible ROMD image pin');
 }
 
+const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+
+function checkDistribution({version,manifestSha256,archiveSha256,sourceCommit,...distribution}) {
+  requirePin(typeof sourceCommit === 'string' && /^[a-f0-9]{40}$/.test(sourceCommit) &&
+    hash(archiveSha256) && hash(manifestSha256));
+  // Private builds have no distribution metadata. A published package must
+  // bind both archives to the exact version, even on an offline replay.
+  if (!Object.keys(distribution).length) return;
+  const base = 'https://github.com/MoonlarkStudios/dolphin-web/releases/download/v'+
+    version+'/dolphin-web-'+version;
+  const {archiveUrl,sourceUrl,sourceBytes,sourceSha256,...extra} = distribution;
+  requirePin(!Object.keys(extra).length && archiveUrl === base+'.tar.gz' &&
+    sourceUrl === base+'-source.tar.gz' && Number.isSafeInteger(sourceBytes) &&
+    sourceBytes > 0 && sourceBytes <= 512*1024*1024 && hash(sourceSha256));
+}
+
 export function imagePin(local,revision,read) {
   if (revision === undefined) return local.dolphin;
   requirePin(typeof revision === 'string' && /^[a-f0-9]{40}$/.test(revision));
   const {dolphin:current,...portal} = local;
   const {dolphin,...image} = read(revision);
-  const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
   requirePin(same(image,portal) && current && dolphin &&
-    same(Object.keys(dolphin).sort(),['archiveSha256','manifestSha256','sourceCommit','version']) &&
     typeof dolphin.version === 'string' && /^4\.2\.3-[1-9]\d*$/.test(dolphin.version) &&
-    dolphin.version.split('-')[0] === portal.version &&
-    typeof dolphin.sourceCommit === 'string' && /^[a-f0-9]{40}$/.test(dolphin.sourceCommit) &&
-    hash(dolphin.archiveSha256) && hash(dolphin.manifestSha256));
+    dolphin.version.split('-')[0] === portal.version);
+  checkDistribution(dolphin);
   if (dolphin.version === current.version) requirePin(same(dolphin,current));
   return dolphin;
 }

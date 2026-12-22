@@ -30,6 +30,32 @@ test('an immutable image may change only the versioned Dolphin pin',() => {
   assert.throws(() => imagePin(local,revision,() => { throw Error('Missing commit'); }));
 });
 
+test('distribution metadata must be complete and bind both archives to the selected version',() => {
+  const revision = 'e'.repeat(40);
+  const base = 'https://github.com/MoonlarkStudios/dolphin-web/releases/download/v4.2.3-20/dolphin-web-4.2.3-20';
+  const files = {archiveUrl:base+'.tar.gz',sourceUrl:base+'-source.tar.gz',
+    sourceBytes:25276078,sourceSha256:'1'.repeat(64)};
+  const dolphin = {version:'4.2.3-20',manifestSha256:'a'.repeat(64),
+    archiveSha256:'b'.repeat(64),sourceCommit:'c'.repeat(40),...files};
+  const release = {version:'4.2.3',dolphin};
+  const local = {version:'4.2.3',dolphin:{version:'4.2.3-21',manifestSha256:'d'.repeat(64),
+    archiveSha256:'e'.repeat(64),sourceCommit:'f'.repeat(40)}};
+  assert.equal(imagePin(local,revision,() => release),dolphin);
+  assert.equal(imagePin(release,revision,() => release),dolphin);
+  assert.equal(imagePin(release,revision,() => local),local.dolphin);
+  for (const name of Object.keys(files)) {
+    const partial = {...dolphin};
+    delete partial[name];
+    assert.throws(() => imagePin(local,revision,() => ({...release,dolphin:partial})));
+  }
+  for (const diff of [{archiveUrl:files.sourceUrl},{sourceUrl:files.sourceUrl.replaceAll('-20','-19')},
+    {sourceBytes:0},{sourceBytes:1.5},{sourceBytes:512*1024*1024+1},{sourceSha256:'bad'},{extra:true}]) {
+    assert.throws(() => imagePin(local,revision,() => ({...release,dolphin:{...dolphin,...diff}})));
+  }
+  assert.throws(() => imagePin(release,revision,() =>
+    ({...release,dolphin:{...dolphin,sourceSha256:'2'.repeat(64)}})));
+});
+
 test('a private release report requires exact, independent image and runtime identities',() => {
   const revision = 'b'.repeat(40);
   const dolphin = {version:'4.2.3-19',manifestSha256:'c'.repeat(64)};

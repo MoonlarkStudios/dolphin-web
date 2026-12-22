@@ -54,7 +54,10 @@ its own `ROMD_IMAGE_PORT` and full `ROMD_IMAGE_REVISION`. Both commits
 must be available in the portal's local Git repository. The harness
 reads the expected manifest digest from that commit. It refuses changes
 to the surrounding EmulatorJS pin or reuse of the current package version
-with different digests. Keep the registry of images and their revisions
+with different digests. A published pin must include both versioned release
+URLs, the source size and its digest. This offline check does not download
+the source. Run ROMD's separate public source verifier before qualification.
+Keep the registry of images and their revisions
 private. The source checkout still controls account, media and save access.
 Without an image revision, checks that do not need a diagnostic download
 use the checkout's current pin.
