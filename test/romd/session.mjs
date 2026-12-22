@@ -138,6 +138,8 @@ async function selectTitle(page, {origin,titles}, timeout) {
 // Error text can contain file names and grants. Recognize known portal
 // messages only and never include any part of the original text in logs.
 export function launchAlertStage(message) {
+  if (message.includes('ROMD cannot deliver this disc.'))
+    return 'disc delivery unavailable';
   if (message.includes('This release needs a complete, supported single-disc launch target.'))
     return 'incomplete disc launch manifest';
   if (message.includes('Choose one complete disc image or a single CUE with its BIN tracks.'))

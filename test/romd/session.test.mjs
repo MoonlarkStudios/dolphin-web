@@ -8,6 +8,8 @@ import {launchAlertStage,openRomd,switchPlan,watchRestore} from './session.mjs';
 
 test('portal alerts distinguish incomplete manifests without exposing private text',() => {
   const detail = ' Disc: private.rvz?grant=sensitive';
+  assert.equal(launchAlertStage('ROMD cannot deliver this disc. Ask your administrator.'+detail),
+    'disc delivery unavailable');
   assert.equal(launchAlertStage('This release needs a complete, supported single-disc launch target.'+detail),
     'incomplete disc launch manifest');
   assert.equal(launchAlertStage('Choose one complete disc image or a single CUE with its BIN tracks.'+detail),
