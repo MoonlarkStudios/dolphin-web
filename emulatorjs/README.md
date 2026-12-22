@@ -59,6 +59,12 @@ and the [Rust admission policy](../compiler/region-policy). The regular
 worker shares the guarded PowerPC compiler and bounded continuation with
 the mode 30 differential build. Only the CPU can install translated code.
 Loading a state clears verification and requires checking guest code again.
+The [GameManager patch](patches/GameManager.js.patch) cancels the
+preceding load's temporary file cleanup before reusing its path.
+RetroArch queues the path and opens the file on a later task turn.
+An earlier timer could remove a newer input in that interval. The
+current load retains the normal five-second cleanup. Callers still
+serialize loads and wait for the core and display acknowledgements.
 No compiled code is persisted. A missing planner, unavailable Wasm tail
 calls, an unsupported image or a rejected region leaves ordinary block
 execution available.

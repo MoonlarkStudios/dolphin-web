@@ -1,6 +1,7 @@
 # emulatorjs/data/src/GameManager.js
 # SHA256 f026130eda3648557498c54c70cbb5b36fd71b088e7e42e5a13e413aab11d888
 # Normal Dolphin shutdown should retire the workers without aborting the runtime.
+# RetroArch queues a path. Retire the previous cleanup before reusing that path.
 --- a/GameManager.js
 +++ b/GameManager.js
 @@ -52,5 +52,6 @@
@@ -11,3 +12,23 @@
 +                    else this.Module.abort();
                  } catch(e) {
                      console.warn(e);
+@@ -198,13 +199,18 @@
+     loadState(state) {
++        if (this.stateCleanupTimer !== undefined) {
++            clearTimeout(this.stateCleanupTimer);
++            delete this.stateCleanupTimer;
++        }
+         try {
+             this.FS.unlink("game.state");
+         } catch(e) {}
+         this.FS.writeFile("/game.state", state);
+         this.clearEJSResetTimer();
+         this.functions.loadState("game.state", 0);
+-        setTimeout(() => {
++        this.stateCleanupTimer = setTimeout(() => {
++            delete this.stateCleanupTimer;
+             try {
+                 this.FS.unlink("game.state");
+             } catch(e) {}
+         }, 5000)
+     }

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fixture } from './build-fixture.mjs';
 import './game-settings-audit.mjs';
+import './restore-cleanup.mjs';
 import './replay-qualification.mjs';
 import { checkLinkedSettings } from './linked-settings.mjs';
 
