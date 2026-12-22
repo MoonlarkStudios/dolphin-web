@@ -28,7 +28,18 @@ median emulation CPU by 1.22% on the cumulative control and 0.78%
 with both word reversal templates active. Each comparison regressed
 in nine of ten matched orders. Keep the optimization disabled.
 
-**Latest repeated engineering result, December 22.** The
+**Direct scalar compilation, December 22.** Holding single-precision
+values across [loads and arithmetic](scalar-run.md) saved a median
+0.95% of emulation-thread CPU in 20 paired orders. The five-scene
+median was **3.732× native**, versus **3.780×** for the cumulative
+control. Preparation increased by 388 ms. Also compiling separate
+arithmetic sequences raised the median to **3.823×** and slowed
+scene D in all four orders. That combination showed a 4.50 ms
+scheduled audio gap in E and a 5.30 ms gap in a separate diagnostic.
+Keep the load variant experimental. Reaching 3× still requires
+about 19.6% less CPU. Production and ROMD are unchanged.
+
+**Earlier repeated engineering result, December 22.** The
 [signed MEM1 experiment](bias.md) moved a sign-bit adjustment from
 each word address to the heap constant. On top of the SIMD reversals
 it saved a median 0.37% of emulation-thread CPU in 20 matched orders
@@ -39,9 +50,9 @@ pass disabled. A [precision analysis](native-paths.md#locally-defined-factors)
 identifies where the direct compiler could remove rounding and
 intermediate register traffic together.
 
-**Earlier repeated engineering result, December 22.** The
-[word reversal comparison](endian.md) measured **3.714× native**
-with both SIMD rewrites against **3.772×** for the unchanged cumulative
+**Word reversal, December 22.** The [SIMD comparison](endian.md)
+measured **3.714× native** with both SIMD rewrites against
+**3.772×** for the unchanged cumulative
 control. Median paired CPU fell 1.50%. Preparation increased by
 753 ms, and two scenes raised pacing concerns. Keep this treatment
 in the research harness. Reaching 3× still requires another 19.2%
