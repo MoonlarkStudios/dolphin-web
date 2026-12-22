@@ -5,6 +5,7 @@
 
 mod paired;
 mod plan;
+mod register_restore;
 mod register_run;
 mod register_save;
 mod scalar_prefix;
@@ -13,6 +14,7 @@ mod word_span;
 
 pub use paired::PairedPath;
 pub use plan::{Fallthrough, Plan};
+pub use register_restore::RegisterRestore;
 pub use register_run::RegisterRun;
 pub use register_save::RegisterSave;
 pub use scalar_prefix::{ScalarPrefix, ScalarRange};
