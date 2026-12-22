@@ -1013,6 +1013,36 @@ These are uncompressed sizes. The emitted guest functions did not
 change in these replays. Do not apply the preparation savings to the
 emulation-thread ratio or assume a proportional launch improvement.
 
+### Register-read tracking during preparation
+
+Use the same two historical sequences. With the ordered adapter
+and ring fixed, compare the original register visitor, a live-read
+bit mask, Wasm-only inlining of the visitor, and the two together.
+The mask skips unused entries at control-flow joins and discards
+all candidates at branches without clearing their backing records.
+The visitor still tests depth on each assignment and invalidates
+pending reads on local use. The separate branch, join and slot tests
+exercise both ends of the mask.
+
+Warm each research worker once under Node 24.22.0. Reverse order on
+alternate rounds and rotate the first worker after each pair. Use
+one pinned core and eight rounds per sequence. All variants matched
+the intermediate publications and final outputs on both sequences.
+
+| Worker | Wasm bytes | First median ms | Paired saving | Second median ms | Paired saving |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Control | 267,641 | 1,148.04 | — | 333.73 | — |
+| Mask | 267,165 | 1,121.96 | 2.27% | 328.54 | 1.76% |
+| Inline | 269,234 | 1,092.12 | 5.12% | 316.56 | 4.88% |
+| Both | 268,913 | 1,071.49 | 6.65% | 315.95 | 4.99% |
+
+Keep both in research. The combination beat the control in every
+round. Most of the second sequence's saving was already present with
+inlining alone. These measurements apply to the larger research
+worker. The private release player through `4.2.3-24` still uses the
+previous visitor. Neither gameplay CPU nor browser startup was
+measured in this comparison.
+
 ### Cost of compiling a fragment
 
 The [synthetic comparison](analysis.md#reproduction) used Node 24.22

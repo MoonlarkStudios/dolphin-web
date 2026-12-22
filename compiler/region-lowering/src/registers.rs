@@ -25,7 +25,7 @@ fn register(index: u32) -> Option<usize> {
         .map(|n| n as usize)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Read {
     start: usize,
     end: usize,
@@ -34,7 +34,10 @@ struct Read {
 
 #[derive(Default)]
 pub(crate) struct Registers {
-    pending: [Option<Read>; COUNT],
+    // Only set bits name live reads. A branch can invalidate all of
+    // them at once, without clearing the backing records.
+    pending: u32,
+    reads: [Read; COUNT],
     depth: usize,
     // Both patterns need at most five predecessors. Use a power-of-two
     // ring so that ordinary instructions only write one slot.
@@ -43,6 +46,7 @@ pub(crate) struct Registers {
 }
 
 impl Registers {
+    #[cfg_attr(target_arch = "wasm32", inline(always))]
     pub(crate) fn visit(
         &mut self,
         op: Op,
@@ -54,7 +58,7 @@ impl Registers {
             SET | TEE if op.argument == 0 => return None,
             GET => {
                 if let Some(r) = register(op.argument) {
-                    self.pending[r] = None;
+                    self.pending &= !(1 << r);
                 }
             }
             SET | TEE => {
@@ -72,10 +76,13 @@ impl Registers {
             // candidates created inside an arm before its sibling or join.
             0x02..=0x04 => self.depth += 1, // block, loop, if
             0x05 | 0x0b => {
-                for read in &mut self.pending {
-                    if read.is_some_and(|load| load.depth >= self.depth) {
-                        *read = None;
+                let mut mask = self.pending;
+                while mask != 0 {
+                    let r = mask.trailing_zeros() as usize;
+                    if self.reads[r].depth >= self.depth {
+                        self.pending &= !(1 << r);
                     }
+                    mask &= mask - 1;
                 }
                 if op.opcode == 0x0b {
                     self.depth = self.depth.saturating_sub(1);
@@ -83,7 +90,7 @@ impl Registers {
             }
             // A branch may bypass an overwrite or feed a loop. Calls can
             // inspect guest memory, but cannot inspect a caller's locals.
-            0x00 | 0x0c..=0x0f | 0x12 => self.pending.fill(None),
+            0x00 | 0x0c..=0x0f | 0x12 => self.pending = 0,
             _ => {}
         }
         self.previous[self.cursor] = Some(op);
@@ -96,11 +103,10 @@ impl Registers {
     }
 
     fn assign(&mut self, r: usize, op: Op, edits: &mut Edits<'_>, summary: &mut Summary) {
-        if let Some(read) = self.pending[r]
-            && read.depth == self.depth
-        {
+        if self.pending & (1 << r) != 0 && self.reads[r].depth == self.depth {
+            let read = self.reads[r];
             edits.remove(read.start..read.end);
-            self.pending[r] = None;
+            self.pending &= !(1 << r);
             summary.removed_loads += 1;
         }
         // A tee also pushes its value, so its own load is never removable.
@@ -111,11 +117,12 @@ impl Registers {
             && load.opcode == LOAD
             && load.argument == GPR_BASE + 4 * r as u32
         {
-            self.pending[r] = Some(Read {
+            self.reads[r] = Read {
                 start: base.start,
                 end: op.end,
                 depth: self.depth,
-            });
+            };
+            self.pending |= 1 << r;
         }
     }
 

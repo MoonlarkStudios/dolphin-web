@@ -87,6 +87,52 @@ fn never_discard_an_observed_or_conditionally_overwritten_value() {
 }
 
 #[test]
+fn track_outer_and_nested_reads_independently_at_both_mask_ends() {
+    let high_read = &[0x20, 0, 0x28, 2, 0x90, 1, 0x21, 39][..]; // r31
+    let high_write = &[0x41, 1, 0x21, 39][..];
+    let branch = &[0x41, 0, 0x0d, 0][..];
+    let otherwise = &[0x05][..];
+
+    for (outer, inner, write_outer, write_inner) in [
+        (READ, high_read, WRITE, high_write),
+        (high_read, READ, high_write, WRITE),
+    ] {
+        let mut code = [
+            HEADER,
+            outer,
+            IF,
+            inner,
+            otherwise,
+            write_inner,
+            END,
+            write_outer,
+            END,
+        ]
+        .concat();
+        let summary = lower(&mut code, &mut [], &mut [0; 16]).unwrap();
+        assert_eq!(summary.removed_loads, 1);
+        assert_eq!(
+            &code[..summary.output_bytes],
+            [
+                HEADER,
+                IF,
+                inner,
+                otherwise,
+                write_inner,
+                END,
+                write_outer,
+                END
+            ]
+            .concat()
+        );
+    }
+    let original = [HEADER, high_read, READ, branch, high_write, WRITE, END].concat();
+    let mut code = original.clone();
+    assert_eq!(lower(&mut code, &mut [], &mut [0; 16]), None);
+    assert_eq!(code, original);
+}
+
+#[test]
 fn helper_and_nested_writes_do_not_read_caller_locals() {
     let mut code = [
         HEADER,
