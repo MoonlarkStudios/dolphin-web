@@ -23,12 +23,13 @@ const display = action === 'display' || transition;
 const quality = action === 'quality' || display;
 const fallback = action === 'fallback';
 const unavailable = action === 'unavailable';
-const recover = action === 'resume' || quality;
 const diagnostic = action === 'execution';
+const startup = action === 'resume-audio' || action === 'resume-audio-warm';
+const recover = action === 'resume' || quality || startup;
 const env = process.env;
-const warm = env.ROMD_TRANSITION_PROFILE === 'compile-warm';
-const compile = warm || env.ROMD_TRANSITION_PROFILE === 'compile';
-const diagnosticLabel = env.ROMD_TRANSITION_LINK ?
+const warm = action === 'resume-audio-warm' || env.ROMD_TRANSITION_PROFILE === 'compile-warm';
+const compile = ['compile-warm','compile'].includes(env.ROMD_TRANSITION_PROFILE);
+const diagnosticLabel = startup ? {diagnostic:action} : env.ROMD_TRANSITION_LINK ?
   {diagnostic:warm ? 'resume-warmup' : compile ? 'worker-compilation' : 'worker-profile'} : {};
 let step = 'setup';
 let context;
@@ -79,7 +80,7 @@ async function lifecycle(page,session,sample,action) {
 
 async function run() {
   requireCheck(process.argv.length === 4 && (unavailable ? ['default','disabled'].includes(mode) :
-    ['default','cpp'].includes(mode) && (['smoke','save','resume','switch'].includes(action) || quality ||
+    ['default','cpp'].includes(mode) && (['smoke','save','resume','switch'].includes(action) || quality || startup ||
     ((diagnostic || fallback) && mode === 'default'))));
   const root = realpathSync(env.ROMD_ROOT);
   const {urls} = json(join(root,'.data/dev/session.json'));
@@ -125,7 +126,7 @@ async function run() {
     }
   };
   if (env.ROMD_HARDWARE || env.ROMD_CPUS) {
-    requireCheck(quality && env.ROMD_HARDWARE && env.ROMD_CPUS);
+    requireCheck((quality || startup) && env.ROMD_HARDWARE && env.ROMD_CPUS);
     if (display) requireCheck(env.ROMD_HARDWARE === 'reference');
     // Contender subprocesses have an independent 30-minute safety stop.
     requireCheck(profiles[env.ROMD_HARDWARE]?.target === 100 || windowCount(env.ROMD_SECONDS) <= 30);
@@ -191,21 +192,23 @@ async function launch(page,root,player,path,dolphin,visit) {
   const count = quality && windowCount(env.ROMD_SECONDS);
   if (transition) requireCheck(count === 4);
   let profiler, finishLookup, identify, verifyWarmup;
+  let verifyAck;
+  if (startup) {
+    step = 'first restore acknowledgement';
+    await page.addInitScript({content:'window.captureResume = ' + beginResumeAudio.toString()});
+    verifyAck = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
+      'data/cores/dolphin-webgpu/',['host.js'],(_,source) => {
+        const line = 'stats.appliedEpoch = data.epoch;';
+        const parts = source.split(line);
+        requireCheck(parts.length === 2);
+        return parts.join(line + ' if (data.epoch === 1) window.captureResume();');
+      });
+  }
   if (env.ROMD_TRANSITION_LINK !== undefined || env.ROMD_TRANSITION_MAP_SHA256 !== undefined ||
       env.ROMD_TRANSITION_PROFILE !== undefined) {
     step = 'matching transition core';
     requireCheck(transition && env.ROMD_TRANSITION_LINK && !env.ROMD_HARDWARE);
     requireCheck(env.ROMD_TRANSITION_PROFILE === undefined || (compile && process.platform === 'linux'));
-    if (warm) {
-      // Test the existing scratch worker after Resume. Preserve the
-      // normal limits, error handling, preparation and shutdown cleanup.
-      verifyWarmup = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
-        'data/cores/dolphin-webgpu/',['region-session.js'],(_,source) => {
-          const parts = source.split('stopWarmup:warmup.close');
-          requireCheck(parts.length === 2);
-          return parts.join('stopWarmup:() => {}');
-        });
-    }
     const {linkSymbols,sampleTransition,workerLookup} = await import('./transition-cpu.mjs');
     const link = linkSymbols(env.ROMD_TRANSITION_LINK,(await response.json()).files,env.ROMD_TRANSITION_MAP_SHA256);
     if (process.platform === 'linux') fixture.beforeStart = async () => {
@@ -213,7 +216,17 @@ async function launch(page,root,player,path,dolphin,visit) {
     };
     profiler = (frame,capture) => sampleTransition(frame,link,capture,identify,compile);
   }
-  if (quality) await observePlayback(page,display,transition);
+  if (warm) {
+    // Test the existing scratch worker after Resume. Preserve the
+    // normal limits, error handling, preparation and shutdown cleanup.
+    verifyWarmup = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
+      'data/cores/dolphin-webgpu/',['region-session.js'],(_,source) => {
+        const parts = source.split('stopWarmup:warmup.close');
+        requireCheck(parts.length === 2);
+        return parts.join('stopWarmup:() => {}');
+      });
+  }
+  if (quality || startup) await observePlayback(page,display,transition);
   let aborted = 0;
   if (fallback) {
     await page.route(player.origin+path+'data/cores/dolphin-webgpu/compiler/region-worker.wasm',
@@ -254,13 +267,14 @@ async function launch(page,root,player,path,dolphin,visit) {
   });
   const first = await sample();
   page.off('response',observed);
-  if (compile) {
+  if (compile || startup) {
     step = 'Resume audio coverage';
     const pending = await frame.waitForFunction(() => window.finishResumeAudio(),null,
       {polling:100,timeout:10000});
     const audio = await pending.jsonValue();
     await pending.dispose();
-    console.log(JSON.stringify({event:'resume',...diagnosticLabel,audio}));
+    console.log(JSON.stringify({event:'resume',...diagnosticLabel,
+      anchor:startup ? 'applied' : 'output',audio}));
   }
   const prefix = 'data/cores/dolphin-webgpu/';
   const rust = mode === 'default';
@@ -286,10 +300,16 @@ async function launch(page,root,player,path,dolphin,visit) {
     ((rust && !fallback) || !first.compiler.direct) &&
     (!first.compiler.direct || loaded.has(prefix+'compiler/paired-worker.wasm')) &&
     (rust || !loaded.has(prefix+'compiler/paired-worker.wasm')));
+  verifyWarmup?.();
+  if (warm) requireCheck(first.restored && first.warmed > 0);
+  if (startup) {
+    verifyAck();
+    requireCheck(first.restored);
+    await session.quit({save:false});
+    return;
+  }
   if (quality) {
     verifyDisplay?.();
-    verifyWarmup?.();
-    if (warm) requireCheck(first.restored && first.warmed > 0);
     step = 'playback';
     const emit = row => console.log(JSON.stringify({...row,...diagnosticLabel}));
     const capture = onGap => playback(session,count,display,emit,transition,onGap);

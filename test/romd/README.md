@@ -158,6 +158,15 @@ coverage after the harness confirms resumed output. This interval can
 overlap preparation and excludes initial silence before that check.
 The four gameplay windows still start at the separate slot restore.
 
+For a separate early audio comparison, run `default resume-audio` and
+`default resume-audio-warm` against that profile in both orders.
+Both intercept the verified presenter in memory to start the five
+audio seconds on the first restore acknowledgement. Only the latter
+keeps the scratch worker active. These actions skip CDP compilation
+tracing, the second slot restore and saving on exit. Compare gaps,
+lead time, launch and preparation alongside completed warm passes.
+Keep the acknowledgement and first-output intervals separate.
+
 On Linux the hardware controller can additionally constrain a quality
 run. Display diagnostics accept only the unloaded reference profile.
 Use distinct physical cores, one logical CPU per core.
