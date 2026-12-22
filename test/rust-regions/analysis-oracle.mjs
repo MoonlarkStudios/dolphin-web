@@ -160,6 +160,15 @@ for (const fprf of [0, 1]) {
     return {...result, packet, hash, ranges};
   }
 
+  if (process.argv[2] === '--lanes' || (!process.argv[2] && process.env.DOLPHIN_LANES === '1')) {
+    assert.equal(process.env.DOLPHIN_LANES, '1');
+    const {checkLanes} = await import('./lane-oracle.mjs');
+    await checkLanes({core, pc, asm, base, translate, claimEntries, cppRegion, snapshot, fprf,
+      worker:new WebAssembly.Module(readFileSync(new URL(
+        '../../compiler/target/research/wasm32-unknown-unknown/release/region_worker.wasm',import.meta.url)))});
+    if (process.argv[2]) continue;
+  }
+
   if (process.argv[2] === '--endian' || (!process.argv[2] && process.env.DOLPHIN_ENDIAN === '1')) {
     assert.equal(process.env.DOLPHIN_ENDIAN, '1');
     const {checkEndian} = await import('./endian-oracle.mjs');

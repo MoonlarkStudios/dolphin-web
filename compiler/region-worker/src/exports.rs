@@ -28,6 +28,7 @@ unsafe extern "C" {
         swaps: u32,
         #[cfg(feature = "research")] deferred: u32,
         #[cfg(feature = "research")] cycles: u32,
+        #[cfg(feature = "research")] lanes: u32,
     );
 }
 
@@ -283,6 +284,8 @@ fn send(output: &[u8], offsets: &[u32], summary: region_lowering::Summary) {
             summary.deferred,
             #[cfg(feature = "research")]
             summary.cycles,
+            #[cfg(feature = "research")]
+            summary.lanes,
         );
     }
 }
@@ -320,5 +323,17 @@ pub extern "C" fn endian_both_v1(code_length: usize, relocation_count: usize) ->
         code_length,
         relocation_count,
         &[Pass::Expand(region_lowering::lower_all_swaps)],
+    )
+}
+
+/// Research only. Store two identical FPR lanes from one scalar local.
+#[cfg(feature = "research")]
+// SAFETY: This standalone module defines the Wasm export exactly once.
+#[unsafe(no_mangle)]
+pub extern "C" fn lanes_v1(code_length: usize, relocation_count: usize) -> u32 {
+    run(
+        code_length,
+        relocation_count,
+        &[Pass::Expand(region_lowering::lower_lanes)],
     )
 }

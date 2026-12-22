@@ -17,6 +17,38 @@ const scalar = [0x28,0,0,0x21,2,0x20,2,0x41,8,0x77,0x41,0xff,0x81,0xfc,7,0x71,
 const at = (bytes, offset, pattern) => pattern.every((v, i) => bytes[offset + i] === v);
 const reversal = scalar.slice(5);
 
+// Check a shrinking sequence of full, aligned FPR pairs independently of
+// the Rust decoder. Both stored values must come from the same f64 local.
+// The state pointer and local read are common to both representations.
+export function checkLaneStores(code, bytes, count, probe, order, relocs, offsets) {
+  const sites = [];
+  let out = 0, site = 0;
+  for (let i = 0; i < code.length;) {
+    if (code[i] === 0x20 && code[i+4] === 0x39 && bytes[out+4] === 0xfd) {
+      const r = code[i+3], lo = code[i+6], hi = code[i+7];
+      const start = (lo & 127) + 128 * hi;
+      const source = [0x20,0,0x20,r];
+      if (!(r === 6 || r >= 40 && r < 56) || lo < 128 || start < 160 || start > 656 || start % 16 ||
+          !at(code,i,[...source,0x39,3,lo,hi,...source,0x39,3,lo+8,hi]) ||
+          !at(bytes,out,[...source,0xfd,0x14,0xfd,0x0b,3,lo,hi]) ||
+          site < order.length && relocs[order[site]].offset < i + 16)
+        throw Error('Invalid paired FPR store');
+      sites.push(out);
+      i += 16;
+      out += 11;
+      continue;
+    }
+    if (code[i] !== bytes[out]) throw Error('Unexpected FPR edit');
+    while (site < order.length && relocs[order[site]].offset === i)
+      if (offsets[site++] !== out) throw Error('Invalid FPR relocation');
+    ++i;
+    ++out;
+  }
+  if (!sites.length || sites[0] !== probe || sites.length !== count || out !== bytes.length || site !== order.length)
+    throw Error('Incomplete FPR stores');
+  return sites;
+}
+
 // Two new locals precede the expression, and the mask is initialized
 // once before the dispatch loop. Offsets can move both ways. Compare
 // each original byte outside the edits and account for every relocation.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {DeferredSites, EdgeSites, WordSites, validEdgeSize, validEscapeGrowth, checkEscapes} from './relocations.js';
-import {checkSwaps, supportsSwap, validSwapSize} from './swap.js';
+import {checkLaneStores, checkSwaps, supportsSwap, validSwapSize} from './swap.js';
 
 // Only body bytes and sorted offsets enter the compiler's private memory.
 // The browser retains entry ownership, relocation kinds and target metadata.
@@ -126,13 +126,13 @@ function read(job, codePtr, offsetPtr) {
 
 function publish(job, codePtr, length, offsetPtr, removedLoads, foldedAdds, probeOffset,
   redirected = 0, guards = 0, tables = 0, forwarded = 0, repeats = 0, carried = 0, words = 0, edges = 0,
-  escapes = 0, swaps = 0, deferred = 0, cycles = 0) {
+  escapes = 0, swaps = 0, deferred = 0, cycles = 0, lanes = 0) {
   if (!job?.order || (job.result && !job.stages)) throw Error('Unexpected region publication');
   const {code, order, buffer} = job;
   const endian = endianPass(job.pass);
   const changes = {registers:removedLoads + foldedAdds, branches:redirected, guards, tables,
     forward:forwarded, repeat:repeats, word:words, edge:edges, escape:escapes,
-    [endian ? job.pass : 'swap']:swaps, deferred, cycle:cycles};
+    [endian ? job.pass : 'swap']:swaps, deferred, cycle:cycles, lanes};
   if (job.stages) {
     // Repeat can expand beyond the largest standalone input. A later
     // table pass must then decline, even when there is buffer space.
@@ -154,7 +154,7 @@ function publish(job, codePtr, length, offsetPtr, removedLoads, foldedAdds, prob
       !Number.isInteger(length) || length <= 0 || codePtr + length > buffer.byteLength ||
       (order.length && offsetPtr < codePtr + length && codePtr < offsetPtr + 4 * order.length) ||
       !Number.isInteger(probeOffset) || probeOffset <= 0 || probeOffset >= length ||
-      ![removedLoads, foldedAdds, redirected, guards, tables, forwarded, repeats, carried, words, edges, escapes, swaps, deferred, cycles]
+      ![removedLoads, foldedAdds, redirected, guards, tables, forwarded, repeats, carried, words, edges, escapes, swaps, deferred, cycles, lanes]
         .every(n => Number.isInteger(n) && n >= 0) ||
       Object.entries(changes).some(([pass, n]) => (pass === job.pass) !== (n > 0)) ||
       (job.pass === 'tables' && !validTableSize(tables, 1)) ||
@@ -162,6 +162,7 @@ function publish(job, codePtr, length, offsetPtr, removedLoads, foldedAdds, prob
       (job.pass === 'edge' && !validEdgeSize(saved, edges, 1)) ||
       (job.pass === 'deferred' && (saved !== 5 * deferred || deferred > 63)) ||
       (job.pass === 'cycle' && !validCycleGrowth(-saved, 1, cycles)) ||
+      (job.pass === 'lanes' && saved !== 5 * lanes) ||
       (escape && !validEscapeGrowth(-saved, 1, escapes)) ||
       (job.pass === 'swap' && !validSwapSize(saved, swaps, 1)) ||
       (repeat ? !validRepeatGrowth(-saved, 1, repeats, carried) : carried !== 0) ||
@@ -175,6 +176,7 @@ function publish(job, codePtr, length, offsetPtr, removedLoads, foldedAdds, prob
   const offsets = new Uint32Array(buffer, offsetPtr, order.length);
   const bytes = new Uint8Array(buffer, codePtr, length);
   const branches = cycles && checkCycles(code, bytes, cycles, probeOffset, order, job.relocs, offsets);
+  const laneSites = lanes && checkLaneStores(code, bytes, lanes, probeOffset, order, job.relocs, offsets);
   if (escape) checkEscapes(code, bytes, escapes, probeOffset, order, job.relocs, offsets);
   const vectorSites = swaps && checkSwaps(code, bytes, swaps, probeOffset, order, job.relocs, offsets, job.pass);
   if (endian && saved !== 7 * vectorSites.loads.length + 11 * vectorSites.others.length - 10)
@@ -213,7 +215,7 @@ function publish(job, codePtr, length, offsetPtr, removedLoads, foldedAdds, prob
     throw Error('Missing repeat branch');
   const stats = {length, removedLoads, foldedAdds, probeOffset, redirected, guards,
     tables, forwarded, repeats, carried, words, edges, escapes, swaps, ...(deferred && {deferred, branches:sites.branches()}),
-    ...(cycles && {cycles, branches}), ...(endian && {vectorSites})};
+    ...(cycles && {cycles, branches}), ...(endian && {vectorSites}), ...(lanes && {lanes,laneSites})};
   if (job.stages) job.history[job.next - 1] = stats;
   job.result = {code:bytes.slice(), offsets:offsets.slice(), stats};
 }

@@ -42,6 +42,9 @@ pub struct Summary {
     pub escapes: u32,
     /// Scalar word loads with a byte reversal replaced by a vector shuffle.
     pub swaps: u32,
+    /// Identical pairs of FPR lane writes replaced by one vector store.
+    #[cfg(feature = "research")]
+    pub lanes: u32,
 }
 
 /// Replace a sparse chain of PC comparisons with a shorter table.

@@ -23,6 +23,8 @@ mod forward;
 mod frame;
 mod guards;
 mod labels;
+#[cfg(feature = "research")]
+mod lanes;
 mod load_group;
 mod lower;
 mod multi_entry;
@@ -58,6 +60,8 @@ pub use exits::{
 };
 pub use expression::{expression_census, expression_edges, expression_slots};
 pub use labels::lower_forward;
+#[cfg(feature = "research")]
+pub use lanes::lower_lanes;
 pub use load_group::expression_loads;
 pub use lower::{Summary, lower, lower_branches, lower_guards, lower_tables};
 pub use multi_entry::multi_entry;
