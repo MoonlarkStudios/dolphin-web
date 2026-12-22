@@ -160,6 +160,13 @@ for (const fprf of [0, 1]) {
     return {...result, packet, hash, ranges};
   }
 
+  if (process.argv[2] === '--register-restore' || (!process.argv[2] && process.env.DOLPHIN_REGISTER_RESTORE === '1')) {
+    const {checkRegisterRestore} = await import('./restore-joined-oracle.mjs');
+    await checkRegisterRestore({core, pc, asm, base, translate, claimEntries, cppRegion, snapshot, fprf,
+      identity, regionHash, worker:new WebAssembly.Module(readFileSync(new URL('register_restore.wasm', worker)))});
+    if (process.argv[2]) continue;
+  }
+
   if (process.argv[2] === '--lanes' || (!process.argv[2] && process.env.DOLPHIN_LANES === '1')) {
     assert.equal(process.env.DOLPHIN_LANES, '1');
     const {checkLanes} = await import('./lane-oracle.mjs');
@@ -282,6 +289,21 @@ for (const fprf of [0, 1]) {
       console.error(/^Paired replay failed at [a-z ]+$/.test(error.message) ?
         error.message : 'Paired replay failed. Expected REFERENCE PLACED [SCENE].');
       process.exitCode = 1;
+    }
+    break;
+  }
+
+  if (process.argv[2] === '--restore-replay') {
+    assert.equal(process.argv.length,8);
+    const {replayRestore} = await import('./restore-replay.mjs');
+    try {
+      const report = await replayRestore(process.argv.slice(3),{core,source,translate,identity,regionHash,
+        claimEntries,assembleRegion,coreAssembleOptions,patchRegionHeap},
+      new WebAssembly.Module(readFileSync(new URL('register_restore.wasm',worker))));
+      console.log(JSON.stringify(report));
+    } catch (error) {
+      if (/^Restore replay failed at [a-z ]+$/.test(error.message)) throw error;
+      throw Error('Cannot verify private restore group');
     }
     break;
   }
