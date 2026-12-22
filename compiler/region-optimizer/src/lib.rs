@@ -9,6 +9,7 @@ mod register_restore;
 mod register_run;
 mod register_save;
 mod scalar_prefix;
+mod scalar_run;
 mod scalar_span;
 mod word_span;
 
@@ -18,5 +19,6 @@ pub use register_restore::RegisterRestore;
 pub use register_run::RegisterRun;
 pub use register_save::RegisterSave;
 pub use scalar_prefix::{ScalarPrefix, ScalarRange};
+pub use scalar_run::ScalarRun;
 pub use scalar_span::ScalarSpan;
 pub use word_span::WordSpan;

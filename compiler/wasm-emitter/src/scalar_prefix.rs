@@ -2,8 +2,8 @@
 //! Speculate on a read-only scalar prefix and publish final FPRs once.
 
 use dolphin_web_compiler::CapacityError;
-use powerpc_ir::{ScalarKind, ScalarOp};
-use region_optimizer::ScalarPrefix;
+use powerpc_ir::{Register, ScalarKind, ScalarOp};
+use region_optimizer::{ScalarPrefix, ScalarRange};
 
 use crate::body::Body;
 use crate::word_state::{EXCEPTIONS, MSR, PAD, load, swap_word};
@@ -12,12 +12,12 @@ type Result = core::result::Result<(), CapacityError>;
 
 // Preserve local 65 even on frames that save the MSR. The caller adds
 // six i32s (RAM, scratch, four addresses) and 33 f32s (FPRs and scratch).
-const RAM: u8 = 66;
+pub(super) const RAM: u8 = 66;
 const BITS: u8 = 67;
 const BASE: u8 = 68;
-const FPR: u8 = 72;
+pub(super) const FPR: u8 = 72;
 const VALUE: u8 = 104;
-const FPSCR: u32 = 740;
+pub(super) const FPSCR: u32 = 740;
 const HID2: u32 = 4512;
 const MEM1: i32 = 24 << 20;
 
@@ -35,7 +35,7 @@ pub enum ScalarChecks {
 pub struct ScalarCode {
     /// Insert this many bytes before the original prefix.
     pub length: usize,
-    /// First byte of a padded RAM base immediate.
+    /// First byte of a padded RAM base immediate, or zero for a run without loads.
     pub heap: usize,
     /// Point after all guards, immediately before the first state write.
     pub hot: usize,
@@ -56,11 +56,7 @@ pub fn emit_scalar_prefix(
     let mut body = Body::new(scratch);
     body.bytes(&[2, 0x40, 2, 0x40]).ok()?; // block $done, block $slow
     mode(&mut body).ok()?;
-    body.bytes(&[0x41]).ok()?;
-    let heap = body.len();
-    body.bytes(PAD).ok()?;
-    body.bytes(&[0x21, RAM]).ok()?;
-    addresses(&mut body, plan).ok()?;
+    let heap = addresses(&mut body, plan.ranges(), u32::MAX).ok()?;
     if checks == ScalarChecks::Combined {
         // Accesses are now restricted to side-effect-free RAM and all
         // remaining arithmetic is nontrapping. No value escapes on error.
@@ -82,7 +78,7 @@ pub fn emit_scalar_prefix(
     })
 }
 
-fn mode(body: &mut Body<'_>) -> Result {
+pub(super) fn mode(body: &mut Body<'_>) -> Result {
     // Keep the enclosing region's XER, translation and entry checks.
     // Require FP, IR, DR, big endian, masked exceptions and nearest rounding.
     // The accepted result range works for either value of NI.
@@ -105,12 +101,28 @@ fn mode(body: &mut Body<'_>) -> Result {
     body.bytes(&[0x0d, 0])
 }
 
-fn addresses(body: &mut Body<'_>, plan: &ScalarPrefix<'_>) -> Result {
-    for (i, range) in plan.ranges().iter().enumerate() {
+pub(super) fn addresses(
+    body: &mut Body<'_>,
+    ranges: &[ScalarRange],
+    loaded: u32,
+) -> core::result::Result<usize, CapacityError> {
+    if ranges.is_empty() {
+        return Ok(0);
+    }
+    body.bytes(&[0x41])?;
+    let heap = body.len();
+    body.bytes(PAD)?;
+    body.bytes(&[0x21, RAM])?;
+    for (i, range) in ranges.iter().enumerate() {
         let address = BASE + i as u8;
         // Only the cached alias. Unsigned comparison covers both ends of
         // the interval after wrapping guest addition at its lowest word.
-        body.bytes(&[0x20, 8 + range.base.index()])?;
+        let base = range.base.index();
+        if loaded & (1 << base) != 0 {
+            body.bytes(&[0x20, 8 + base])?;
+        } else {
+            load(body, 20 + 4 * u32::from(base))?;
+        }
         body.constant(i32::MIN.wrapping_add(i32::from(range.low)))?;
         body.bytes(&[0x6a, 0x22, address])?;
         let span = i32::from(range.high) - i32::from(range.low);
@@ -118,7 +130,25 @@ fn addresses(body: &mut Body<'_>, plan: &ScalarPrefix<'_>) -> Result {
         body.bytes(&[0x4b, 0x20, address, 0x41, 3, 0x71, 0x72, 0x0d, 0])?;
         body.bytes(&[0x20, RAM, 0x20, address, 0x6a, 0x21, address])?;
     }
-    Ok(())
+    Ok(heap)
+}
+
+pub(super) fn load_single(
+    body: &mut Body<'_>,
+    ranges: &[ScalarRange],
+    base: Register,
+    displacement: i16,
+) -> Result {
+    let (index, range) = ranges
+        .iter()
+        .enumerate()
+        .find(|(_, range)| range.base == base)
+        .ok_or(CapacityError::Workspace)?;
+    let offset = i32::from(displacement) - i32::from(range.low);
+    body.bytes(&[0x20, BASE + index as u8])?;
+    body.load_word(offset as u32)?;
+    swap_word(body, BITS)?;
+    body.bytes(&[0xbe]) // f32.reinterpret_i32
 }
 
 fn operation(
@@ -132,17 +162,7 @@ fn operation(
         ScalarOp::Load {
             base, displacement, ..
         } => {
-            let (index, range) = plan
-                .ranges()
-                .iter()
-                .enumerate()
-                .find(|(_, range)| range.base == base)
-                .ok_or(CapacityError::Workspace)?;
-            let offset = i32::from(displacement) - i32::from(range.low);
-            body.bytes(&[0x20, BASE + index as u8])?;
-            body.load_word(offset as u32)?;
-            swap_word(body, BITS)?;
-            body.bytes(&[0xbe])?; // f32.reinterpret_i32
+            load_single(body, plan.ranges(), base, displacement)?;
         }
         ScalarOp::Arithmetic { a, b, c, kind, .. } => {
             // Every input is a checked zero or normal single. Force25Bit

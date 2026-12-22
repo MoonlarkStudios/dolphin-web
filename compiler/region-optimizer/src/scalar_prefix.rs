@@ -9,7 +9,7 @@ use crate::ScalarSpan;
 #[path = "scalar_prefix_tests.rs"]
 mod tests;
 
-const MAX_RANGES: usize = 4;
+pub(crate) const MAX_RANGES: usize = 4;
 
 /// Word loads sharing one stable GPR and one alignment check.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,11 +24,26 @@ pub struct ScalarRange {
 }
 
 impl ScalarRange {
-    fn new(base: Register, displacement: i16) -> Self {
+    pub(crate) fn new(base: Register, displacement: i16) -> Self {
         Self {
             base,
             low: displacement,
             high: displacement,
+        }
+    }
+
+    pub(crate) fn insert(
+        ranges: &mut [Self; MAX_RANGES],
+        count: &mut usize,
+        base: Register,
+        displacement: i16,
+    ) -> Option<()> {
+        if let Some(range) = ranges[..*count].iter_mut().find(|r| r.base == base) {
+            range.include(displacement)
+        } else {
+            *ranges.get_mut(*count)? = Self::new(base, displacement);
+            *count += 1;
+            Some(())
         }
     }
 
@@ -126,12 +141,7 @@ impl<'a> ScalarPrefix<'a> {
                 ScalarOp::Load {
                     base, displacement, ..
                 } => {
-                    if let Some(range) = ranges[..range_count].iter_mut().find(|r| r.base == base) {
-                        range.include(displacement)?;
-                    } else {
-                        *ranges.get_mut(range_count)? = ScalarRange::new(base, displacement);
-                        range_count += 1;
-                    }
+                    ScalarRange::insert(&mut ranges, &mut range_count, base, displacement)?;
                 }
                 ScalarOp::Arithmetic {
                     kind: ScalarKind::Add | ScalarKind::Subtract | ScalarKind::Multiply,

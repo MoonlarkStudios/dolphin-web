@@ -23,6 +23,8 @@ mod register_restore;
 mod register_run;
 mod register_save;
 mod scalar_prefix;
+#[cfg(feature = "research")]
+mod scalar_run;
 mod word_load;
 mod word_return;
 mod word_state;
@@ -47,4 +49,6 @@ pub use register_restore::{RegisterRestoreCode, emit_register_restore};
 pub use register_run::{RegisterRunCode, emit_register_run, emit_register_run_lanes};
 pub use register_save::{RegisterSaveCode, emit_register_save};
 pub use scalar_prefix::{ScalarChecks, ScalarCode, emit_scalar_prefix};
+#[cfg(feature = "research")]
+pub use scalar_run::emit_scalar_run;
 pub use word_return::{WordReturnCode, emit_word_return};
