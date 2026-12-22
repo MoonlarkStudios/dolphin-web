@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {scalarClassifier,scalarCosts,scalarSites,scalarStores} from '../../test/desktop/machine/scalar-spans.mjs';
+import {scalarClassifier,scalarCosts,scalarRounding,scalarSites,scalarStores} from '../../test/desktop/machine/scalar-spans.mjs';
 
 const classify = scalarClassifier();
 const load = 0xc0010000, other = 0xc03ffffc, store = 0xd0010000;
@@ -11,7 +11,7 @@ const program = [load,fused,other,fused,store];
 test('the Rust bridge preserves aliases, provenance, stores and rounding flag writes',() => {
   assert.deepEqual(classify(program),[{
     start:0,length:5,math:2,loads:2,stores:1,bases:2,inputs:1,outputs:2,forwarded:4,
-    products:2,localFactors:2,fused:2,localFused:1,flagWrites:2,loadAfterStore:false,overwritten:2,
+    products:2,localFactors:2,loadedFactors:1,localPairs:1,fused:2,localFused:1,flagWrites:2,loadAfterStore:false,overwritten:2,
     overwrittenMath:1,readOnlyLength:0
   }]);
   const [a,b] = classify([load,mul,mul+1,mul,store,other,mul,branch,load]);
@@ -30,6 +30,8 @@ test('reject malformed guest words, empty and oversized blocks before invoking R
   const [span] = classify(Array(264).fill(mul));
   assert.equal(span.math,264);
   assert.equal(span.localFactors,263);
+  assert.equal(span.localPairs,263);
+  assert.equal(span.loadedFactors,0);
   assert.equal(span.overwritten,263);
   assert.equal(span.overwrittenMath,263);
 });
@@ -102,16 +104,48 @@ test('require both exact lane stores from the pinned scratch local at the arm bo
   assert.ok(!scalarStores(mul,{then:[1,...then]}));
 });
 
+test('factor rounding requires an exact instruction sequence inside the fast MSR arm',() => {
+  const sequence = [0xbd,0x22,4,0x42,0x80,0x80,0x80,0x40,0x83,0x20,4,
+    0x42,0x80,0x80,0x80,0xc0,0,0x83,0x7c,0xbf];
+  const arm = bytes => ({constantTrue:true,then:Uint8Array.from(bytes)});
+  const ordinary = [0x20,40,...sequence,0xa2];
+  const madd = [0x20,44,...sequence,0x21,44];
+  assert.ok(scalarRounding(mul,arm(ordinary)));
+  assert.ok(scalarRounding(fused,arm(madd)));
+  assert.ok(!scalarRounding(mul,arm(madd)));
+  assert.ok(!scalarRounding(fused,arm(ordinary)));
+  assert.ok(!scalarRounding(fused,arm([...madd,...madd])));
+  assert.ok(!scalarRounding(fused,{...arm(madd),constantTrue:false}));
+  // Start with five bytes hidden in the immediate of an f64.const.
+  assert.ok(!scalarRounding(mul,arm([0x44,0,0,0,...ordinary])));
+});
+
+test('rounding exposure requires every product in the span and charges time once per owner',() => {
+  const labels = [{...row,words:program},{...row,ordinal:1,words:[load,mul],visits:3}];
+  const sites = (row,s) => ({covered:s.math,references:2*s.math,splitHints:s.math,hinted:s.math,
+    unreachable:s.math,published:s.math,rounded:s.products});
+  const {rounding:r} = scalarCosts(labels,classify,[],sites);
+  assert.deepEqual(r.evidence,{eligible:2,unavailable:0,incomplete:0,verified:2,products:3});
+  assert.deepEqual([r.all.percent,r.all.owners,r.all.blocks,r.all.localFactors],[1.5,1,2,200003]);
+  assert.deepEqual([r.all.loadedFactors,r.paired.localPairs,r.fused.localFused],[100003,100003,100000]);
+  const partial = (row,s) => row.ordinal ? null : {...sites(row,s),rounded:1};
+  const {rounding:p} = scalarCosts(labels,classify,[],partial);
+  assert.deepEqual(p.evidence,{eligible:2,unavailable:1,incomplete:1,verified:0,products:0});
+  assert.equal(p.all.localFactors,0);
+});
+
 test('a retained reference needs the exact word and position within its own entry',() => {
   const [span] = classify(program);
   const calls = [{word:fused,pc:104,math:true,hinted:true,unreachable:true},{word:fused,pc:104,math:true,stores:true},
     {word:fused,pc:112,math:true,stores:true},{word:fused,pc:120,math:true}];
   const sites = scalarSites(calls,100,program,span);
-  assert.deepEqual(sites,{covered:2,references:3,splitHints:1,hinted:1,unreachable:1,published:2});
+  assert.deepEqual(sites,{covered:2,references:3,splitHints:1,hinted:1,unreachable:1,published:2,rounded:0});
   assert.equal(scalarSites(calls,200,program,span).covered,0);
   assert.equal(scalarSites(calls.slice(1),100,program,span).splitHints,0);
   const costs = scalarCosts([{...row,words:program}],classify,[],() => sites);
-  assert.deepEqual(costs.retained,{spans:1,math:2,...sites,overwrittenMath:1,weightedOverwrittenMath:row.visits});
+  const {rounded,...totals} = sites;
+  assert.equal(rounded,0);
+  assert.deepEqual(costs.retained,{spans:1,math:2,...totals,overwrittenMath:1,weightedOverwrittenMath:row.visits});
   assert.deepEqual(costs.hotOwners[0].sites,sites);
   assert.throws(() => scalarSites([{...calls[0],word:mul}],100,program,span));
   assert.throws(() => scalarSites(calls,100,program,{...span,math:3}));

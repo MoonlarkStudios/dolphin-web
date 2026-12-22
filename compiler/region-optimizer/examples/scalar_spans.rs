@@ -28,6 +28,8 @@ mod wasm {
             forwarded: u32,
             products: usize,
             local_factors: usize,
+            loaded_factors: usize,
+            local_pairs: usize,
             fused: usize,
             local_fused: usize,
             flag_writes: usize,
@@ -39,7 +41,7 @@ mod wasm {
     /// Classify disjoint maximal spans. Exclude runs without arithmetic.
     // SAFETY: This standalone module is the sole definition of this export.
     #[unsafe(no_mangle)]
-    pub extern "C" fn scalar_spans_v2(count: usize) -> i32 {
+    pub extern "C" fn scalar_spans_v3(count: usize) -> i32 {
         let mut storage = [0; ScalarSpan::MAX_WORDS];
         if count == 0 || count > storage.len() {
             return -1;
@@ -73,6 +75,8 @@ mod wasm {
                         span.forwarded,
                         span.products,
                         span.local_factors,
+                        span.loaded_factors,
+                        span.local_pairs,
                         span.fused,
                         span.local_fused,
                         span.flag_writes,

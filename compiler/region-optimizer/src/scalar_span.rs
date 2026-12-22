@@ -36,6 +36,11 @@ pub struct ScalarSpan {
     pub products: usize,
     /// Products with a locally defined C operand before the operation.
     pub local_factors: usize,
+    /// Subset whose last C definition was a load, including repeated uses.
+    pub loaded_factors: usize,
+    /// Products with local A and C, regardless of the fused addend's origin.
+    /// Both factors still require a finite-value proof for an exact product.
+    pub local_pairs: usize,
     /// Fused multiply-add or multiply-subtract instructions, including negated forms.
     pub fused: usize,
     /// Fused instructions with all three operands locally defined.
@@ -81,14 +86,18 @@ impl ScalarSpan {
                     span.stores += 1;
                     span.bases |= 1 << base.index();
                 }
-                ScalarOp::Arithmetic { c, kind, .. } => {
+                ScalarOp::Arithmetic { a, c, kind, .. } => {
                     if matches!(kind, ScalarKind::Multiply | ScalarKind::MultiplyAdd) {
                         span.flag_writes += 1;
                         span.last_flag_write = Some(span.length);
                     }
                     if let Some(factor) = c {
                         span.products += 1;
-                        span.local_factors += usize::from(span.outputs & (1 << factor) != 0);
+                        let local = span.outputs & (1 << factor) != 0;
+                        span.local_factors += usize::from(local);
+                        span.loaded_factors +=
+                            usize::from(local && span.arithmetic_outputs & (1 << factor) == 0);
+                        span.local_pairs += usize::from(local && span.outputs & (1 << a) != 0);
                     }
                     if op.is_fused() {
                         span.fused += 1;

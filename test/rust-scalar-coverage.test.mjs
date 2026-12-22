@@ -26,7 +26,7 @@ function classify(words) {
   const length = end-start, math = length-loads;
   const inputs = Number(words[start] === add);
   return math ? [{start,length,math,loads,stores:0,bases:Number(loads > 0),inputs,outputs:1,
-    forwarded:math-inputs,products:0,localFactors:0,fused:0,localFused:0,flagWrites:0,
+    forwarded:math-inputs,products:0,localFactors:0,loadedFactors:0,localPairs:0,fused:0,localFused:0,flagWrites:0,
     loadAfterStore:false,overwritten:length-1,overwrittenMath:math-Number(words[end-1] === add)}] : [];
 }
 

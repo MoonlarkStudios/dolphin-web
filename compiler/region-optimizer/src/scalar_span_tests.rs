@@ -17,6 +17,7 @@ fn distinguishes_local_factor_from_all_local_operands() {
     assert_eq!((span.inputs, span.outputs), (2, 3));
     assert_eq!(span.arithmetic_outputs, 1);
     assert_eq!((span.products, span.local_factors), (2, 2));
+    assert_eq!((span.loaded_factors, span.local_pairs), (1, 1));
     assert_eq!((span.fused, span.local_fused), (2, 1));
     assert_eq!(span.forwarded, 4);
     assert!(!span.load_after_store);
@@ -27,8 +28,20 @@ fn reads_an_aliased_destination_before_marking_it_local() {
     let span = ScalarSpan::prefix(&[MUL0, MUL0, MUL0]).unwrap();
     assert_eq!((span.inputs, span.outputs), (1, 1));
     assert_eq!((span.products, span.local_factors), (3, 2));
+    assert_eq!((span.loaded_factors, span.local_pairs), (0, 2));
     assert_eq!(span.forwarded, 2);
     assert_eq!(span.fused, 0);
+}
+
+#[test]
+fn product_can_be_local_even_when_the_addend_is_external() {
+    let external_addend = FUSED | (2 << 11);
+    let span =
+        ScalarSpan::prefix(&[LOAD1, LOAD0, external_addend, STORE0, MUL0, LOAD0, MUL0]).unwrap();
+    assert_eq!((span.products, span.local_factors), (3, 3));
+    assert_eq!((span.loaded_factors, span.local_pairs), (2, 3));
+    assert_eq!((span.fused, span.local_fused), (1, 0));
+    assert_eq!(span.inputs, 1 << 2);
 }
 
 #[test]

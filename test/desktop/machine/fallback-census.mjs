@@ -262,6 +262,20 @@ const helpers = {
 };
 
 const has = (code, at, bytes) => bytes.every((value,i) => value === code[at+i]);
+
+// Match a complete fixed instruction sequence in an already validated
+// arm. A matching byte string inside an immediate is never a witness.
+export function countSequence(code,pattern) {
+  const r = reader(code);
+  let count = 0;
+  while (r.more()) {
+    const at = r.position();
+    const op = r.byte();
+    if (op === pattern[0] && has(code,at,pattern)) ++count;
+    immediate(r,op);
+  }
+  return count;
+}
 const align = [0x20,1,0x41,3,0x71,0x45,0x71];
 const halt = [4,0x40,0x41,2,15,11];
 const registerTarget = [0x41,0x7c,0x71,0x21,57,0x1a];

@@ -4,7 +4,7 @@
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {blockClassifier} from './block-classifier.mjs';
-import {retained} from './fallback-census.mjs';
+import {countSequence,retained} from './fallback-census.mjs';
 
 const count = n => Number.isSafeInteger(n) && n >= 0;
 function check(ok) {
@@ -13,18 +13,19 @@ function check(ok) {
 
 export function scalarClassifier() {
   return blockClassifier('scalar_spans',(start,length,loads,stores,bases,inputs,outputs,arithmeticOutputs,forwarded,
-    products,localFactors,fused,localFused,flagWrites,loadAfterStore,readOnlyLength) => {
+    products,localFactors,loadedFactors,localPairs,fused,localFused,flagWrites,loadAfterStore,readOnlyLength) => {
     const math = length-loads-stores, writes = loads+math;
     check(math > 0 && bases <= Math.min(31,loads+stores) && (!bases === !(loads+stores)) &&
       inputs <= 32 && outputs > 0 && outputs <= Math.min(32,writes) &&
       arithmeticOutputs <= Math.min(math,outputs) && outputs-arithmeticOutputs <= loads &&
       forwarded+inputs <= 2*math+fused+stores && localFactors <= products && products <= math &&
-      localFused <= Math.min(localFactors,fused) && fused <= products && flagWrites <= products &&
+      loadedFactors <= localFactors && (!loadedFactors || loads) && localPairs <= localFactors &&
+      localFused <= Math.min(localPairs,fused) && fused <= products && flagWrites <= products &&
       (loadAfterStore === 0 || loadAfterStore === 1 && loads && stores) &&
       (readOnlyLength === 0 || (readOnlyLength === length-stores && readOnlyLength <= 64 &&
         loads && math >= 2 && !loadAfterStore && localFused === fused)));
     return {start,length,math,loads,stores,bases,inputs,outputs,forwarded,
-      products,localFactors,fused,localFused,flagWrites,loadAfterStore:!!loadAfterStore,
+      products,localFactors,loadedFactors,localPairs,fused,localFused,flagWrites,loadAfterStore:!!loadAfterStore,
       overwritten:writes-outputs,overwrittenMath:math-arithmeticOutputs,readOnlyLength};
   });
 }
@@ -48,7 +49,7 @@ const screens = {
 };
 
 const weighted = ['math','loads','stores','forwarded','overwritten','overwrittenMath','products','localFactors',
-  'fused','localFused','flagWrites'];
+  'loadedFactors','localPairs','fused','localFused','flagWrites'];
 const total = (a,b) => {
   check(count(b) && count(a+b));
   return a+b;
@@ -64,16 +65,28 @@ export function scalarStores(word,arm) {
   return [...store(offset),...store(offset+8)].every((byte,i) => arm.then[i] === byte);
 }
 
+// The MSR check is constant true in these regions. Its else contains
+// the source word and PC. Inspect the sibling then arm for the exact
+// Force25BitNonDenormal sequence on the scalar factor scratch local.
+export function scalarRounding(word,arm) {
+  const xo = word >>> 1 & 31;
+  if (word >>> 26 !== 59 || word & 1 || !arm?.constantTrue || (xo !== 25 && xo < 28)) return false;
+  const multiply = xo === 25;
+  const pattern = [0x20,multiply ? 40 : 44,0xbd,0x22,4,0x42,0x80,0x80,0x80,0x40,
+    0x83,0x20,4,0x42,0x80,0x80,0x80,0xc0,0,0x83,0x7c,0xbf,...(multiply ? [0xa2] : [0x21,44])];
+  return countSequence(arm.then,pattern) === 1;
+}
+
 // Count static references only. One operation can have several ways to
 // reach the helper. No reference says whether any call actually ran.
 export function scalarSites(sites,entry,words,{start,length,math}) {
   let operations = 0, references = 0, covered = 0, splitHints = 0, hinted = 0;
-  let unreachable = 0, published = 0;
+  let unreachable = 0, published = 0, rounded = 0;
   for (let i = start;i < start+length;++i) {
     if (words[i] >>> 26 !== 59) continue;
     ++operations;
     const pc = entry+4*i;
-    let found = 0, cold = 0, stores = false;
+    let found = 0, cold = 0, rounding = 0, stores = false;
     for (const site of sites) {
       if (site.pc !== pc) continue;
       check(site.word === words[i] && site.math);
@@ -82,14 +95,16 @@ export function scalarSites(sites,entry,words,{start,length,math}) {
       if (site.hinted) ++cold;
       if (site.unreachable) ++unreachable;
       if (site.stores) stores = true;
+      if (site.rounding) ++rounding;
     }
     if (found) ++covered;
     if (found === 2 && cold === 1) ++splitHints;
     if (stores) ++published;
+    if (rounding === 1 && found === 2 && stores) ++rounded;
     hinted += cold;
   }
   check(operations === math);
-  return {covered,references,splitHints,hinted,unreachable,published};
+  return {covered,references,splitHints,hinted,unreachable,published,rounded};
 }
 
 export function retainedScalar({profile,folder}) {
@@ -97,7 +112,8 @@ export function retainedScalar({profile,folder}) {
   function collect(block,site,hinted,arm) {
     if (!block) return;
     if (!helpers.has(block)) helpers.set(block,[]);
-    helpers.get(block).push({...site,hinted,unreachable:arm?.constantTrue,stores:scalarStores(site.word,arm)});
+    helpers.get(block).push({...site,hinted,unreachable:arm?.constantTrue,stores:scalarStores(site.word,arm),
+      rounding:scalarRounding(site.word,arm)});
   }
   const load = digest => readFileSync(join(folder,digest+'.wasm'));
   for (const {body,sites:{blocks}} of retained(profile.bodies,load,false,collect)) {
@@ -176,6 +192,8 @@ export function scalarExposure(candidates) {
 
 export function scalarCosts(rows,classify,native,lookup = () => null,onLeading) {
   const eligible = [], candidates = [];
+  const factors = [];
+  const rounding = {eligible:0,unavailable:0,incomplete:0,verified:0,products:0};
   const windows = [];
   const evidenceCounts = {eligible:0,unavailable:0,incomplete:0};
   const retained = {spans:0,math:0,covered:0,references:0,splitHints:0,hinted:0,unreachable:0,published:0,
@@ -189,8 +207,25 @@ export function scalarCosts(rows,classify,native,lookup = () => null,onLeading) 
     eligible.push({row,spans});
     const evidence = new Map();
     for (const s of spans) {
-      if (guarded(s) || (s.readOnlyLength && s.overwrittenMath)) evidence.set(s,lookup(row,s));
+      if (guarded(s) || s.localFactors || (s.readOnlyLength && s.overwrittenMath)) evidence.set(s,lookup(row,s));
     }
+    // The Rust planner supplies aggregate source provenance. Require
+    // every product to have its own rounding witness before attributing
+    // any local-factor opportunity to the span.
+    const verified = [];
+    for (const s of spans) {
+      if (!s.localFactors) continue;
+      ++rounding.eligible;
+      const sites = evidence.get(s);
+      if (!sites) ++rounding.unavailable;
+      else if (sites.rounded !== s.products) ++rounding.incomplete;
+      else {
+        ++rounding.verified;
+        rounding.products = total(rounding.products,s.products);
+        verified.push(s);
+      }
+    }
+    factors.push({row,matches:verified});
     // Keep the old screen unchanged. Only the arithmetic before terminal
     // stores is in scope here. Verify actual lane publications, and exclude
     // the stores' operands and bases from the prospective replacement.
@@ -230,6 +265,10 @@ export function scalarCosts(rows,classify,native,lookup = () => null,onLeading) 
     }
   }
   const result = {missing,cold,reached:eligible.length,retained};
+  const products = filter => summarize(factors.map(({row,matches}) =>
+    ({row,matches:matches.filter(filter)})),native);
+  result.rounding = {evidence:rounding,all:products(() => true),
+    paired:products(s => s.localPairs > 0),fused:products(s => s.localFused > 0)};
   function exposure(filter) {
     return summarize(windows.map(({row,matches}) => ({row,matches:matches.filter(filter)})),native);
   }
