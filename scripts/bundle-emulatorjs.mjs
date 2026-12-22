@@ -7,6 +7,7 @@ import {inspectRetroArch} from './emulatorjs.mjs';
 import {emulatorAssets} from './serve-emulatorjs.mjs';
 import {verifiedOutputs} from './player-build.mjs';
 import {prepareFrontend} from './release-frontend.mjs';
+import {selectReleaseModules} from './release-modules.mjs';
 import {core, digest, fileKind, readAsset, regularFile, verifyPackage, version} from './player-package.mjs';
 
 // Emit an immutable local directory. A missing manifest means that staging
@@ -42,20 +43,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   prepareFrontend(assets,files);
   const {regionAssets} = await import('./region-assets.mjs');
   const {modules} = await import('./host-sources.mjs');
-  const planner = regionAssets();
-  const allowed = new Set(['host.js', 'replay.js', ...planner.keys(),
-    ...modules.filter(path => path !== 'src/upstream-discio-worker.js').map(path => path.slice(4))]);
-  const prefix = '/data/cores/dolphin-webgpu/';
-  for (const route of assets.keys()) {
-    if (route.startsWith(prefix) && !allowed.has(route.slice(prefix.length)))
-      throw Error('Unexpected staged GPU asset');
-  }
-  for (const name of allowed) {
-    if (!assets.has(prefix + name)) throw Error('Missing staged asset ' + name);
-  }
-  for (const [name, bytes] of planner) {
-    if (!bytes.equals(assets.get(prefix + name))) throw Error('Stale region asset ' + name);
-  }
+  selectReleaseModules(assets, regionAssets(), modules);
   assets.set('/sources.json', Buffer.from(JSON.stringify({version, ...index}, null, 2) + '\n'));
   for (const [name, text] of Object.entries(licenses))
     assets.set('/licenses/' + name + '.txt', Buffer.from(text));

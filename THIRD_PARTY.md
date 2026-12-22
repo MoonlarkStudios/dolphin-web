@@ -65,6 +65,12 @@ on the source inputs. It does not decide redistribution rights.
   terms for the actual libraries, icons and other assets in each proposed
   distribution. The table indexes collected notices and does not enumerate
   every linked library or asset.
+- The `4.2.3-18` player contains 20 inline SVG elements in
+  `data/src/emulator.js`, including the touch menu. The context-menu SVG
+  retains its Font Awesome Free 6.5.1 credit to Fonticons, Inc. That
+  credit alone cannot establish the provenance of the other paths.
+  Review the original assets and attribution before distribution, including
+  any icons hidden by the embedding application's own controls.
 - Keep the full package notices with the player. The [core archive](scripts/package-emulatorjs.mjs)
   carries the port's license as `license.txt`. The [standalone](scripts/stage.mjs)
   and [direct host](scripts/stage-direct.mjs) stages use `DOLPHIN-LICENSE`.

@@ -168,6 +168,16 @@ Web Crypto and `DecompressionStream`. Supply a verified disc directly.
 There is no browser archive extractor, netplay client or preset shader
 bundle in this package. Test the packaged frontend separately from the demo.
 
+The [release module selector](../scripts/release-modules.mjs) checks the
+entire staged GPU inventory and the region planner inputs before following
+the player entry points. It includes their static imports and reviewed
+worker, dynamic import and Wasm dependencies. The development stage keeps
+the upstream standalone tools. When upgrading the port, inspect the
+renderer dependencies and dynamic paths before updating the selector.
+The patched replay module still links upstream harness helpers. The
+player adapter replaces the command listener, leaves deep diagnostics
+off and allocates no pipeline trace on startup.
+
 `manifest.json` records the package version and per-file SHA-256
 digests for local consistency checks. Use a trusted local build. These hashes
 do not authenticate a third-party download. Keep packages and game data
