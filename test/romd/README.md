@@ -42,11 +42,25 @@ specified nginx port. Check the returned server, config and manifest before
 launch. Keep the separate full HTTPS packaged rehearsal mandatory.
 
 For new builds, pass the full ROMD commit ID as the
-`ROMD_SOURCE_REVISION` build argument. Set `ROMD_IMAGE_REVISION` to
-the same ID when running the lifecycle checks. They compare the
+`ROMD_SOURCE_REVISION` build argument. Lifecycle checks require
+`ROMD_IMAGE_REVISION` set to the same ID. They check the exact set
+of fields at each level in the schema 2 download and compare the
 downloaded revision, package, compiler and preparation data against
 the expected inputs and live player. Legacy schema 1 remains readable
 for upgrade checks of `4.2.3-16` through `4.2.3-18`.
+
+To investigate an intermittent slot failure, use `default reloads`
+and `cpp reloads` with the same disposable profile. Each visit resumes,
+loads slot 1 twelve times through the pause menu and requires successive
+worker epochs with pause and listener silence at every acknowledgement.
+Check progress after the final load and leave without saving. Preserve
+the original failure even if the subsequent repetitions succeed.
+This diagnostic observes GameManager loads and successful removal
+of the temporary state file outside a write before the corresponding
+core acceptance. It reports only a fixed event name. A removal can
+also happen after RetroArch already opened the file. Check for a
+subsequent acceptance before associating it with a failed load. Any
+such removal disqualifies the load sequence even if the game recovers.
 
 ## Playback
 

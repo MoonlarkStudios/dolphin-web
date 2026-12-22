@@ -291,22 +291,31 @@ export async function openRomd(page, options) {
         return {preparingBefore:before,preparingAfter:after};
       });
     },
-    restore:(slot = '1') => stage('paused slot restore',async () => {
-      const row = await saves(slot);
-      requireMatch(await row.getAttribute('aria-expanded',{timeout}) === 'false');
-      await row.click({timeout});
-      const watcher = await frame.evaluateHandle(watchRestore);
-      let result;
+    async restore(slot = '1') {
+      const row = await stage('paused slot menu',() => saves(slot));
+      await stage('paused slot availability',async () => {
+        requireMatch(await row.getAttribute('aria-expanded',{timeout}) === 'false');
+      });
+      await stage('paused slot actions',() => row.click({timeout}));
+      const watcher = await stage('paused restore observer',() => frame.evaluateHandle(watchRestore));
+      let result, failure;
       try {
-        await button(menu().locator('[data-actions="'+slot+'"]'),'Load').click({timeout});
-        await paused(false);
-      } finally {
-        try { result = await watcher.evaluate(finish => finish()); }
-        finally { await watcher.dispose(); }
-      }
-      requireMatch(result?.pausedAtAck && result.silentAtAck);
+        await stage('paused slot load',() =>
+          button(menu().locator('[data-actions="'+slot+'"]'),'Load').click({timeout}));
+        await stage('slot resume',() => paused(false));
+      } catch (error) { failure = error; }
+      // A retired iframe also destroys the observer. Keep the original
+      // failure and still dispose the handle on every path.
+      try { result = await stage('restore observer result',() => watcher.evaluate(finish => finish())); }
+      catch (error) { failure ??= error; }
+      try { await stage('restore observer disposal',() => watcher.dispose()); }
+      catch (error) { failure ??= error; }
+      if (failure) throw failure;
+      await stage('slot acknowledgement',() => requireMatch(result));
+      await stage('pause at acknowledgement',() => requireMatch(result.pausedAtAck));
+      await stage('silence at acknowledgement',() => requireMatch(result.silentAtAck));
       return result;
-    }),
+    },
     quit:({save = true} = {}) => stage('quit',async () => {
       await pause();
       await menu().locator('[data-item="quit"]').click({timeout});

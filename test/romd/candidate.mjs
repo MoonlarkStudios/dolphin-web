@@ -11,6 +11,7 @@ import {beginResumeAudio,observePlayback,playback,windowCount} from './playback.
 import {failureSignal} from '../endurance.mjs';
 import {installExecutionMarkers,readExecutionMarkers} from './execution.mjs';
 import {installProbe} from './probe.mjs';
+import {verifiedReport} from './diagnostics.mjs';
 import {profiles,withHardware} from '../qualification/hardware/index.mjs';
 
 function requireCheck(ok) {
@@ -25,7 +26,7 @@ const fallback = action === 'fallback';
 const unavailable = action === 'unavailable';
 const diagnostic = action === 'execution';
 const startup = action === 'resume-audio' || action === 'resume-audio-warm';
-const recover = action === 'resume' || quality || startup;
+const recover = action === 'resume' || action === 'reloads' || quality || startup;
 const env = process.env;
 const warm = action === 'resume-audio-warm' || env.ROMD_TRANSITION_PROFILE === 'compile-warm';
 const compile = ['compile-warm','compile'].includes(env.ROMD_TRANSITION_PROFILE);
@@ -35,7 +36,6 @@ let step = 'setup';
 let context;
 
 async function checkDownload(page,frame,dolphin,rust,first) {
-  const {compiler} = first;
   step = 'diagnostic download';
   const panel = frame.locator('details.romd-diagnostics');
   await page.mouse.move(1230,666);
@@ -44,33 +44,43 @@ async function checkDownload(page,frame,dolphin,rust,first) {
     panel.getByRole('button',{name:'Download diagnostics'}).click({timeout:10000})]);
   requireCheck(download.suggestedFilename() === 'romd-gamecube-diagnostics.json');
   const report = json(await download.path());
-  requireCheck(report.packageVersion === dolphin.version && report.rustEnabled === rust &&
-    report.compiler.queuedFragments.rewritten === compiler.rewritten &&
-    report.compiler.queuedFragments.direct === compiler.direct &&
-    report.regions.state === 'ready' && report.regions.chainingObserved);
-  if (report.schemaVersion === 2) {
-    requireCheck(report.packageManifestSha256 === dolphin.manifestSha256 &&
-      report.emulatorJsVersion === dolphin.version.split('-')[0] &&
-      /^[a-f0-9]{40}$/.test(report.romdPlayerRevision) &&
-      (!env.ROMD_IMAGE_REVISION || report.romdPlayerRevision === env.ROMD_IMAGE_REVISION) &&
-      Number.isSafeInteger(report.gpuStartupMs) && report.gpuStartupMs >= 0 &&
-      Number.isSafeInteger(report.wasmMemoryBytes) && report.wasmMemoryBytes > 0 &&
-      typeof report.blockJit.tableFull === 'boolean' &&
-      [report.blockJit.engineRejections,report.blockJit.transientRejections,
-        report.presentation.stalePicturesHeld,report.presentation.stalePicturesHeldAcrossLoad]
-        .every(value => Number.isSafeInteger(value) && value >= 0) &&
-      Number.isSafeInteger(report.audioDriver?.rateHz) && report.audioDriver.rateHz > 0 &&
-      ['submittedFrames','suspendedFrames','rejectedFrames','restarts','resets'].every(name =>
-        Number.isSafeInteger(report.audioDriver[name]) && report.audioDriver[name] >= 0) &&
-      report.regions.preparationMs === first.ms && report.regions.modules === first.modules &&
-      report.regions.warmed === first.warmed);
-  } else requireCheck(report.schemaVersion === 1 && /^4\.2\.3-1[6-8]$/.test(dolphin.version));
+  requireCheck(verifiedReport(report,dolphin,env.ROMD_IMAGE_REVISION,rust,first));
   await download.delete();
   await panel.locator('summary').click({timeout:10000});
 }
 
 async function lifecycle(page,session,sample,action) {
   const {frame} = session;
+  let prematureRemovals = 0;
+  if (action === 'reloads') {
+    // Observe the in-memory temporary file only. Keep filenames, paths,
+    // state bytes and console output out of the report.
+    page.on('console',message => {
+      if (message.type() === 'debug' && message.text() === 'romd-state-removed-during-load') {
+        ++prematureRemovals;
+        console.log(JSON.stringify({event:'temporary-state-removed'}));
+      }
+    });
+    await frame.evaluate(() => {
+      const manager = window.EJS_emulator.gameManager;
+      const {FS,loadState} = manager;
+      const {unlink} = FS;
+      const {stats} = manager.Module.presentation;
+      let writing = false, epoch;
+      manager.loadState = function(...args) {
+        writing = true;
+        epoch = stats.epoch;
+        try { return loadState.apply(this,args); }
+        finally { writing = false; }
+      };
+      FS.unlink = function(path,...args) {
+        const result = unlink.call(this,path,...args);
+        if (!writing && stats.epoch === epoch && path === 'game.state')
+          console.debug('romd-state-removed-during-load');
+        return result;
+      };
+    });
+  }
   step = 'pause and resume';
   await session.pause();
   await session.resume();
@@ -79,10 +89,27 @@ async function lifecycle(page,session,sample,action) {
     await session.save();
     await session.resume();
   }
-  if (action === 'save' || action === 'resume') {
+  if (action === 'save' || action === 'resume' || action === 'reloads') {
     step = 'slot restore';
-    await session.restore();
-    await session.restore();
+    let previous;
+    const count = action === 'reloads' ? 12 : 2;
+    for (let index = 1; index <= count; ++index) {
+      const started = performance.now();
+      const {epoch} = await session.restore().catch(async error => {
+        const alert = await page.locator('[data-testid="player-launch"] [role="alert"]').first()
+          .innerText({timeout:2000}).catch(() => '');
+        console.error(JSON.stringify({event:'restore-failure',index,detached:frame.isDetached(),
+          ms:Math.round(performance.now()-started),
+          reason:alert.includes('Dolphin could not confirm') ? 'acknowledgement' :
+            alert.includes('Dolphin stopped') ? 'stopped' :
+            alert.includes('working WebGPU adapter') ? 'graphics' : alert ? 'other' : 'unknown'}));
+        throw error;
+      });
+      requireCheck(!previous || epoch === previous + 1);
+      previous = epoch;
+      if (action === 'reloads') console.log(JSON.stringify({event:'reloaded',index,
+        ms:Math.round(performance.now()-started)}));
+    }
   }
   step = 'guest progress';
   const a = await sample();
@@ -90,6 +117,8 @@ async function lifecycle(page,session,sample,action) {
   const b = await sample();
   requireCheck(b.frame > a.frame && b.chains > a.chains && b.presenting &&
     (action === 'smoke' || fallback || b.restored));
+  step = 'temporary state lifetime';
+  requireCheck(!prematureRemovals);
   step = 'quit';
   await session.quit({save:action === 'save' || action === 'resume'});
   console.log(JSON.stringify({event:'shutdown',mode,action,fields:b.frame-a.frame,
@@ -98,7 +127,7 @@ async function lifecycle(page,session,sample,action) {
 
 async function run() {
   requireCheck(process.argv.length === 4 && (unavailable ? ['default','disabled'].includes(mode) :
-    ['default','cpp'].includes(mode) && (['smoke','save','resume','switch'].includes(action) || quality || startup ||
+    ['default','cpp'].includes(mode) && (['smoke','save','resume','reloads','switch'].includes(action) || quality || startup ||
     ((diagnostic || fallback) && mode === 'default'))));
   const root = realpathSync(env.ROMD_ROOT);
   const {urls} = json(join(root,'.data/dev/session.json'));
