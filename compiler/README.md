@@ -5,6 +5,12 @@ The [EmulatorJS worker](../emulatorjs/README.md#automatic-compilation-on-the-web
 and [direct host](../browser/README.md#experimental-region-compilation)
 use Rust to bound the module transfers they submit to the CPU.
 
+**Floating-point register stores, December 22.** Replacing two
+identical scalar writes with one [vector store](lanes.md) increased
+median emulation CPU by 1.22% on the cumulative control and 0.78%
+with both word reversal templates active. Each comparison regressed
+in nine of ten matched orders. Keep the optimization disabled.
+
 **Latest repeated engineering result, December 22.** The
 [word reversal comparison](endian.md) measured **3.714× native**
 with both SIMD rewrites against **3.772×** for the unchanged cumulative
