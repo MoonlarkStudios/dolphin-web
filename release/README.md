@@ -80,6 +80,30 @@ directory when repeating. To verify a finished rebuild separately, run
 python3 -B release/source_kit.py --pin "$pin" verify "$work/rebuild"
 ```
 
+## Run the upgrade suite after verifying the player
+
+Preserve the verified archive, manifest and link map before building
+test targets. The production rebuild omits the standalone upstream
+pair under `dist/` and the guest profile used by the dispatch tests.
+Stage them in the reconstructed checkout after the production graph
+and player have passed verification. Use absolute paths for `work`
+and the same SDK directory as the rebuild.
+
+```sh
+(
+  set -eo pipefail
+  cd "$work/rebuild/integration"
+  export DOLPHIN_SOURCE="$PWD/vendor/wasm-dolphin"
+  export CARGO_HOME="$work/rebuild/cargo-home" CARGO_NET_OFFLINE=true
+  DOLPHIN_BUILD="$DOLPHIN_SOURCE/build/repro/linux-x64/core" npm run build
+  npm run build:guest-profile
+  npm run check:upgrade
+)
+```
+
+Keep the profile binaries private. To repeat the production build,
+start with a fresh destination and the original source kit.
+
 ## Draft corresponding source after a compiler update
 
 Start with the previously published source archive and its trusted ROMD
