@@ -47,6 +47,38 @@ found too few eligible integer fallthroughs to justify starting a Rust
 backend with that optimization. Keep the branch case as a correctness
 fixture.
 
+### Batch rewrite cost during Resume
+
+The `4.2.3-21` trial at `7a4f16b` changes how
+[deletions](region-lowering/src/edits.rs) move retained bytes. Copy each
+contiguous run once and shift all relocations inside it by the same amount.
+Validate the full edit before modifying the body. Duplicate relocation
+offsets must stay together. The direct PowerPC worker, compiler policy,
+pass order and browser scheduling match `4.2.3-20` at `af29335`.
+
+Two private ROMD Resume sessions supplied complete sequences of input
+fragments and the outputs of the original [adapter](../browser/compiler/batch.js).
+Capture before assembly, keep the original worker installed and copy
+mutable arrays immediately. Do not distribute guest code or relocations.
+Replay each sequence on both workers. Check every published body, sorted
+offset array, probe, counter and final pass mask, then compare both adapter
+outputs with the recorded return, including relocation order.
+
+| Sequence | Input bytes | Fragments | Changed | Publications | Original CPU (s) | Trial CPU (s) | Paired median change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 126,696,318 | 17,436 | 16,132 | 34,914 | 3.182 | 2.515 | −20.96% |
+| Second | 38,455,654 | 5,235 | 4,757 | 10,333 | 0.926 | 0.739 | −20.12% |
+
+Every comparison matched. For timing use the ordinary adapter without
+the publication observer. With Node 24.22.0 on one fixed logical CPU,
+warm each instance with one sequence, then alternate the order of eight
+fresh sequence pairs. Use `process.threadCpuUsage` around each full pass
+and verify the combined output length. The table shows median times and
+the median of the within-pair changes. The trial used less CPU in all
+16 pairs. This measures preparation on a replay thread. It provides no
+estimate of emulation-thread CPU or native ratio. Compare first Resume
+in the [packaged player](../test/romd/README.md) separately.
+
 ### What each backend buys us
 
 | Backend | Unit of compilation | What happens at a branch | Lesson for Rust |
