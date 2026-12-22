@@ -365,6 +365,28 @@ within the first five seconds and the longest single interval.
 These are page clock durations. They cannot
 establish compiler CPU time or physical audio continuity.
 
+#### Worker placement
+
+Use the same checkpoint with `default resume-worker-check` first.
+This test-only probe intercepts three hash-verified scripts in the
+loopback player. For groups without a direct draft, clone the verified
+batch module to the existing assembler worker. Retain one private
+instance there. Send the original claims through the existing transport.
+Direct candidates stay on the page with their source and ownership
+checks. The page validates changed modules and accounts for rewrites
+only after queueing. The verification visit repeats the moved groups
+through the page compiler. Require byte equality and the same number
+of changes in every group. Never time this duplicate work.
+
+For diagnostic comparisons run `default resume-page` and
+`default resume-worker` in both orders. Keep delivery counts, image,
+profile and CPU settings fixed. Check the returned `worker` counts
+against the verification visit. The page control shares the same
+module and worker instrumentation but sends no groups for rewriting.
+Reject fallback, missing responses and changes to installed counts.
+Inspect the first five seconds separately from recovery. These visits
+modify code at launch and cannot qualify an unchanged player.
+
 ### Delaying background compilation after Resume
 
 Use the private image, dedicated browser profile and one numbered slot

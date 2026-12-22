@@ -18,6 +18,7 @@ import {batchSource,verifyBatchStages} from './batch-slicing.mjs';
 import {warmupEvidence,warmupSource} from './delayed-warmup.mjs';
 import {verifiedReport} from './diagnostics.mjs';
 import {clearGameCache,launchTraffic,verifyDelivery} from './traffic.mjs';
+import {workerFiles,workerSource,verifyWorker} from './worker-rewrite.mjs';
 import {imagePin,playerEntry,readImagePin} from './image-pin.mjs';
 import {profiles,withHardware} from '../qualification/hardware/index.mjs';
 
@@ -35,7 +36,9 @@ const refuseWebGL = action === 'webgl-unavailable';
 const diagnostic = action === 'execution';
 const slicing = action === 'resume-batch' || action === 'resume-sliced';
 const sliced = action === 'resume-sliced';
-const pacing = action === 'resume-paced' || action === 'resume-unpaced' || slicing;
+const workerArm = new Map([['resume-page','same'],['resume-worker','move'],
+  ['resume-worker-check','check']]).get(action);
+const pacing = action === 'resume-paced' || action === 'resume-unpaced' || slicing || !!workerArm;
 const paced = action === 'resume-paced';
 const startup = action === 'resume-audio' || action === 'resume-audio-warm' || pacing;
 const retry = action === 'resume-retry' || action === 'resume-discovery';
@@ -164,7 +167,7 @@ async function run() {
   const motion = env.ROMD_RELOAD_MOTION;
   if (motion !== undefined)
     requireCheck(action === 'reloads' && ['reduce','no-preference'].includes(motion));
-  if (slicing) requireCheck(mode === 'default');
+  if (slicing || workerArm) requireCheck(mode === 'default');
   requireCheck(process.argv.length === 4 && (unavailable || action === 'nes' ? ['default','disabled'].includes(mode) :
     ['default','cpp'].includes(mode) && (['smoke','save','resume','reloads','switch','cache'].includes(action) || quality || startup || retry ||
     ((diagnostic || fallback || refuseWebGL) && mode === 'default'))));
@@ -306,7 +309,7 @@ async function launch(page,root,player,path,dolphin,visit) {
   const count = quality && windowCount(env.ROMD_SECONDS);
   if (transition) requireCheck(count === 4);
   let profiler, finishLookup, identify, verifyWarmup;
-  let verifyAck,verifyBatch;
+  let verifyAck,verifyBatch,verifyRoutes;
   if (pacing) {
     step = 'translation pacing probe';
     // Use the existing presentation messages for first output instead of
@@ -315,6 +318,9 @@ async function launch(page,root,player,path,dolphin,visit) {
     verifyAck = await installPacing(page,player.origin,dolphin.version,(await response.json()).files,paced);
     if (slicing) verifyBatch = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
       'data/cores/dolphin-webgpu/compiler/',['index.js'],(_,source) => batchSource(source,sliced));
+    if (workerArm) verifyRoutes = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
+      'data/cores/dolphin-webgpu/',workerFiles,(name,source) => workerSource(name,source,workerArm),
+      {sharedModule:'devices/aot-assembler-worker.js'});
   } else if (startup) {
     step = 'first restore acknowledgement';
     await page.addInitScript({content:'window.captureResume = ' + beginResumeAudio.toString()});
@@ -486,11 +492,13 @@ async function launch(page,root,player,path,dolphin,visit) {
         return {requested:core.dolphinPaceTranslation,metrics:core.dolphinRegions().translationPacing};
       });
       verifyBatch?.();
+      verifyRoutes?.();
+      const worker = workerArm && verifyWorker(first,workerArm,await frame.evaluate(() => window.workerReport()));
       const stages = slicing ? await frame.evaluate(() =>
         window.batchReport(window.EJS_emulator.Module.presentation.stats.firstAppliedAt)) : undefined;
       await session.quit({save:false});
       const exposure = pacingExposure(paced,observation);
-      console.log(JSON.stringify({event:'resume',...diagnosticLabel,anchor:'applied',exposure,stages,...passive}));
+      console.log(JSON.stringify({event:'resume',...diagnosticLabel,anchor:'applied',exposure,stages,worker,...passive}));
       requireCheck(exposure.exposed === paced);
       if (slicing) verifyBatchStages(first,stages,sliced);
       return;
