@@ -248,6 +248,13 @@ The [player trial](../test/qualification/results.md#register-save-compiler-in-th
 on the available title used more CPU in both orders. Keep this
 substitution experimental.
 
+The [overlapping register restore](word-context.md#matched-restore-results-in-d)
+saved 1.88% of thread CPU on average when added to the five-pass batch
+in D. The independent effect changed sign twice. The extra 806 ms of
+preparation and narrow coverage keep this a research-only comparison.
+The combined arm measured 3.898× native on this checkpoint. It does
+not include the other cumulative direct paths.
+
 The [return analysis](placement-profile.md#local-calls-with-stable-returns)
 found 23–51 stable local sites per scene with a possible GPR match
 across a plain return path. The [paired-call experiment](paired-call.md)

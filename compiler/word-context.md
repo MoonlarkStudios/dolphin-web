@@ -247,13 +247,10 @@ also form a separate public entry. In the earlier matched D counter
 run the long entry received 23,995,507 visits and the overlapping short
 entry 35,089. Neither number measures the CPU spent in that block.
 
-A candidate would need to verify the long block independently on the
-original and lowered bodies. The latter moves its insertion offset by
-184 bytes. Local 65 is occupied by saved MSR in this frame. Preserve the
-short entry and interleaved register writes, existing 20-GPR publication,
-NPC, 41-cycle charge and subsequent XER, mode and `rfi` handling. Check
-the same privileged operations against the interpreter before attempting
-direct translation. First establish the long entry's removable CPU cost.
+The whole owner accounted for 5.14% and 3.80% of sampled thread CPU in
+two D captures. Its share was below 0.05% in the other four scenes.
+These are opportunity estimates for the entire function. They include
+time at ten other entries and exclude separately sampled helpers.
 
 ### Synthetic restore boundary
 
@@ -273,6 +270,134 @@ the fallback boundary. The test does not execute the C++ fallback
 or exercise the original dispatcher. Keep the example out of the
 production worker until the integration and CPU questions above are
 resolved.
+
+### Integrated restore experiment
+
+The [Rust scanner](region-lowering/src/register_restore.rs) accepts
+one form of the long entry. It compares all 22 source words with the
+actual C++ instructions, including the displacements and register
+destinations. It checks that every altered scratch or cached register
+is defined before use at every dispatch label. The batch can replace
+the sparse dispatch with a table, move the insertion offset by 184
+bytes and change the alignment guard. Re-scan both versions. The
+ordinary C++ parser remains unchanged.
+
+The [experimental host](../test/rust-regions/register-restore.js)
+requires the complete owner, a matching analyzer snapshot, live source,
+layout, relocation targets and cycle charges. It wraps the original
+expression through the last dirty register store. One shared test
+admits aligned cached MEM1 in supervisor mode. Rust reads the 19
+consecutive words individually, groups 16 of the private GPR stores
+into four vectors, and keeps the temporary across the eleven scalar
+loads and their consumers. Both paths join at the original NPC
+assignment, 41-cycle charge, budget check and dispatch. The saved
+MSR local, short entry and later XER, mode and return handling are
+unchanged. A refusal can run C++ or the interpreter. The user-mode
+interpreter path stops at the first fault, including an earlier
+alignment exception. It cannot re-run a partially completed restore.
+
+The [joined oracle](../test/rust-regions/restore-joined-oracle.mjs)
+uses two C++-generated controls and eight direct variants across raw
+and lowered bodies, scalar and SIMD, plain and marked. Each flag
+setting covers 46 cases on all ten variants. It checks status, CPU
+state, raw condition fields, all MEM1 bytes and exact marker counts.
+An internal branch followed by a user-mode GQR fault charges 15
+cycles including the branch. Mutated overlapping records, changed
+source, lost entries and duplicate relocations refuse compilation.
+
+Keep two revision 37 discrepancies separate per flag setting.
+
+* 26 control or unchanged short-entry executions skip the privilege
+  trap. Every direct long-entry privilege test matches the interpreter.
+  The separate revision 38 player corrects the original privileged
+  accesses. This research worker accepts only revision 37.
+* 80 forced entries with existing pending exceptions continue through
+  the XER helper instead of immediately taking the interpreter trap.
+  All 64 direct variants in those cases delegate to their respective
+  controls. These tests demonstrate delegation outside ordinary entry
+  conditions. They do not establish that the dispatcher can reach
+  this state in gameplay.
+
+Two [private replays](../test/rust-regions/restore-replay.mjs) rebuilt
+the full ten-function module, matching the retained lowered module
+byte for byte after heap rebasing. Each preserved all 84 public labels
+and changed one expression. The body grew by 1,372 bytes. Assembled
+sizes changed from 88,915 to 90,307 bytes without lowering and from
+86,688 to 88,080 bytes after lowering. Two markers add another 42
+bytes in the separate probes. The source receipt binds the root,
+each block address and length, and all 81 instruction occurrences,
+including the 21 repeated words. The live job independently rechecks
+the single underlying source range.
+
+Use the same prerequisites as the save comparison, with absolute
+worker paths. Run both replays with their respective D captures.
+The fixture names below refer to verified private inputs.
+
+```sh
+oracle=test/rust-regions/analysis-oracle.mjs
+node test/rust-regions/restore-oracle.mjs
+node "$oracle" --register-restore
+node "$oracle" --restore-replay "$STUDY" "$CAPTURE_DIR" "$ORIGINAL" "$BLOCK_COUNTERS" "$INPUTS"
+runner=test/rust-regions/placed-call-study.mjs
+out=test-results/restore-repeat
+node "$runner" restore-run "$out" "$STUDY" "$REPEAT" "$INPUTS" 2 > "$out-summary.json"
+node "$runner" restore-check "$out" "$STUDY" "$REPEAT" > "$out-check.json"
+cmp "$out-summary.json" "$out-check.json"
+```
+
+### Matched restore results in D
+
+Two fresh marked launches counted 23,970,819 and 23,970,644
+admissions with zero refusals, respectively before and after the batch.
+The four scored orders had no execution counters. The arms are the
+same as in the save study above except that L and R add the restore
+alone. Times are emulation-thread CPU milliseconds per guest second.
+Negative percentages favor the added direct path. Replaying the
+complete ledger produced an identical report.
+
+| Order | C++ B | Restore L | Batch D | Both R | Native N | L vs B | R vs D |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BLNDR | 767.38 | 764.51 | 781.79 | 774.59 | 189.16 | −0.37% | −0.92% |
+| RDNLB | 798.72 | 789.03 | 767.18 | 760.47 | 197.24 | −1.21% | −0.87% |
+| DRLNB | 773.16 | 781.06 | 780.59 | 757.26 | 197.46 | +1.02% | −2.99% |
+| BNLRD | 782.04 | 782.57 | 767.42 | 746.51 | 196.11 | +0.07% | −2.72% |
+
+Mean per-order ratios to native were 4.002× B, 3.997× L, 3.972× D
+and 3.898× R. L saved 0.12% on average with two reversals. R saved
+1.88% against D in four of four orders and 2.61% on average against B.
+The interaction averaged −13.51 ms per guest second. The consistent
+direction with the batch merits further study. The change in effect
+between pairs and the 31 ms spread in B leave layout and ordinary
+variation unresolved. The experiment cannot isolate SIMD, reduced
+guard work or fewer register publications.
+
+| Arm | Mean preparation (s) | Install (ms) | Runtime compilation (ms) | Renderer RSS (MiB) | Mean field P99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| B | 9.155 | 299.2 | 32.5 | 3454 | 19.28 |
+| L | 10.662 | 291.2 | 33.7 | 3465 | 19.28 |
+| D | 16.328 | 257.1 | 34.7 | 3455 | 19.55 |
+| R | 17.135 | 255.8 | 34.3 | 3453 | 19.46 |
+
+The installed code increase was 1,392 bytes in either comparison.
+The direct change added 1,507 ms of preparation over B and 806 ms
+over D on average, despite altering just one body. The study binds
+many candidate fragments before it can reject them. Measure those
+costs separately before changing the admission filter. These elapsed
+times cannot be directly subtracted from thread CPU savings.
+
+Each replay advanced 24.024 guest seconds with 1,440 fresh pictures.
+Browser gameplay had zero uncovered scheduled audio, while warmup
+had 659–879 ms uncovered. The browser GPU drop counter ranged from
+five to eleven. The longest field was 37.69 ms. The counts do not
+establish sound at the speakers or actual display presentation.
+
+Keep the path experimental. The study holds placement fixed and
+omits the paired, FIFO and double-load passes used for the strongest
+five-scene result. It neither measures their composition with restore
+nor updates the five-scene median. Repeat through the corrected
+compiler before considering a product trial. For a larger opportunity
+measure mixed memory and floating-point spans in multiple hot owners,
+including CPU in their helpers.
 
 ## Read-only reproduction
 
