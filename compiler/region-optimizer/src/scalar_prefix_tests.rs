@@ -12,6 +12,36 @@ fn load(base: u32, displacement: i16) -> u32 {
 }
 
 #[test]
+fn counts_only_local_arithmetic_before_a_trailing_store_run() {
+    const STORE: u32 = 0xd01f_0000;
+    for fused in [0xec00_0038, 0xec00_003a, 0xec00_003c, 0xec00_003e] {
+        let words = [LOAD0, ADD, fused, STORE, STORE];
+        let span = ScalarPrefix::before_stores(&words).unwrap();
+        assert_eq!(span, ScalarSpan::prefix(&words[..3]).unwrap());
+        assert_eq!((span.stores, span.fused, span.local_fused), (0, 1, 1));
+        assert!(ScalarPrefix::new(&words[..3]).is_none());
+        assert!(ScalarPrefix::new(&words).is_none());
+    }
+    for words in [
+        &[STORE][..],
+        &[LOAD0, STORE, ADD, MUL, STORE],
+        &[LOAD0, ADD, MUL, LOAD1, STORE],
+        &[LOAD0, ADD, MUL1, STORE],
+        &[LOAD0, load(1, 2), ADD, MUL, STORE],
+        &[LOAD0, ADD, MUL, STORE | 0x0400_0000],
+        &[ADD; ScalarSpan::MAX_WORDS + 1],
+    ] {
+        assert!(ScalarPrefix::before_stores(words).is_none());
+    }
+    let mut words = [ADD; 66];
+    words[0] = LOAD0;
+    words[65] = STORE;
+    assert!(ScalarPrefix::before_stores(&words).is_none());
+    words[64] = STORE;
+    assert_eq!(ScalarPrefix::before_stores(&words).unwrap().length, 64);
+}
+
+#[test]
 fn keeps_register_provenance_through_aliases_and_a_final_load() {
     let words = [
         LOAD0,

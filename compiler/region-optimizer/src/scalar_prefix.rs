@@ -66,6 +66,39 @@ impl<'a> ScalarPrefix<'a> {
     /// subtractions or multiplications in total.
     #[must_use]
     pub fn new(words: &'a [u32]) -> Option<Self> {
+        let (span, ranges, range_count) = Self::analyze(words)?;
+        if span.fused != 0 {
+            return None;
+        }
+        Some(Self {
+            words,
+            span,
+            ranges,
+            range_count,
+        })
+    }
+
+    /// Measure the read-only part of a maximal scalar run in one analyzer
+    /// entry. Leave any trailing stores in the original code. Return facts
+    /// only, since a fused operation still needs rounding and exception
+    /// proofs and cannot produce a [`ScalarPrefix`].
+    #[must_use]
+    pub fn before_stores(words: &[u32]) -> Option<ScalarSpan> {
+        if words.len() > ScalarSpan::MAX_WORDS {
+            return None;
+        }
+        let mut body = words;
+        while let Some((&last, rest)) = body.split_last() {
+            match ScalarOp::decode(last)? {
+                ScalarOp::Store { .. } => body = rest,
+                ScalarOp::Arithmetic { .. } => return Some(Self::analyze(body)?.0),
+                ScalarOp::Load { .. } => return None,
+            }
+        }
+        None
+    }
+
+    fn analyze(words: &[u32]) -> Option<(ScalarSpan, [ScalarRange; MAX_RANGES], usize)> {
         if words.len() > Self::MAX_WORDS {
             return None;
         }
@@ -104,15 +137,11 @@ impl<'a> ScalarPrefix<'a> {
                     kind: ScalarKind::Add | ScalarKind::Subtract | ScalarKind::Multiply,
                     ..
                 } => {}
+                op if op.is_fused() => {}
                 _ => return None,
             }
         }
-        Some(Self {
-            words,
-            span,
-            ranges,
-            range_count,
-        })
+        Some((span, ranges, range_count))
     }
 
     /// All validated guest instructions in execution order.
