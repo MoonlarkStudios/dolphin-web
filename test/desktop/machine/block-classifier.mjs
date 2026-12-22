@@ -12,6 +12,7 @@ export function blockClassifier(name,decode) {
   const url = new URL('../../../compiler/target/wasm32-unknown-unknown/release/examples/'+name+'.wasm',
     import.meta.url);
   const module = new WebAssembly.Module(readFileSync(url));
+  const version = name === 'scalar_spans' ? 'v2' : 'v1';
   let words, records, copied, end;
   const worker = new WebAssembly.Instance(module,{source:{
     read(ptr,count) {
@@ -34,7 +35,7 @@ export function blockClassifier(name,decode) {
     end = 0;
     copied = false;
     try {
-      const count = worker[name+'_v1'](words.length);
+      const count = worker[name+'_'+version](words.length);
       check(copied && count === records.length);
       return records;
     } finally {

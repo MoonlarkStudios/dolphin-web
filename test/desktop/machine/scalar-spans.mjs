@@ -13,17 +13,19 @@ function check(ok) {
 
 export function scalarClassifier() {
   return blockClassifier('scalar_spans',(start,length,loads,stores,bases,inputs,outputs,arithmeticOutputs,forwarded,
-    products,localFactors,fused,localFused,flagWrites,loadAfterStore) => {
+    products,localFactors,fused,localFused,flagWrites,loadAfterStore,readOnlyLength) => {
     const math = length-loads-stores, writes = loads+math;
     check(math > 0 && bases <= Math.min(31,loads+stores) && (!bases === !(loads+stores)) &&
       inputs <= 32 && outputs > 0 && outputs <= Math.min(32,writes) &&
       arithmeticOutputs <= Math.min(math,outputs) && outputs-arithmeticOutputs <= loads &&
       forwarded+inputs <= 2*math+fused+stores && localFactors <= products && products <= math &&
       localFused <= Math.min(localFactors,fused) && fused <= products && flagWrites <= products &&
-      (loadAfterStore === 0 || loadAfterStore === 1 && loads && stores));
+      (loadAfterStore === 0 || loadAfterStore === 1 && loads && stores) &&
+      (readOnlyLength === 0 || (readOnlyLength === length-stores && readOnlyLength <= 64 &&
+        loads && math >= 2 && !loadAfterStore && localFused === fused)));
     return {start,length,math,loads,stores,bases,inputs,outputs,forwarded,
       products,localFactors,fused,localFused,flagWrites,loadAfterStore:!!loadAfterStore,
-      overwritten:writes-outputs,overwrittenMath:math-arithmeticOutputs};
+      overwritten:writes-outputs,overwrittenMath:math-arithmeticOutputs,readOnlyLength};
   });
 }
 
@@ -174,6 +176,8 @@ export function scalarExposure(candidates) {
 
 export function scalarCosts(rows,classify,native,lookup = () => null,onLeading) {
   const eligible = [], candidates = [];
+  const windows = [];
+  const evidenceCounts = {eligible:0,unavailable:0,incomplete:0};
   const retained = {spans:0,math:0,covered:0,references:0,splitHints:0,hinted:0,unreachable:0,published:0,
     overwrittenMath:0,weightedOverwrittenMath:0};
   for (const {ticks,parts} of native)
@@ -183,8 +187,35 @@ export function scalarCosts(rows,classify,native,lookup = () => null,onLeading) 
     const {words,visits} = row;
     const spans = classify(words);
     eligible.push({row,spans});
+    const evidence = new Map();
+    for (const s of spans) {
+      if (guarded(s) || (s.readOnlyLength && s.overwrittenMath)) evidence.set(s,lookup(row,s));
+    }
+    // Keep the old screen unchanged. Only the arithmetic before terminal
+    // stores is in scope here. Verify actual lane publications, and exclude
+    // the stores' operands and bases from the prospective replacement.
+    const matches = [];
+    for (const s of spans) {
+      if (!s.readOnlyLength || !s.overwrittenMath) continue;
+      ++evidenceCounts.eligible;
+      const sites = evidence.get(s);
+      if (!sites) {
+        ++evidenceCounts.unavailable;
+        continue;
+      }
+      check(count(sites.published) && sites.published <= s.math);
+      if (sites.published !== s.math) {
+        ++evidenceCounts.incomplete;
+        continue;
+      }
+      const [body] = classify(words.slice(s.start,s.start+s.readOnlyLength));
+      check(body && !body.start && body.length === s.readOnlyLength && body.math === s.math &&
+        !body.inputs && !body.stores && body.overwrittenMath === s.overwrittenMath);
+      matches.push({...body,inside:s.start > 0,beforeStore:s.stores > 0});
+    }
+    windows.push({row,matches});
     for (const s of spans.filter(guarded)) {
-      const sites = lookup(row,s);
+      const sites = evidence.get(s);
       if (sites) {
         ++retained.spans;
         retained.math = total(retained.math,s.math);
@@ -199,6 +230,17 @@ export function scalarCosts(rows,classify,native,lookup = () => null,onLeading) 
     }
   }
   const result = {missing,cold,reached:eligible.length,retained};
+  function exposure(filter) {
+    return summarize(windows.map(({row,matches}) => ({row,matches:matches.filter(filter)})),native);
+  }
+  result.windows = {
+    evidence:evidenceCounts,
+    all:exposure(() => true),
+    interior:exposure(s => s.inside),
+    beforeStore:exposure(s => s.beforeStore),
+    fused:exposure(s => s.fused > 0),
+    simple:exposure(s => !s.fused)
+  };
   for (const [name,filter] of Object.entries(screens)) {
     const selected = eligible.map(({row,spans}) => ({row,matches:spans.filter(filter)}));
     result[name] = summarize(selected,native);

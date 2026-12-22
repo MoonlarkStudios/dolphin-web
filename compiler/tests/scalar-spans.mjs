@@ -11,7 +11,8 @@ const program = [load,fused,other,fused,store];
 test('the Rust bridge preserves aliases, provenance, stores and rounding flag writes',() => {
   assert.deepEqual(classify(program),[{
     start:0,length:5,math:2,loads:2,stores:1,bases:2,inputs:1,outputs:2,forwarded:4,
-    products:2,localFactors:2,fused:2,localFused:1,flagWrites:2,loadAfterStore:false,overwritten:2,overwrittenMath:1
+    products:2,localFactors:2,fused:2,localFused:1,flagWrites:2,loadAfterStore:false,overwritten:2,
+    overwrittenMath:1,readOnlyLength:0
   }]);
   const [a,b] = classify([load,mul,mul+1,mul,store,other,mul,branch,load]);
   assert.equal(a.inputs,0);
@@ -35,6 +36,33 @@ test('reject malformed guest words, empty and oversized blocks before invoking R
 
 const row = {id:1,ordinal:0,matched:true,percent:1.5,visits:100000,words:[...program,branch,mul,mul]};
 const label = {id:1,ordinal:0}, second = {id:1,ordinal:1}, outside = {id:9,ordinal:1};
+
+test('a terminal store stays outside an interior window, including its unrelated inputs',() => {
+  const localFused = 0xec00003a, externalStore = 0xd03f0000;
+  const body = [load,mul,localFused,externalStore];
+  const [span] = classify(body);
+  assert.equal(span.readOnlyLength,3);
+  assert.equal(span.inputs,1);
+  assert.equal(classify([load,mul,store,mul])[0].readOnlyLength,0);
+  const rows = [{...row,words:[branch,...body,branch,load,mul,mul],visits:10},
+    {...row,...second,words:[...body],visits:7}];
+  const published = (_,s) => ({covered:s.math,references:s.math,splitHints:0,hinted:0,
+    unreachable:0,published:s.math});
+  const {windows:w} = scalarCosts(rows,classify,[],published);
+  assert.deepEqual(w.evidence,{eligible:3,unavailable:0,incomplete:0});
+  assert.deepEqual([w.all.owners,w.all.percent,w.all.blocks,w.all.starts,w.all.spans],[1,1.5,2,17,3]);
+  assert.deepEqual([w.all.overwrittenMath,w.all.stores,w.all.math],[27,0,54]);
+  assert.deepEqual([w.interior.spans,w.interior.starts,w.beforeStore.spans],[2,10,2]);
+  assert.deepEqual([w.fused.fused,w.simple.fused,w.simple.math],[17,0,20]);
+  const missing = scalarCosts(rows,classify,[]).windows;
+  assert.equal(missing.all.blocks,0);
+  assert.equal(missing.evidence.unavailable,3);
+  const partial = (r,s) => ({...published(r,s),published:1});
+  const incomplete = scalarCosts(rows,classify,[],partial).windows;
+  assert.equal(incomplete.all.blocks,0);
+  assert.equal(incomplete.evidence.incomplete,3);
+  assert.throws(() => scalarCosts(rows,classify,[],() => ({published:3})));
+});
 
 test('count each reached block, owner and native path once with overlapping candidates',() => {
   const labels = [row,{...row,...second,words:[load,mul,mul],visits:7},

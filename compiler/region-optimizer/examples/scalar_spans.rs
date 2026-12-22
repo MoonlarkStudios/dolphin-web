@@ -5,7 +5,7 @@
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
-    use region_optimizer::ScalarSpan;
+    use region_optimizer::{ScalarPrefix, ScalarSpan};
 
     #[cfg(not(test))]
     #[panic_handler]
@@ -32,13 +32,14 @@ mod wasm {
             local_fused: usize,
             flag_writes: usize,
             load_after_store: u32,
+            read_only_length: usize,
         );
     }
 
     /// Classify disjoint maximal spans. Exclude runs without arithmetic.
     // SAFETY: This standalone module is the sole definition of this export.
     #[unsafe(no_mangle)]
-    pub extern "C" fn scalar_spans_v1(count: usize) -> i32 {
+    pub extern "C" fn scalar_spans_v2(count: usize) -> i32 {
         let mut storage = [0; ScalarSpan::MAX_WORDS];
         if count == 0 || count > storage.len() {
             return -1;
@@ -56,6 +57,7 @@ mod wasm {
                 continue;
             };
             if span.length > span.loads + span.stores {
+                let read_only = ScalarPrefix::before_stores(&words[start..start + span.length]);
                 // SAFETY: The observer only receives counts and cannot
                 // access the slice or reenter the instance.
                 unsafe {
@@ -75,6 +77,7 @@ mod wasm {
                         span.local_fused,
                         span.flag_writes,
                         u32::from(span.load_after_store),
+                        read_only.map_or(0, |s| s.length),
                     );
                 }
                 records += 1;
