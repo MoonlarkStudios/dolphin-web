@@ -131,6 +131,22 @@ test('selection binds neutral edits and the combined output independently of byt
   assert.equal(run('D',p => p.scalar.setupMs++),undefined);
 });
 
+test('scalar audio context is validated consistently across every arm',() => {
+  const run = fixture();
+  function joined(_,r) {
+    r.profile = {continuity:{source:'openal',gaps:[],
+      gameplay:{seconds:24,uncoveredMs:0,worstGapMs:0,gapsOver1Ms:0}}};
+  }
+  run('P',joined);
+  assert.throws(() => run('H'),/changed compiler input/);
+  run('H',joined);
+  assert.throws(() => run('A',(p,r) => {
+    joined(p,r);
+    r.profile.continuity.gameplay.gapsOver1Ms = 1;
+  }),/Incomplete OpenAL context/);
+  for (const id of 'ABCD') run(id,joined);
+});
+
 test('one heap record per mixed run and one section length per module',() => {
   const sites = n => ({relocs:[{kind:'hint'},...Array(n).fill({kind:'heap'}),{kind:'import'}]});
   assert.equal(scalarHeapGrowth([sites(25)],0),0);

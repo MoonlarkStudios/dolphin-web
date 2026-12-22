@@ -3,6 +3,7 @@
 // batch, public paired body and FIFO roster. Only the scalar runs vary.
 import {isDeepStrictEqual as same} from 'node:util';
 import {checkCompiler} from './gameplay.mjs';
+import {checkGaps} from './gap-context.mjs';
 import {verifyPlacement} from './placement-match.mjs';
 import {publicPairCandidate,publicPairLayout} from './public-pair-evidence.mjs';
 import {scalarArm,scalarHits} from './scalar-routes.mjs';
@@ -90,7 +91,12 @@ export function scalarEvidence({config},recipe) {
       batch.fragments === proof.claimed && Object.keys(placement).length === (probe ? 6 : 4),'placement');
     const edit = publicPairCandidate(pair,mode,recipe.source,batch.outputBytes);
     const installed = publicPairLayout(p,regions,base,true);
-    const inputs = {original,applied,plan,batch,planDigest,edit,helpers:g.helpers,sites:g.sites,roster:g.digest};
+    // Earlier complete ledgers predate the post-capture join. Never mix
+    // the two formats within a scene. Live runs require the join.
+    const audio = row.profile?.continuity;
+    const joined = audio !== undefined && Object.hasOwn(audio,'gaps');
+    if (joined) checkGaps(audio);
+    const inputs = {original,applied,plan,batch,planDigest,edit,helpers:g.helpers,sites:g.sites,roster:g.digest,joined};
     check(!first || same(first.inputs,inputs),'changed compiler input');
     const counts = validateEdits(id,p);
     const delta = s.added+s.marked+s.bodyBytes+s.hintBytes+s.heapBytes;

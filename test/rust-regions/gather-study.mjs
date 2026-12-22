@@ -385,6 +385,8 @@ export async function gatherStudy(out,reference,inputs,selection = 'all',probeOn
     const {scene,id,pass} = trial;
     const result = await executeArm(trial,validate(scene),study.profile(scene),design);
     validate(scene);
+    if (design === 'scalar' && id !== 'N')
+      check(Array.isArray(result.profile?.continuity?.gaps),'scalar audio trace');
     let row;
     try {
       row = verify(trial,result);

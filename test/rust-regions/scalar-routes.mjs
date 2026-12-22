@@ -9,7 +9,8 @@ const compiler = 'compiler/target/research/wasm32-unknown-unknown/release/exampl
 const adapter = 'test/rust-regions/scalar-study.js';
 const binder = 'test/rust-regions/scalar-prefix.js';
 export const scalarInputs = [compiler,adapter,binder,'test/rust-regions/scalar-routes.mjs',
-  'test/benchmark.mjs','test/compare-hosts.mjs','test/gpr-traffic/emit.js'];
+  'test/benchmark.mjs','test/compare-hosts.mjs','test/gpr-traffic/emit.js',
+  'test/audio-continuity.mjs','test/rust-regions/gap-context.mjs'];
 
 export function scalarArm(id) {
   if (!['P','H','A','B','C','D'].includes(id)) throw Error('Unknown scalar arm');

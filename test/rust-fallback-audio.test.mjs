@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {gapContext} from './rust-regions/gap-context.mjs';
-import {checkGaps} from './rust-regions/parent-audio.mjs';
+import {checkGaps,gapContext} from './rust-regions/gap-context.mjs';
 
 test('schedule holes are checked against coverage and aligned to the field clock', () => {
   const marks = Array.from({length:1441},(_,i)=>({

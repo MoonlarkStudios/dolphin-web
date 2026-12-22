@@ -43,3 +43,20 @@ export function gapContext({clocks,intervals,start}, marks, {from,to}, gameplay)
     throw Error('Inconsistent gap duration');
   return gaps.filter(g=>g.durationMs>=.005);
 }
+
+export function checkGaps({source,gaps,gameplay}) {
+  if (source !== 'openal' || !Array.isArray(gaps) ||
+      gaps.filter(g => g.durationMs > 1).length !== gameplay.gapsOver1Ms ||
+      gaps.reduce((sum,g) => sum + g.durationMs,0) > gameplay.uncoveredMs+0.0051 ||
+      Math.abs(gaps.reduce((max,g) => Math.max(max,g.durationMs),0)-gameplay.worstGapMs) > 0.0051 ||
+      gaps.some((g,i) => !Number.isFinite(g.durationMs) || g.durationMs <= 0 ||
+        (i && g.atMs < gaps[i-1].atMs + gaps[i-1].durationMs - 1e-6) ||
+        !Number.isFinite(g.clockSpanMs) || g.clockSpanMs < 0 ||
+        (g.resumeLeadMs !== null && (!Number.isFinite(g.resumeLeadMs) || g.resumeLeadMs < 0)) ||
+        !Number.isFinite(g.nearbyCpuMs) || !Number.isFinite(g.nearbyMaxMs) ||
+        g.nearbyCpuMs < 0 || g.nearbyMaxMs <= 0 || g.nearbyCpuMs > g.nearbyMaxMs+1 ||
+        !Number.isFinite(g.atMs) || g.atMs < 0 ||
+        g.atMs+g.durationMs > gameplay.seconds*1000+5.01))
+    throw Error('Incomplete OpenAL context');
+  return gaps.filter(g => g.durationMs > 1);
+}

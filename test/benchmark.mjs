@@ -692,7 +692,8 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   // Reconcile the existing field and OpenAL traces after capture. No
   // additional per-field or audio-thread work during the comparison.
   const parentAudio = callStudy && ['parentInline','parentTriple','parentFrame'].includes(rustPass);
-  const gaps = (fallbackStudy || parentAudio) && (await import('./rust-regions/gap-context.mjs')).gapContext;
+  const gaps = (fallbackStudy || parentAudio || scalarRun) &&
+    (await import('./rust-regions/gap-context.mjs')).gapContext;
   const output = continuity && await traceAudio(page, trace, browserHost, gaps);
   const finishTrace = screen?.finish ?? output?.finish ?? trace;
   const readAudio = () => page.evaluate(() => {
