@@ -110,7 +110,7 @@ function audioBounds(gap,samples,origin,frames) {
 }
 
 // Only derived durations, relative offsets and counters leave the runner.
-export function transitionReport(trace,display) {
+export function transitionReport(trace,display,onGap) {
   const {scanouts,events,samples,end,intervals} = trace ?? {};
   check(Array.isArray(samples) && samples.length >= 3 && samples.length <= 4096);
   for (const [i,s] of samples.entries()) {
@@ -149,6 +149,7 @@ export function transitionReport(trace,display) {
   const overlap = Math.min(b.at,freshStart+pictures.longestMs) - Math.max(a.at,freshStart);
   const gap = largestAudioGap(events,intervals,start,end);
   const audio = summarizeRefillTrace(events,intervals,start,start,end).gameplay;
+  onGap?.({from:a.at,to:b.at});
   return {fields:fields.length,stalls:stalls.length,stallMs:round(stalls.reduce((v,t) => v+t,0)),
     viFromMs:round(scanouts.from-display.from),viToMs:round(scanouts.to-display.from),
     longestOverlapMs:round(Math.max(0,overlap)),

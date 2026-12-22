@@ -2,6 +2,17 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {beginGuestTrace, guestThreads} from './guest-trace.mjs';
+import {cdpDeadline} from './guest-cdp.mjs';
+
+test('a lost CDP reply times out and a failed start releases the diagnostic session',async () => {
+  await assert.rejects(cdpDeadline(new Promise(() => {}),5),/diagnostic timeout/);
+  const session = new EventEmitter();
+  let detached = false;
+  session.send = async () => { throw Error('Trace unavailable'); };
+  session.detach = async () => { detached = true; };
+  await assert.rejects(beginGuestTrace({newBrowserCDPSession:async () => session}),/Trace unavailable/);
+  assert.ok(detached);
+});
 
 const intervals = [{wall:40}, {wall:50}, {wall:10}];
 function marks() {

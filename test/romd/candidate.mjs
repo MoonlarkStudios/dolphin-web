@@ -136,7 +136,8 @@ async function run() {
       hardware.isolation.lowSiblingActivity && hardware.isolation.pressureObserved !== false &&
       hardware.contendersStopped);
   } else await exercise();
-  console.log(JSON.stringify({status:'passed',mode,action}));
+  console.log(JSON.stringify({status:'passed',mode,action,
+    ...(env.ROMD_TRANSITION_LINK && {diagnostic:'worker-profile'})}));
 }
 
 async function launch(page,root,player,path,dolphin,visit) {
@@ -186,6 +187,14 @@ async function launch(page,root,player,path,dolphin,visit) {
   }
   const count = quality && windowCount(env.ROMD_SECONDS);
   if (transition) requireCheck(count === 4);
+  let profiler;
+  if (env.ROMD_TRANSITION_LINK !== undefined || env.ROMD_TRANSITION_MAP_SHA256 !== undefined) {
+    step = 'matching transition core';
+    requireCheck(transition && env.ROMD_TRANSITION_LINK && !env.ROMD_HARDWARE);
+    const {linkSymbols,sampleTransition} = await import('./transition-cpu.mjs');
+    const link = linkSymbols(env.ROMD_TRANSITION_LINK,(await response.json()).files,env.ROMD_TRANSITION_MAP_SHA256);
+    profiler = (frame,capture) => sampleTransition(frame,link,capture);
+  }
   if (quality) await observePlayback(page,display,transition);
   let aborted = 0;
   if (fallback) {
@@ -237,7 +246,8 @@ async function launch(page,root,player,path,dolphin,visit) {
     await session.quit({save:false});
     return;
   }
-  console.log(JSON.stringify({version:dolphin.version,mode,action,launchMs,first,
+  const label = profiler ? {diagnostic:'worker-profile'} : {};
+  console.log(JSON.stringify({version:dolphin.version,mode,action,...label,launchMs,first,
     compilerFetch:loaded.has(prefix+'compiler/region-worker.wasm'),
     directFetch:loaded.has(prefix+'compiler/paired-worker.wasm')}));
   requireCheck(first.state === 'ready' && first.rejected === 0 && first.chains > 0 &&
@@ -251,7 +261,10 @@ async function launch(page,root,player,path,dolphin,visit) {
   if (quality) {
     verifyDisplay?.();
     step = 'playback';
-    await playback(session,count,display,row => console.log(JSON.stringify(row)),transition);
+    const emit = row => console.log(JSON.stringify({...row,...label}));
+    const capture = onGap => playback(session,count,display,emit,transition,onGap);
+    if (profiler) emit({event:'worker',...await profiler(frame,capture)});
+    else await capture();
     await session.quit({save:false});
     return;
   }

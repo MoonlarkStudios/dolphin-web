@@ -1,4 +1,5 @@
 import {guestCpuSampler, summarizeCpu} from './guest-cpu.mjs';
+import {cdpDeadline} from './guest-cdp.mjs';
 import {summarizeRepeats, validateRepeatContext} from './guest-repeats.mjs';
 import {summarizeAdmission} from './guest-admission.mjs';
 
@@ -13,15 +14,20 @@ export async function beginGuestTrace(browser) {
         marks.push({name, pid, tid, ts, tts});
     }
   });
-  await session.send('Tracing.start', {categories:'-*,blink.user_timing', transferMode:'ReportEvents'});
+  try {
+    await cdpDeadline(session.send('Tracing.start', {categories:'-*,blink.user_timing', transferMode:'ReportEvents'}));
+  } catch (error) {
+    await cdpDeadline(session.detach());
+    throw error;
+  }
   return async () => {
     try {
       const complete = new Promise(resolve => session.once('Tracing.tracingComplete', resolve));
-      await session.send('Tracing.end');
-      if ((await complete).dataLossOccurred) throw Error('Guest trace lost events');
+      const [,result] = await cdpDeadline(Promise.all([session.send('Tracing.end'),complete]));
+      if (result.dataLossOccurred) throw Error('Guest trace lost events');
       return marks;
     } finally {
-      await session.detach();
+      await cdpDeadline(session.detach());
     }
   };
 }

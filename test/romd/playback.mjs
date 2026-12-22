@@ -90,7 +90,8 @@ async function sampleWindow(frame,index) {
   }
 }
 
-export async function playback(session,count,display,emit,transition = false) {
+export async function playback(session,count,display,emit,transition = false,onGap) {
+  if (onGap && !transition) throw Error('Worker profiling requires a transition replay');
   if (transition && (!display || count !== 4)) throw Error('Invalid transition window');
   if (display && count > 4) throw Error('Presentation tracing is limited to two minutes');
   await session.restore();
@@ -105,13 +106,14 @@ export async function playback(session,count,display,emit,transition = false) {
     emit({event:'restored',...start,...await memory()});
     const windows = [];
     for (let i = 0; i < count; ++i) {
-      if (transition && i === 2) await frame.evaluate(beginTransition,producerKeys.length);
+      const tracing = transition && i === 2;
+      if (tracing) await frame.evaluate(beginTransition,producerKeys.length);
       const row = await sampleWindow(frame,i);
       if (display) {
         const sample = await frame.evaluate(() => window.finishSubmissions());
         row.submissions = summarizePresentation(sample,{extended:true});
         row.mainThread = sample.mainThread;
-        if (transition && i === 2) row.transition = transitionReport(row.transition,sample);
+        if (tracing) row.transition = transitionReport(row.transition,sample,onGap);
         else if (row.transition !== undefined) throw Error('Unexpected transition trace');
       }
       Object.assign(row.memory,await memory());

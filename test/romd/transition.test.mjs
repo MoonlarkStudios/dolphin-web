@@ -25,7 +25,9 @@ function example() {
 
 test('transition reports bound audio, VI, producer work and presentation without sharing clock epochs',() => {
   const {trace,display} = example();
-  const row = transitionReport(trace,display);
+  const gaps = [];
+  const row = transitionReport(trace,display,gap => gaps.push(gap));
+  assert.deepEqual(gaps,[{from:display.from+20,to:display.from+120}]);
   assert.equal(row.fields,3);
   assert.equal(row.stalls,1);
   assert.equal(row.audio.emptyNoPollMs,75);

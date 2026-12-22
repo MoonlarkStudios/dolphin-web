@@ -8,6 +8,8 @@ import './romd/session.test.mjs';
 import './romd/execution.test.mjs';
 import './romd/transition-vi.test.mjs';
 import './romd/transition.test.mjs';
+import './romd/transition-samples.test.mjs';
+import './romd/transition-cpu.test.mjs';
 
 test('ROMD playback durations use whole 30-second windows',() => {
   assert.equal(windowCount(),1);

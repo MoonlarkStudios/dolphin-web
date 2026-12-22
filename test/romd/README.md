@@ -108,6 +108,29 @@ counts window animation callbacks on the audio clock. `maxFrameMs`
 includes the intervals crossing each edge and is null without both
 brackets. Animation callbacks cannot establish visible presentation.
 
+For a separate CPU worker profile of that transition, point
+`ROMD_TRANSITION_LINK` at the `emulatorjs-build` directory of a clean
+**regular** link. The harness reconstructs the gzip payload and loader
+from its five members and checks both against the served manifest.
+The symbol map is external to the package. Supply its SHA-256 from an
+independent matching link. The profile refuses a missing or different map.
+
+```sh
+ROMD_TRANSITION_MAP_SHA256="$(sha256sum "$checkout/emulatorjs-build/dolphin_libretro.js.symbols" | cut -d' ' -f1)" \
+  ROMD_TRANSITION_LINK="$work/rebuild/integration/emulatorjs-build" \
+  ROMD_SECONDS=120 node test/romd/candidate.mjs default transition
+```
+
+This mode attaches the Chromium profiler to the single matching emulation
+worker in the local player origin before restore. It labels the entire
+replay as diagnostic and emits a separate worker summary after all four
+windows. Two window marks align monotonic V8
+sample times to the VI ring. Inspect drift, sample coverage, largest
+sample gap and idle samples before interpreting the count in each group.
+Leaf and enclosing frame rankings overlap. These are wall-clock samples.
+They cannot measure thread CPU time or identify lock ownership. Keep the
+profile out of timing comparisons and the symbols out of the player.
+
 On Linux the hardware controller can additionally constrain a quality
 run. Display diagnostics accept only the unloaded reference profile.
 Use distinct physical cores, one logical CPU per core.

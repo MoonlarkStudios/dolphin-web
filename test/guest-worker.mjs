@@ -1,4 +1,5 @@
 import {guestWorkerScript} from './guest-cpu.mjs';
+import {cdpDeadline} from './guest-cdp.mjs';
 import {standaloneEntry} from './guest.mjs';
 
 export const directEntry = '/player/engine.js';
@@ -31,30 +32,38 @@ function workerCommands(cdp) {
     const message = JSON.stringify({id, method, params});
     const send = cdp.send('Target.sendMessageToTarget', {sessionId, message});
     try {
-      return (await Promise.all([send, request.promise]))[1];
+      return (await cdpDeadline(Promise.all([send, request.promise])))[1];
     } finally {
       pending.delete(id);
     }
   };
 }
 
-export async function beginGuestCpu(browser, pageSession, symbols, target) {
+export async function beginGuestCpu(browser, pageSession, symbols, target, playerOrigin) {
   if (!supportsGuestCpu(target)) throw Error('Unsupported guest CPU target');
-  const {targetInfo:page} = await pageSession.send('Target.getTargetInfo');
+  const {targetInfo:page} = await cdpDeadline(pageSession.send('Target.getTargetInfo'));
+  // ROMD isolates its player from the consumer page on another loopback
+  // port. Keep the same browser context and a single exact blob origin.
+  const local = value => /^http:\/\/localhost:\d+$/.test(value) &&
+    new URL(value).origin === value && +new URL(value).port >= 1024;
+  const origin = new URL(page.url).origin;
+  if (playerOrigin !== undefined && (target !== 'emulatorjs-worker' || !page.browserContextId ||
+      !local(origin) || !local(playerOrigin) || playerOrigin === origin))
+    throw Error('Unexpected isolated player origin');
   const cdp = await browser.newBrowserCDPSession();
   const send = workerCommands(cdp);
   try {
-    const {targetInfos} = await cdp.send('Target.getTargets');
+    const {targetInfos} = await cdpDeadline(cdp.send('Target.getTargets'));
     // Only the RetroArch loader creates blob URLs. A direct probe must not
     // select a standalone pthread from the same browser context or vice versa.
-    const blobPrefix = 'blob:' + new URL(page.url).origin + '/';
+    const blobPrefix = 'blob:' + (playerOrigin ?? origin) + '/';
     const entry = workerEntries.has(target) && new URL(workerEntries.get(target), page.url).href;
     const workers = targetInfos.filter(t => t.type === 'worker' && t.title === 'em-pthread' &&
       t.browserContextId === page.browserContextId && (entry ? t.url === entry : t.url.startsWith(blobPrefix)));
     // All pthreads have the same name. Identify the guest from a short
     // pre-restore profile, then release all other workers before warmup.
     const matches = await Promise.all(workers.map(async ({targetId}) => {
-      const {sessionId} = await cdp.send('Target.attachToTarget', {targetId});
+      const {sessionId} = await cdpDeadline(cdp.send('Target.attachToTarget', {targetId}));
       await send(sessionId, 'Profiler.enable');
       await send(sessionId, 'Profiler.setSamplingInterval', {interval:1000});
       await send(sessionId, 'Profiler.start');
@@ -62,7 +71,7 @@ export async function beginGuestCpu(browser, pageSession, symbols, target) {
       const {profile} = await send(sessionId, 'Profiler.stop');
       const scriptId = guestWorkerScript(profile, symbols);
       if (scriptId) return {sessionId, scriptId};
-      await cdp.send('Target.detachFromTarget', {sessionId});
+      await cdpDeadline(cdp.send('Target.detachFromTarget', {sessionId}));
     }));
     const selected = matches.filter(Boolean);
     if (selected.length !== 1) throw Error('Expected one active guest CPU worker');
@@ -71,14 +80,14 @@ export async function beginGuestCpu(browser, pageSession, symbols, target) {
     return async () => {
       try {
         const {profile} = await send(sessionId, 'Profiler.stop');
-        await cdp.send('Target.detachFromTarget', {sessionId});
+        await cdpDeadline(cdp.send('Target.detachFromTarget', {sessionId}));
         return {symbols, profile, scriptId};
       } finally {
-        await cdp.detach();
+        await cdpDeadline(cdp.detach());
       }
     };
   } catch (error) {
-    await cdp.detach();
+    await cdpDeadline(cdp.detach());
     throw error;
   }
 }
