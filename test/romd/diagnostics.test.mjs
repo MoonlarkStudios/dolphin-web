@@ -68,7 +68,7 @@ test('distribution metadata must be complete and bind both archives to the selec
     ({...release,dolphin:{...dolphin,sourceSha256:'2'.repeat(64)}})));
 });
 
-test('a private release report requires exact, independent image and runtime identities',() => {
+function previousImage() {
   const revision = 'b'.repeat(40);
   const dolphin = {version:'4.2.3-19',manifestSha256:'c'.repeat(64)};
   const first = {ms:10,modules:4,warmed:0,restored:true,
@@ -86,9 +86,14 @@ test('a private release report requires exact, independent image and runtime ide
     audioContext:'running',
     audioDriver:{rateHz:48000,submittedFrames:1200,rejectedFrames:0,suspendedFrames:0,restarts:0,resets:1}
   };
-  const valid = data => verifiedReport(data,dolphin,revision,true,first);
+  return {report,dolphin,revision,first};
+}
+
+test('a private release report requires exact, independent image and runtime identities',() => {
+  const {report,dolphin,revision,first} = previousImage();
+  const valid = data => verifiedReport(data,dolphin,revision,true,first,'2');
   assert.ok(valid(report));
-  assert.equal(verifiedReport(report,dolphin,undefined,true,first),false);
+  assert.equal(verifiedReport(report,dolphin,undefined,true,first,'2'),false);
   for (const change of [
     r => {r.romdPlayerRevision = 'd'.repeat(40);},r => {r.schemaVersion = 1;},
     r => {r.game = 'unexpected';},r => {r.compiler.queuedFragments.extra = true;},
@@ -98,5 +103,58 @@ test('a private release report requires exact, independent image and runtime ide
     const wrong = structuredClone(report);
     change(wrong);
     assert.equal(valid(wrong),false);
+  }
+});
+
+test('new reports require exact region outcomes and reject a silent schema downgrade',() => {
+  const {report,dolphin,revision,first} = previousImage();
+  // A new player can use the previous player's exact Dolphin package.
+  // Never select a schema just because it matches the downloaded data.
+  const outcomes = {deferred:1,refused:2,declined:3,invalid:4,stale:5,assemblyFallback:true};
+  const latest = {...report,schemaVersion:3,regions:{...report.regions,...outcomes}};
+  const sample = {...first,...outcomes,rejected:12};
+  const verify = (data,live = sample,schema) => verifiedReport(data,dolphin,revision,true,live,schema);
+  assert.ok(verify(latest));
+  assert.ok(verify(latest,sample,'3'));
+  assert.ok(verify(report,sample,'2'));
+  assert.equal(verify(report),false);
+  assert.equal(verify(latest,sample,'2'),false);
+  assert.equal(verify({...latest,schemaVersion:2},sample,'2'),false);
+  assert.equal(verify({...report,schemaVersion:3}),false);
+  assert.equal(verify(latest,first),false);
+  assert.equal(verify(latest,{...sample,rejected:11}),false);
+  assert.equal(verify({...latest,regions:{...latest.regions,warmed:5}},{...sample,warmed:5}),false);
+  for (const schema of ['','1','03','4',3,null]) assert.equal(verify(latest,sample,schema),false);
+  for (const [key,value] of Object.entries(outcomes)) {
+    const wrong = structuredClone(latest);
+    delete wrong.regions[key];
+    assert.equal(verify(wrong),false);
+    wrong.regions[key] = value === true ? false : value+1;
+    assert.equal(verify(wrong),false);
+    for (const invalid of [null,'private',-1,1.5,Number.MAX_SAFE_INTEGER+1]) {
+      wrong.regions[key] = invalid;
+      assert.equal(verify(wrong,{...sample,[key]:invalid}),false);
+    }
+  }
+  const zero = {deferred:0,refused:0,declined:0,invalid:0,stale:0,assemblyFallback:false};
+  const clean = {...latest,regions:{...latest.regions,...zero}};
+  assert.ok(verify(clean,{...sample,...zero,rejected:0}));
+  assert.equal(verify({...latest,regions:{...latest.regions,extra:'private'}}),false);
+  for (const rust of [true,false]) {
+    const queuedFragments = {rewritten:0,direct:0};
+    const compiler = {policy:true,requested:rust,queuedFragments,fallbackEvents:Number(rust)};
+    const live = {...sample,compiler:{...queuedFragments,fallbacks:Number(rust)}};
+    assert.ok(verifiedReport({...latest,rustEnabled:rust,compiler},dolphin,revision,rust,live));
+  }
+});
+
+test('legacy downloads stay restricted to the original package range',() => {
+  const first = {compiler:{rewritten:0,direct:0}};
+  for (const number of [15,16,17,18,19,20]) {
+    const version = '4.2.3-'+number;
+    const report = {schemaVersion:1,packageVersion:version,rustEnabled:false,
+      compiler:{queuedFragments:first.compiler},regions:{state:'ready',chainingObserved:true}};
+    assert.equal(verifiedReport(report,{version},undefined,false,first),number >= 16 && number <= 18);
+    assert.equal(verifiedReport(report,{version},undefined,false,first,'3'),false);
   }
 });

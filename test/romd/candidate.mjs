@@ -55,7 +55,7 @@ async function checkDownload(page,frame,dolphin,rust,first) {
     panel.getByRole('button',{name:'Download diagnostics'}).click({timeout:10000})]);
   requireCheck(download.suggestedFilename() === 'romd-gamecube-diagnostics.json');
   const report = json(await download.path());
-  requireCheck(verifiedReport(report,dolphin,env.ROMD_IMAGE_REVISION,rust,first));
+  requireCheck(verifiedReport(report,dolphin,env.ROMD_IMAGE_REVISION,rust,first,env.ROMD_DIAGNOSTIC_SCHEMA));
   await download.delete();
   await panel.locator('summary').click({timeout:10000});
 }
@@ -376,17 +376,21 @@ async function launch(page,root,player,path,dolphin,visit) {
     const r = window.EJS_emulator.Module.dolphinRegions?.();
     return r && r.state !== 'preparing' && (r.state !== 'ready' || r.chained > 0);
   },null,{polling:200,timeout:120000});
-  const sample = () => frame.evaluate(includeAssembly => {
+  const sample = () => frame.evaluate(() => {
     const c = window.EJS_emulator.Module;
     if (!c._DolphinWeb_SyncField()) throw Error('No field fence');
     const r = c.dolphinRegions();
+    const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+    const declined = count(r.declined), invalid = count(r.invalid), stale = count(r.stale);
+    const rejected = [declined,invalid,stale].includes(null) ? null : count(declined+invalid+stale);
     return {state:r.state,chains:r.chained,ms:r.ms,modules:r.modules,warmed:r.warmed,
-      ...(includeAssembly && {assemblyFallback:r.assemblyFallback}),
-      rejected:r.declined+r.invalid+r.stale,compiler:c.dolphinCompiler(),frame:c._GetFrame()>>>0,
+      deferred:count(r.deferred),refused:count(r.refused),declined,invalid,stale,rejected,
+      assemblyFallback:typeof r.assemblyFallback === 'boolean' ? r.assemblyFallback : null,
+      compiler:c.dolphinCompiler(),frame:c._GetFrame()>>>0,
       audio:c.AL?.currentCtx?.audioCtx?.state,presenting:c.presentation.stats.active,
       restored:c.presentation.stats.epoch > 0 &&
         c.presentation.stats.epoch === c.presentation.stats.appliedEpoch};
-  },slicing);
+  });
   const first = await sample();
   page.off('response',observed);
   if (compile || (startup && !pacing)) {

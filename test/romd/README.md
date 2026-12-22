@@ -44,9 +44,14 @@ launch. Keep the separate full HTTPS packaged rehearsal mandatory.
 For new builds, pass the full ROMD commit ID as the
 `ROMD_SOURCE_REVISION` build argument. Lifecycle checks require
 `ROMD_IMAGE_REVISION` set to the same ID. They check the exact set
-of fields at each level in the schema 2 download and compare the
+of fields at each level in the schema 3 download and compare the
 downloaded revision, package, compiler and preparation data against
-the expected inputs and live player. Legacy schema 1 remains readable
+the expected inputs and live player. Check planned modules deferred
+or refused, queue declines, invalid or stale submissions and inline
+assembly retries separately from Rust fallback. For a known schema 2
+player such as ROMD RC.4, set `ROMD_DIAGNOSTIC_SCHEMA=2` only for that
+invocation. Select the schema from the ROMD image under test. A Dolphin
+package can be used by multiple player revisions. Legacy schema 1 remains readable
 for upgrade checks of `4.2.3-16` through `4.2.3-18`.
 
 For a comparison on a fixed source portal, select each local image by
