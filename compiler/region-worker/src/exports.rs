@@ -29,6 +29,7 @@ unsafe extern "C" {
         #[cfg(feature = "research")] deferred: u32,
         #[cfg(feature = "research")] cycles: u32,
         #[cfg(feature = "research")] lanes: u32,
+        #[cfg(feature = "research")] biases: u32,
     );
 }
 
@@ -309,6 +310,8 @@ fn send(output: &[u8], offsets: &[u32], summary: region_lowering::Summary) {
             summary.cycles,
             #[cfg(feature = "research")]
             summary.lanes,
+            #[cfg(feature = "research")]
+            summary.biases,
         );
     }
 }
@@ -358,5 +361,17 @@ pub extern "C" fn lanes_v1(code_length: usize, relocation_count: usize) -> u32 {
         code_length,
         relocation_count,
         &[Pass::Expand(region_lowering::lower_lanes)],
+    )
+}
+
+/// Research only. Fold the MEM1 sign bit into the relocated heap base.
+#[cfg(feature = "research")]
+// SAFETY: This standalone module defines the Wasm export exactly once.
+#[unsafe(no_mangle)]
+pub extern "C" fn bias_v1(code_length: usize, relocation_count: usize) -> u32 {
+    run(
+        code_length,
+        relocation_count,
+        &[Pass::Expand(region_lowering::lower_bias)],
     )
 }

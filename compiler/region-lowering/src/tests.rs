@@ -33,6 +33,8 @@ fn compacts_code_and_sorted_sites_together() {
             swaps: 0,
             #[cfg(feature = "research")]
             lanes: 0,
+            #[cfg(feature = "research")]
+            biases: 0,
             output_bytes: 12,
             removed_loads: 2,
             folded_adds: 0

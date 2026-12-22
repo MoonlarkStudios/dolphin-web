@@ -6,6 +6,8 @@
 
 mod access;
 mod bases;
+#[cfg(feature = "research")]
+mod bias;
 mod branches;
 mod carry;
 mod census;
@@ -45,6 +47,8 @@ mod word;
 mod word_return;
 mod writer;
 
+#[cfg(feature = "research")]
+pub use bias::lower_bias;
 pub use carry::{carry, register_copies};
 pub use census::{census, loop_edges, word_runs};
 #[cfg(feature = "research")]

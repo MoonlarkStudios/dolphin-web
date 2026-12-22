@@ -1,4 +1,61 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// The word guard uses unsigned normalized addresses in both MEM1 views.
+// Its signed form leaves bit 31 in the offset until the heap addition.
+const view = [0x20,1,0x41,0x80,0x80,0x80,0x80,0x78,0x73,0x41,0xff,0xff,0xff,0xff,0x7b,
+  0x71,0x22,3,0x41,0xfc,0xff,0xff,0x0b,0x4d];
+const signedView = [0x20,1,0x41,0xff,0xff,0xff,0xff,0x7b,0x71,0x22,3,0x41,0xfc,0xff,0xff,0x8b,0x78,0x4c];
+const reverse = [0x20,2,0x41,8,0x77,0x41,0xff,0x81,0xfc,7,0x71,0x20,2,0x41,8,0x78,
+  0x41,0x80,0xfe,0x83,0x78,0x71,0x72,0x21,2];
+const bias = [0x41,1,0x41,31,0x74,0x6a];
+const equalAt = (bytes,start,pattern) => pattern.every((b,i) => b === bytes[start+i]);
+
+// Match from a local.get 1 at a known instruction boundary. The retained
+// module diagnostic can also recover the already linked heap immediate.
+export function biasTemplate(code,start) {
+  if (!equalAt(code,start,view)) return;
+  const hint = start + view.length;
+  const load = code[hint+1] === 0x7f;
+  if (code[hint] !== 4 || (!load && (code[hint+1] !== 0x40 || !equalAt(code,hint+2,reverse)))) return;
+  const heap = hint + 3 + (load ? 0 : reverse.length);
+  const tail = load ? [0x20,3,0x6a,0x28,0,0] : [0x20,3,0x6a,0x20,2,0x36,0,0];
+  if (code[heap-1] !== 0x41 || !equalAt(code,heap+5,tail)) return;
+  return {hint,heap,end:heap+5+tail.length};
+}
+
+// Only the hint and the padded heap immediate move. Require complete
+// equality everywhere else, including the store value reversal.
+export function checkBiases(code,bytes,count,probe,order,relocs,offsets) {
+  const sites = [];
+  let r = 0;
+  const next = () => relocs[order[r]];
+  function moved(kind,offset) {
+    if (next()?.kind !== kind || next().offset !== offset || offsets[r++] !== offset-bias.length)
+      throw Error('Invalid signed MEM1 relocation');
+  }
+  for (let i = 0; i < code.length;) {
+    if (code[i] === 0x20 && code[i+3] !== bytes[i+3]) {
+      const edit = biasTemplate(code,i);
+      if (!edit || !equalAt(bytes,i,signedView)) throw Error('Invalid signed MEM1 predicate');
+      const {hint,heap,end} = edit;
+      if (!equalAt(bytes,hint-bias.length,code.subarray(hint,heap+5)) ||
+          !equalAt(bytes,heap+5-bias.length,bias) || !equalAt(bytes,heap+5,code.subarray(heap+5,end)))
+        throw Error('Invalid signed MEM1 address');
+      if (next()?.offset === hint) moved('hint',hint);
+      moved('heap',heap);
+      sites.push(i);
+      i = end;
+      continue;
+    }
+    if (code[i] !== bytes[i]) throw Error('Unexpected signed MEM1 edit');
+    while (r < order.length && next().offset === i)
+      if (offsets[r++] !== i) throw Error('Moved unrelated MEM1 relocation');
+    ++i;
+  }
+  if (!count || sites.length !== count || sites[0] !== probe || r !== order.length || bytes.length !== code.length)
+    throw Error('Incomplete signed MEM1 edits');
+  return sites;
+}
+
 // Most passes only move sites in one direction. A shorter hot path
 // followed by a larger cold path needs a more specific check.
 // The colder arm grows between the heap base and the imported call.

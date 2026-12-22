@@ -167,6 +167,13 @@ for (const fprf of [0, 1]) {
     if (process.argv[2]) continue;
   }
 
+  if (process.argv[2] === '--bias' || (!process.argv[2] && process.env.DOLPHIN_BIAS === '1')) {
+    assert.equal(process.env.DOLPHIN_BIAS, '1');
+    const {checkBias} = await import('./bias-oracle.mjs');
+    await checkBias({core, pc, asm, base, translate, claimEntries, cppRegion, snapshot, fprf});
+    if (process.argv[2]) continue;
+  }
+
   if (process.argv[2] === '--lanes' || (!process.argv[2] && process.env.DOLPHIN_LANES === '1')) {
     assert.equal(process.env.DOLPHIN_LANES, '1');
     const {checkLanes} = await import('./lane-oracle.mjs');

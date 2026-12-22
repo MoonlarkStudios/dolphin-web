@@ -45,6 +45,9 @@ pub struct Summary {
     /// Identical pairs of FPR lane writes replaced by one vector store.
     #[cfg(feature = "research")]
     pub lanes: u32,
+    /// MEM1 word guards that fold the sign bit into the heap base.
+    #[cfg(feature = "research")]
+    pub biases: u32,
 }
 
 /// Replace a sparse chain of PC comparisons with a shorter table.
