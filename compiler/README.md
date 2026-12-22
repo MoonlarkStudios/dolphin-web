@@ -97,6 +97,59 @@ the median of the within-pair changes. The trial used less CPU in all
 estimate of emulation-thread CPU or native ratio. Compare first Resume
 in the [packaged player](../test/romd/README.md) separately.
 
+### Faster five-pass preparation
+
+The private player at `a65f530` keeps the translator, register layout,
+compiler policy and direct paired operation eligibility from `a3d069d`.
+It changes preparation of C++ fragments. A Node 24.22.0 V8 sampling
+profile on the first sequence attributed 46.9% of samples to instruction
+iteration and another 16.2% to decoding signed, unsigned and memory
+operands. This profile included JavaScript, publication and collection.
+Keep the profile separate from timing.
+
+Inline the instruction reader and those operands in Wasm. Retain all
+bounds, opcode, signed extension and nesting checks. Keep recent
+instructions in an eight-slot ring instead of rotating five entries on
+every step. A complete branch scan can rule out a subsequent local loop
+when no block assigns its own PC to NPC in the required static form.
+Branch edits cannot create such an assignment. A match, an incomplete
+scan or a refused edit still requires the original loop proof.
+Reuse ordered relocation lists in the player adapter and keep the
+stable permutation for an inversion. Check every site either way.
+
+Replay the same two full private ROMD sequences used in the compaction
+study. They predate the privilege fix. Their inputs are compiler
+workloads and cannot establish correctness of the producer. Independently
+compare every stage's bytes, sorted sites, probe and counters, the
+return mask and the final adapter output including unchanged identity.
+The release worker matched all 22,671 inputs and 45,247 publications. The loop pass changed 830 fragments.
+
+For timings, pin one Node process per sequence to one core and warm
+each worker once. Alternate the two possible orders across eight
+paired full passes using `process.threadCpuUsage()` around the ordinary
+adapter. Check total output length in every run. Keep input loading,
+profiling, deep comparisons and compilation outside the timed interval.
+
+| Sequence | Input bytes | Original median (ms) | Candidate median (ms) | Median paired saving | Wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 126,696,318 | 2,511.60 | 1,168.39 | 53.49% | 8/8 |
+| Second | 38,455,654 | 808.67 | 340.92 | 58.03% | 8/8 |
+
+A separate four-way replay of the second sequence rotated the start
+after each forward and reverse pair. Across eight rounds, inlining
+and the ring together saved 42.46% against the original. Changing the
+pass driver and skipping disproved self-edges saved another 15.73%
+relative to that stage. The ordered adapter saved 4.68% against that
+worker with the old adapter. These are conditional reductions. The
+two-worker and four-worker comparisons use different sets of resident
+instances and have different timings. Use only within-run pairs.
+
+The release region worker grew from 63,325 to 157,467 bytes and the
+paired worker from 43,046 to 58,959 because both use the decoder.
+These are uncompressed sizes. The emitted guest functions did not
+change in these replays. Do not apply the preparation savings to the
+emulation-thread ratio or assume a proportional launch improvement.
+
 ### What each backend buys us
 
 | Backend | Unit of compilation | What happens at a branch | Lesson for Rust |
