@@ -14,6 +14,8 @@ test('portal alerts distinguish incomplete manifests without exposing private te
     'incomplete disc launch manifest');
   assert.equal(launchAlertStage('Choose one complete disc image or a single CUE with its BIN tracks.'+detail),
     'disc layout');
+  assert.equal(launchAlertStage('Preparing your game timed out. Check your connection and try again.'+detail),
+    'playback metadata timeout');
   assert.equal(launchAlertStage(detail),'portal launch alert');
 });
 
@@ -27,6 +29,7 @@ test('title switching requires two distinct explicit selections and returns to t
 const origin = 'http://localhost:31000';
 const fingerprint = 'a'.repeat(64);
 const email = 'demo-'+fingerprint.slice(0,12)+'@localhost';
+const handoff = '[data-testid="player-stage"] iframe[data-ready="true"]';
 
 // Synthetic receipts only. Never discover the developer's real worktrees.
 async function checkout(t) {
@@ -135,6 +138,7 @@ function sessionPage(stop) {
   const page = {
     request:{get:() => ({status:() => 200,json:() => ({instanceId:'loopback'})})},
     getByRole:byRole,locator,url:() => url,
+    evaluate:() => act('portal probe'),
     on(_,listener) { observe = listener; },off() { observe = undefined; },
     goto(path) {
       url = path;
@@ -148,19 +152,65 @@ function sessionPage(stop) {
 
 test('a portal refusal fails the handoff without returning any alert content',async t => {
   const {root} = await checkout(t);
-  const {page} = sessionPage('refused');
+  const {page,calls} = sessionPage('refused');
   const timings = [];
   await assert.rejects(openRomd(page,{root,timings,recover:true}),
     {message:'ROMD qualification failed at disc delivery unavailable'});
   assert.equal(timings.at(-1).stage,'verified media handoff');
   assert.equal(timings.at(-1).outcome,'failed');
+  assert.ok(!calls.includes('portal probe'));
   assert.doesNotMatch(JSON.stringify(timings),/private|grant|localhost|\.rvz/);
+});
+
+test('only a handoff timeout samples the current portal stage without exposing private details',async t => {
+  const {root} = await checkout(t);
+  const detail = 'private.rvz?grant=never-report';
+  function portal(label,{ready,alert} = {}) {
+    const launch = {querySelector(selector) {
+      if (selector === '[role="alert"]') return alert && {textContent:detail};
+      if (selector === 'iframe') return ready === undefined ? null :
+        {title:detail,src:detail,hasAttribute:name => name === 'data-ready' && ready};
+      if (selector === '.romd-loading-placeholder .romd-card-title') return {textContent:label};
+      return {textContent:'Connecting to your player…'};
+    }};
+    return inspect => inspect({querySelector:name => name === '[data-testid="player-launch"]' && launch});
+  }
+  for (const [probe,expected] of [
+    [portal('Connecting to your player…'),'connecting'],
+    [portal('Preparing your game…'),'preparing'],
+    [portal('Checking your game…'),'verifying'],
+    [portal('Downloading and checking disc (1.3 GB)…'),'verifying'],
+    [portal('Downloading and checking disc (998 MB) · file 2 of 3…'),'verifying'],
+    [portal('Preparing your game…',{ready:false}),'iframe not ready'],
+    [portal('Preparing your game…',{ready:true}),'unknown'],
+    [portal('Preparing your game…',{alert:true}),'unknown'],
+    [portal('Downloading and checking disc ('+detail+')…'),'unknown'],
+    [portal(detail),'unknown'],
+    [inspect => inspect({querySelector:() => null}),'unknown'],
+    [() => detail,'unknown'],
+    [() => { throw Error(detail); },'unknown'],
+    [() => new Promise(() => {}),'unknown']
+  ]) {
+    const {page} = sessionPage(handoff);
+    const timings = [];
+    let outcomeAtProbe;
+    page.evaluate = inspect => {
+      outcomeAtProbe = timings.at(-1)?.outcome;
+      return probe(inspect);
+    };
+    await assert.rejects(openRomd(page,{root,timings}),{
+      message:'ROMD qualification failed at verified media handoff timeout - '+expected
+    });
+    assert.equal(outcomeAtProbe,'timeout');
+    assert.equal(timings.at(-1).stage,'verified media handoff');
+    assert.equal(timings.at(-1).outcome,'timeout');
+    assert.doesNotMatch(JSON.stringify(timings),/private|grant|localhost|\.rvz/);
+  }
 });
 
 test('reload timing separates verified media, action click, Load, observer cleanup and Quit',async t => {
   const {root} = await checkout(t);
-  const handoff = '[data-testid="player-stage"] iframe[data-ready="true"]';
-  for (const [stop,label] of [[handoff,'verified media handoff'],['[data-row="1"]','paused slot actions'],
+  for (const [stop,label] of [['[data-row="1"]','paused slot actions'],
     ['Load','paused slot load'],['Leave without saving','quit confirmation'],[null,null]]) {
     const {page,calls} = sessionPage(stop);
     const timings = [];
@@ -177,6 +227,7 @@ test('reload timing separates verified media, action click, Load, observer clean
       assert.ok(timings.every(row => row.outcome === 'passed'));
       assert.equal(timings.at(-1).stage,'quit frame detachment');
     }
+    assert.ok(!calls.includes('portal probe'));
     assert.ok(timings.every(row => Number.isSafeInteger(row.ms) && row.ms >= 0));
     assert.doesNotMatch(JSON.stringify(timings),/private|grant|localhost|secondary|\.rvz|data-row/);
     if (label === 'paused slot actions') assert.ok(!calls.includes('Load'));

@@ -88,6 +88,15 @@ The failure duration excludes the later check for an alert. The overall
 `launchMs` includes sign-in and title selection. Stage timing begins
 at playability, after those prerequisites.
 
+If the ready frame and the portal alert both fail to appear before
+the handoff deadline, the harness takes one snapshot after timing ends.
+It reports only the visible stage (connecting, preparing, verifying or
+iframe not ready) or unknown if the page has moved on or the snapshot
+fails. An explicit portal deadline alert is a playback metadata timeout.
+The snapshot adds at most 250 ms of waiting after a timeout. Keep the
+failed row even if a subsequent attempt succeeds. This identifies where
+the wait ended without establishing which request caused it.
+
 On success, compare total `ms` with `armedToAckMs` on the `reloaded`
 row. The latter starts in the player immediately before the Load click
 and ends when the target epoch is acknowledged. It includes the click

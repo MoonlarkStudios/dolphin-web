@@ -154,7 +154,37 @@ export function launchAlertStage(message) {
     return 'incomplete disc launch manifest';
   if (message.includes('Choose one complete disc image or a single CUE with its BIN tracks.'))
     return 'disc layout';
+  if (message.includes('Preparing your game timed out. Check your connection and try again.'))
+    return 'playback metadata timeout';
   return 'portal launch alert';
+}
+
+// Inspect the portal only after a timeout. The live announcement can still
+// describe a previous stage, so use the current loading placeholder instead.
+// Neither its text nor the iframe's title or URL leaves the page.
+async function handoffStage(page) {
+  let deadline;
+  try {
+    const stage = await Promise.race([
+      page.evaluate((doc = document) => {
+        const launch = doc.querySelector('[data-testid="player-launch"]');
+        if (!launch || launch.querySelector('[role="alert"]')) return;
+        const frame = launch.querySelector('iframe');
+        if (frame) return frame.hasAttribute('data-ready') ? undefined : 'iframe not ready';
+        const label = launch.querySelector('.romd-loading-placeholder .romd-card-title')?.textContent;
+        if (label === 'Connecting to your player…') return 'connecting';
+        if (label === 'Preparing your game…') return 'preparing';
+        if (label === 'Checking your game…' ||
+            /^Downloading and checking disc \(\d+(?:\.\d)? [KMGTPE]?B\)(?: · file \d+ of \d+)?…$/.test(label))
+          return 'verifying';
+      }),
+      new Promise(resolve => { deadline = setTimeout(resolve,250); })
+    ]);
+    if (['connecting','preparing','verifying','iframe not ready'].includes(stage)) return stage;
+  } catch {
+    // A retired page must not replace the original timeout.
+  } finally { clearTimeout(deadline); }
+  return 'unknown';
 }
 
 async function launch(page, {origin, player}, path, recover, timeout, stage,
@@ -170,10 +200,14 @@ async function launch(page, {origin, player}, path, recover, timeout, stage,
     url.pathname.startsWith(path+'/releases/') && url.pathname.endsWith('/play'),{timeout}));
   const iframe = page.locator('[data-testid="player-stage"] iframe[data-ready="true"]');
   const alert = page.locator('[data-testid="player-launch"] [role="alert"]').first();
-  let refusal;
+  let refusal, timedOut;
   try {
     await stage('verified media handoff',async () => {
-      await iframe.or(alert).first().waitFor({timeout});
+      try { await iframe.or(alert).first().waitFor({timeout}); }
+      catch (error) {
+        timedOut = error?.name === 'TimeoutError';
+        throw error;
+      }
       if (await alert.isVisible()) {
         refusal = launchAlertStage(await alert.innerText({timeout}));
         throw Error('Media unavailable');
@@ -181,6 +215,8 @@ async function launch(page, {origin, player}, path, recover, timeout, stage,
     });
   } catch (error) {
     if (refusal) throw Error('ROMD qualification failed at ' + refusal);
+    if (timedOut) throw Error('ROMD qualification failed at verified media handoff timeout - ' +
+      await handoffStage(page));
     throw error;
   }
   const frame = await stage('player origin',async () => {
