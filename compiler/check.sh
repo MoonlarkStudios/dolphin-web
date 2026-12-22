@@ -49,6 +49,8 @@ node tests/scalar-spans.mjs
 cargo build --locked --offline --release --target "$target" --example scalar_prefix
 node tests/scalar-prefix.mjs
 cargo build --locked --offline --release --target "$target" -p wasm-emitter --features research \
+  --example scalar_prefix --target-dir target/research
+cargo build --locked --offline --release --target "$target" -p wasm-emitter --features research \
   --example private_return --example register_restore
 node --test ../test/rust-regions/source-coverage.test.mjs ../test/rust-regions/source-snapshot.test.mjs
 cargo build --locked --offline --release --target "$target" -p region-placement

@@ -5,6 +5,11 @@ use crate::dispatch::Dispatch;
 use crate::exits::FLUSH;
 use crate::forward;
 
+#[cfg(feature = "research")]
+mod run;
+#[cfg(feature = "research")]
+pub use run::scalar_run_slot;
+
 #[cfg(test)]
 #[path = "scalar_tests.rs"]
 mod tests;
@@ -27,8 +32,9 @@ pub struct ScalarSlot {
     /// GPRs loaded into locals 8 through 39 by the original prologue.
     pub loaded: u32,
     /// Padded call immediates in order. Each load has one `lfs` and each
-    /// arithmetic operation has two `fp` fallbacks. Unused slots are zero.
-    pub imports: [u32; 2 * MAX_WORDS],
+    /// arithmetic operation has two `fp` fallbacks. A fused operation
+    /// also has one preceding `fma` import. Unused slots are zero.
+    pub imports: [u32; 3 * MAX_WORDS],
     /// Number of occupied elements of `imports`.
     pub count: usize,
     /// Padded heap immediates, RAM then L1 for each load. Unused slots are zero.
@@ -57,7 +63,7 @@ pub fn scalar_guarded_slot(code: &[u8], pc: u32, words: &[u32]) -> Option<Scalar
     scan(code, pc, words, Guard::Reduced)
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Guard {
     Original,
     Reduced,
@@ -81,29 +87,7 @@ fn scan(code: &[u8], pc: u32, words: &[u32], guard: Guard) -> Option<ScalarSlot>
         .strip_suffix(FLUSH)?;
     let block = forward::analyze(code, &head)?[index];
     let start = block.start + forward::load_bytes(block.loaded);
-    let mut input = Input {
-        code,
-        guard,
-        slot: ScalarSlot {
-            start,
-            end: start,
-            loaded: block.loaded,
-            imports: [0; 2 * MAX_WORDS],
-            count: 0,
-            heaps: [0; 2 * MAX_WORDS],
-            heap_count: 0,
-        },
-    };
-    for (i, &word) in words.iter().enumerate() {
-        let address = pc.checked_add(4 * i as u32)?;
-        let cycles = i as u32 + 1;
-        match word >> 26 {
-            48 => input.load(word, address, cycles)?,
-            59 if word & 1 == 0 => input.arithmetic(word, address, cycles)?,
-            _ => return None,
-        }
-    }
-    Some(input.slot)
+    Input::new(code, guard, start, block.loaded).verify(pc, 0, words)
 }
 
 // forward::analyze decoded the entire expression. Match the bytes from
@@ -112,9 +96,42 @@ struct Input<'a> {
     code: &'a [u8],
     guard: Guard,
     slot: ScalarSlot,
+    #[cfg(feature = "research")]
+    interior: bool,
 }
 
-impl Input<'_> {
+impl<'a> Input<'a> {
+    fn new(code: &'a [u8], guard: Guard, start: usize, loaded: u32) -> Self {
+        Self {
+            code,
+            guard,
+            slot: ScalarSlot {
+                start,
+                end: start,
+                loaded,
+                imports: [0; 3 * MAX_WORDS],
+                count: 0,
+                heaps: [0; 2 * MAX_WORDS],
+                heap_count: 0,
+            },
+            #[cfg(feature = "research")]
+            interior: false,
+        }
+    }
+
+    fn verify(mut self, pc: u32, prior: u32, words: &[u32]) -> Option<ScalarSlot> {
+        for (i, &word) in words.iter().enumerate() {
+            let address = pc.checked_add(4 * i as u32)?;
+            let cycles = prior.checked_add(i as u32 + 1)?;
+            match word >> 26 {
+                48 => self.load(word, address, cycles)?,
+                59 if word & 1 == 0 => self.arithmetic(word, address, cycles)?,
+                _ => return None,
+            }
+        }
+        Some(self.slot)
+    }
+
     fn exact(&mut self, bytes: &[u8]) -> Option<()> {
         self.code.get(self.slot.end..)?.strip_prefix(bytes)?;
         self.slot.end += bytes.len();
@@ -155,11 +172,16 @@ impl Input<'_> {
         Some(())
     }
 
-    fn helper(&mut self) -> Option<()> {
-        self.exact(&[0x20, 0, 0x20, 58, 0x36, 2, 0xf0, 5, 0x10])?;
-        self.slot.imports[self.slot.count] = self.slot.end as u32;
+    fn import(&mut self) -> Option<()> {
+        self.exact(&[0x10])?;
+        *self.slot.imports.get_mut(self.slot.count)? = self.slot.end as u32;
         self.slot.count += 1;
-        self.exact(&[0x80, 0x80, 0x80, 0x80, 0])?;
+        self.exact(&[0x80, 0x80, 0x80, 0x80, 0])
+    }
+
+    fn helper(&mut self) -> Option<()> {
+        self.exact(&[0x20, 0, 0x20, 58, 0x36, 2, 0xf0, 5])?;
+        self.import()?;
         self.exact(&[0x20, 0, 0x28, 2, 0xf0, 5, 0x21, 58])?;
         self.exact(&[4, 0x40, 0x41, 2, 0x0f, 0x0b])
     }
@@ -180,6 +202,10 @@ impl Input<'_> {
         self.exact(&[0x6a, 0x21, 1])?;
         self.direct_load(target, false)?;
         self.direct_load(target, true)?;
+        #[cfg(feature = "research")]
+        if self.interior {
+            self.flush()?;
+        }
         self.exact(&[0x20, 0, 0x20, 1])?;
         self.i32_const(target)?;
         self.i32_const(pc)?;
@@ -275,6 +301,8 @@ impl Input<'_> {
                 self.operand(c)?;
                 self.multiply()?;
             }
+            #[cfg(feature = "research")]
+            28..=31 if self.interior => self.fused(b, c, kind.is_multiple_of(2))?,
             _ => return None,
         }
         // Zero or a normal single, checked on the unrounded result.
@@ -284,18 +312,34 @@ impl Input<'_> {
         self.exact(&[0x7d])?;
         self.i64_const((0x47ef_ffff_f000_0000 << 1) - LOW)?;
         self.exact(&[0x54, 0x72, 0x20, 3, 0x71, 0x21, 3])?;
-        self.exact(&[0x20, 40, 0xb6, 0xbb, 0x21, 40, 0x20, 3, 4, 0x40])?;
+        if kind == 29 {
+            self.exact(&[0x20, 40, 0x21, 42])?; // raw result for FI
+        }
+        self.exact(&[0x20, 40, 0xb6, 0xbb])?;
+        if kind >= 30 {
+            self.exact(&[0x9a])?;
+        }
+        self.exact(&[0x21, 40, 0x20, 3, 4, 0x40])?;
         self.publish((word >> 21) & 31, 40)?;
-        if kind == 25 {
-            // FPRF disabled. Only fmuls clears FI and FR.
+        if matches!(kind, 25 | 29) {
+            // FPRF disabled. fmuls clears both bits, fmadds then sets FI.
             self.exact(&[0x20, 0, 0x20, 0, 0x28, 2, 0xe4, 5])?;
             self.i32_const(!0x0006_0000)?;
             self.exact(&[0x71, 0x36, 2, 0xe4, 5])?;
+            if kind == 29 {
+                self.exact(&[0x20, 0, 0x20, 0, 0x28, 2, 0xe4, 5, 0x20, 42, 0x20, 40])?;
+                self.exact(&[0x62, 0x41, 17, 0x74, 0x72, 0x36, 2, 0xe4, 5])?;
+            }
         }
         // The exceptional result arm and the mode arm both restore the
         // original helper's guest word, PC and cumulative cycle charge.
         for _ in 0..2 {
-            self.exact(&[5, 0x20, 0])?;
+            self.exact(&[5])?;
+            #[cfg(feature = "research")]
+            if self.interior {
+                self.flush()?;
+            }
+            self.exact(&[0x20, 0])?;
             self.i32_const(word)?;
             self.i32_const(pc)?;
             self.i32_const(cycles)?;

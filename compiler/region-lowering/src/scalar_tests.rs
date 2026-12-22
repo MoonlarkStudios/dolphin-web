@@ -280,3 +280,93 @@ fn reduced_loads_require_the_exact_guard_pass_and_relocated_sites() {
         code[at] ^= 1;
     }
 }
+
+#[cfg(feature = "research")]
+mod run {
+    use super::{WORDS, fixture};
+    use crate::scalar::{ScalarSlot, scalar_run_slot};
+
+    // Leave the first load outside the interval. The charge and PC of
+    // every helper must still account for that preceding instruction.
+    fn arithmetic(code: &[u8]) -> Option<ScalarSlot> {
+        scalar_run_slot(code, 4, 1, 1, &WORDS[1..], false)
+    }
+
+    #[test]
+    fn requires_one_unconditional_run_in_the_selected_dispatch_entry() {
+        let f = fixture(true, 1);
+        let slot = arithmetic(&f.code).unwrap();
+        assert!(slot.start > f.start);
+        assert_eq!(slot.end, f.end);
+        assert_eq!(slot.loaded, 2);
+        assert_eq!(slot.heap_count, 0);
+        assert_eq!(slot.imports[..slot.count], f.calls[1..]);
+        for (offset, prior) in [(0, 0), (1, 0), (1, 2), (2, 1)] {
+            assert!(scalar_run_slot(&f.code, 4, offset, prior, &WORDS[1..], false).is_none());
+        }
+
+        let mut nested = f.code.clone();
+        nested.insert(slot.end, 0x0b);
+        nested.splice(slot.start..slot.start, [0x20, 9, 4, 0x40]);
+        assert!(arithmetic(&nested).is_none());
+
+        let mut duplicate = f.code.clone();
+        duplicate.splice(
+            slot.end..slot.end,
+            f.code[slot.start..slot.end].iter().copied(),
+        );
+        assert!(arithmetic(&duplicate).is_none());
+    }
+
+    #[test]
+    fn checks_the_charge_and_exit_shape_of_both_helper_arms() {
+        let f = fixture(false, 1);
+        let slot = arithmetic(&f.code).unwrap();
+        for (i, &offset) in slot.imports[..slot.count].iter().enumerate() {
+            // Two i32 constants, downcount store and call opcode.
+            let charge = offset as usize - 12;
+            assert_eq!(
+                &f.code[charge - 1..charge + 3],
+                &[65, 2 + i as u8 / 2, 65, 0]
+            );
+            let mut wrong = f.code.clone();
+            wrong[charge] -= 1;
+            assert!(arithmetic(&wrong).is_none(), "charge at helper {i}");
+
+            // Replace the halt return with a well-formed local branch.
+            let halt = offset as usize + 5 + 8;
+            assert_eq!(&f.code[halt..halt + 6], &[4, 64, 65, 2, 15, 11]);
+            wrong = f.code.clone();
+            wrong[halt + 2..halt + 5].copy_from_slice(&[12, 0, 1]);
+            assert!(arithmetic(&wrong).is_none(), "exit at helper {i}");
+        }
+    }
+
+    #[test]
+    fn requires_fresh_scratch_definitions_after_the_run() {
+        let f = fixture(true, 1);
+        let slot = arithmetic(&f.code).unwrap();
+        let accepts = |suffix: &[u8]| {
+            let mut code = f.code.clone();
+            code.splice(slot.end..slot.end, suffix.iter().copied());
+            arithmetic(&code).is_some()
+        };
+        // The untouched load writes local 1. Only scratch overwritten
+        // by the replacement itself needs a new dominating definition.
+        assert!(accepts(&[32, 1, 26]));
+        for local in [3, 4, 5, 40] {
+            assert!(!accepts(&[32, local, 26]), "read of local {local}");
+        }
+        assert!(accepts(&[65, 0, 33, 3, 32, 3, 26]));
+        assert!(accepts(&[32, 6, 33, 40, 32, 40, 26]));
+        // A write on only one path cannot justify a read in the other
+        // arm or after the join, even inside another block.
+        assert!(!accepts(&[32, 9, 4, 64, 32, 6, 33, 40, 5, 32, 40, 26, 11]));
+        assert!(!accepts(&[
+            2, 64, 32, 9, 4, 64, 32, 6, 33, 40, 11, 11, 32, 40, 26
+        ]));
+        assert!(!accepts(&[
+            2, 64, 32, 9, 13, 0, 65, 0, 33, 3, 11, 32, 3, 26
+        ]));
+    }
+}

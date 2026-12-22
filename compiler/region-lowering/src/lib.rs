@@ -78,6 +78,8 @@ pub use paired::paired_slot;
 #[cfg(feature = "research")]
 pub use register_restore::register_restore_slot;
 pub use repeat::lower_repeat;
+#[cfg(feature = "research")]
+pub use scalar::scalar_run_slot;
 pub use scalar::{ScalarSlot, scalar_guarded_slot, scalar_slot};
 pub use swap::lower_swap;
 #[cfg(feature = "research")]
