@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use crate::lower_branches;
+use crate::{lower_branches, lower_branches_before_repeat, lower_repeat};
 
 // Three block entries at guest addresses 4, 8 and 12.
 const HEAD: &[u8] = &[
@@ -79,4 +79,97 @@ fn unknown_or_relocated_targets_and_failed_mode_checks_cannot_bypass_dispatch() 
         assert_eq!(lower_branches(&mut code, &mut [], &mut [0; 32]), None);
         assert_eq!(code, original);
     }
+}
+
+// Compare the batch decision to the full standalone pass on the actual
+// post-branch bytes, including successful compaction in a sibling block.
+fn check_scan(source: &[u8], changed: bool, may_repeat: bool, repeats: bool) {
+    let mut code = source.to_vec();
+    let mut standalone = code.clone();
+    let scan = lower_branches_before_repeat(&mut code, &mut [], &mut [0; 64]).unwrap();
+    let expected = lower_branches(&mut standalone, &mut [], &mut [0; 64]);
+    assert_eq!(scan.summary, expected);
+    assert_eq!(code, standalone);
+    assert_eq!(scan.summary.is_some(), changed);
+    assert_eq!(scan.may_repeat, may_repeat);
+    let size = scan.summary.map_or(code.len(), |s| s.output_bytes);
+    let result = lower_repeat(&code[..size], &mut [], &mut [0; 512]);
+    assert_eq!(result.is_some(), repeats);
+    assert!(result.is_none() || scan.may_repeat);
+}
+
+#[test]
+fn both_conditional_arms_and_unconditional_self_edges_require_analysis() {
+    let mut taken = TAKEN.to_vec();
+    taken[7] = 4;
+    let mut other = OTHER.to_vec();
+    other[3] = 4;
+    for body in [
+        [HEAD, &taken, OTHER, CHARGE, TO_8, MISS, END].concat(),
+        [HEAD, TAKEN, &other, CHARGE, TO_12, MISS, END].concat(),
+        [HEAD, &taken[4..11], CHARGE, MISS, END].concat(),
+    ] {
+        check_scan(&body, false, true, true);
+    }
+    // Signed five-byte encoding of 0x80000000, in the head and the arm.
+    let high = &[0x41, 0x80, 0x80, 0x80, 0x80, 0x78][..];
+    let at = HEAD.windows(3).position(|b| b == [0x41, 4, 0x6b]).unwrap();
+    let code = [
+        &HEAD[..at],
+        high,
+        &HEAD[at + 2..],
+        &[0x20, 0],
+        high,
+        &[0x21, 57, 0x1a],
+        CHARGE,
+        MISS,
+        END,
+    ]
+    .concat();
+    check_scan(&code, false, true, true);
+}
+
+#[test]
+fn compaction_preserves_the_proof_and_a_sibling_can_still_repeat() {
+    let forward = [HEAD, TAKEN, OTHER, CHARGE, TO_8, TO_12, MISS].concat();
+    check_scan(&[&forward[..], END].concat(), true, false, false);
+    let mut external = TAKEN.to_vec();
+    external[7] = 16;
+    check_scan(
+        &[HEAD, &external, OTHER, CHARGE, TO_8, MISS, END].concat(),
+        true,
+        false,
+        false,
+    );
+
+    // The second body assigns 8 to NPC. Its labels are one level closer.
+    let mut charge = CHARGE.to_vec();
+    *charge.last_mut().unwrap() = 3;
+    let second = [
+        &forward[..],
+        &[11],
+        &OTHER[..7],
+        &charge,
+        &[0x41, 0, 0x21, 63, 0x0c, 2],
+        &END[2..],
+    ]
+    .concat();
+    check_scan(&second, true, true, true);
+}
+
+#[test]
+fn absence_requires_a_complete_decoded_walk_and_presence_is_only_a_hint() {
+    let hidden = [
+        0xfd, 12, 0x41, 4, 0x21, 57, 0x1a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x1a,
+    ];
+    let ordinary = [HEAD, &hidden, &[0x41, 4, 0x1a], END].concat();
+    check_scan(&ordinary, false, false, false);
+    let opaque = [HEAD, &[0x20, 0, 0x41, 4, 0x21, 57, 0x1a], END].concat();
+    check_scan(&opaque, false, true, false);
+    let mut truncated = ordinary[..ordinary.len() - 1].to_vec();
+    assert!(lower_branches_before_repeat(&mut truncated, &mut [], &mut [0; 64]).is_none());
+    let mut original = ordinary.clone();
+    assert!(lower_branches_before_repeat(&mut original, &mut [20], &mut [0; 64]).is_none());
+    assert!(lower_branches_before_repeat(&mut original, &mut [], &mut []).is_none());
+    assert_eq!(original, ordinary);
 }

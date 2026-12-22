@@ -7,6 +7,7 @@
 use crate::decode::{Instructions, Op, instructions};
 use crate::dispatch::Dispatch;
 use crate::edits::Edits;
+use crate::paths::SET_NPC;
 
 #[cfg(test)]
 #[path = "branch_tests.rs"]
@@ -29,6 +30,7 @@ pub(crate) struct Branches {
     patches: [Patch; 64],
     count: usize,
     probe: usize,
+    pub(crate) may_repeat: bool,
 }
 
 impl Branches {
@@ -38,6 +40,7 @@ impl Branches {
             patches: [Patch::default(); 64],
             count: 0,
             probe: 0,
+            may_repeat: false,
         };
         let mut block = 0;
         let mut depth = 0;
@@ -89,10 +92,18 @@ impl Branches {
                 0x02..=0x04 => depth += 1,
                 0x0b if depth == 0 => block += 1,
                 0x0b => depth -= 1,
+                // A repeat requires at least one static arm assigning this
+                // body's own PC to NPC. Check both arms at any depth. A
+                // match only requests the normal, complete repeat proof.
+                0x41 if op.argument == head.entries()[block]
+                    && code[op.end..].starts_with(SET_NPC) =>
+                {
+                    result.may_repeat = true;
+                }
                 _ => {}
             }
         }
-        (block == head.len() && result.count > 0).then_some(result)
+        (block == head.len()).then_some(result)
     }
 
     pub(crate) fn count(&self) -> u32 {
@@ -124,6 +135,10 @@ struct Found {
 
 impl Found {
     fn mark(&self, edits: &mut Edits<'_>) {
+        // Preserve the negative self-edge proof. Deletions follow an if
+        // or else, an NPC set (leaving else or end), or a br_if before
+        // the final br. None can create a new constant followed by SET_NPC.
+        // Redirection changes only a label, preserving all block indices.
         // Both arms store NPC in a local. Remove the unused state pointer
         // and its matching drop from each arm.
         for arm in &self.arms {

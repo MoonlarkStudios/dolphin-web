@@ -6,6 +6,10 @@
 use crate::decode::{Instructions, Op, instructions};
 use crate::dispatch::Dispatch;
 
+// Every static arm recognized below ends its constant NPC assignment
+// this way. The branch pass also uses it to rule out self-edges.
+pub(crate) const SET_NPC: &[u8] = &[0x21, 57, 0x1a];
+
 #[cfg(test)]
 #[path = "path_tests.rs"]
 mod tests;
@@ -144,7 +148,7 @@ impl Reader<'_> {
 
     fn arm(&mut self, at: usize) -> Option<Arm> {
         let pc = self.constant()?;
-        self.exact(&[0x21, 57, 0x1a])?;
+        self.exact(SET_NPC)?;
         (pc & 3 == 0).then_some(Arm { pc, at })
     }
 
