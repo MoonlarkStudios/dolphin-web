@@ -7,6 +7,7 @@ import {rss,summarize} from '../endurance.mjs';
 import {summarizePresentation} from '../presentation.mjs';
 import {producerKeys} from '../audio-restore.mjs';
 import {observeRefillTrace} from '../refill-trace.mjs';
+import {beginRestoreIo,endRestoreIo} from '../restore-io.mjs';
 import {beginTransition,transitionReport} from './transition.mjs';
 import {installTransitionVi} from './transition-vi.mjs';
 
@@ -69,6 +70,8 @@ export async function observePlayback(page,display,transition = false) {
   if (display) await page.addInitScript(observeSubmissions);
   if (transition) {
     await page.addInitScript(installTransitionVi);
+    await page.addInitScript({content:'window.beginTransitionIo = ' + beginRestoreIo.toString() +
+      '; window.endTransitionIo = ' + endRestoreIo.toString()});
     await page.addInitScript({content:'window.transitionRefill = ' + observeRefillTrace.toString()});
   }
 }

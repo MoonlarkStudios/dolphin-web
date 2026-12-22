@@ -11,13 +11,17 @@ export function beginTransition(count) {
   const clock = core.AL.currentCtx.audioCtx;
   const now = () => performance.timeOrigin + performance.now();
   const samples = [];
-  let vi, timers, counters, overflow = false, timeout, enabled = false;
+  let vi, timers, counters, io, overflow = false, timeout, enabled = false;
   if (window.finishTransition || window.finishRefill) throw Error('Overlapping trace');
   function sample() {
     if (samples.length >= 4096) { overflow = true; return; }
     const from = now(), audio = clock.currentTime;
     const values = Array.from({length:count}, (_, i) => Atomics.load(counters,i+1));
-    samples.push({from,to:now(),audio,values});
+    const {reads,readUs,cpuWaits,cpuWaitUs} = io.read();
+    const word = i => core._DolphinWeb_HarnessEfbSyncWord(i) >>> 0;
+    const progress = {reads,readUs,cpuWaits,cpuWaitUs,transfers:core._DolphinWeb_RegionTransfers(),
+      deferredUs:word(5),deferredBehindUs:word(6),immediateUs:word(21),immediateBehindUs:word(22)};
+    samples.push({from,to:now(),audio,values,progress});
   }
   function close() {
     clearTimeout(timeout);
@@ -25,12 +29,19 @@ export function beginTransition(count) {
     try { return timers?.().events; }
     finally {
       try { vi?.stop(); }
-      finally { if (enabled) core._DolphinWeb_HarnessLoadStatsEnable(0); }
+      finally {
+        try { if (enabled) core._DolphinWeb_HarnessLoadStatsEnable(0); }
+        finally { if (io) window.endTransitionIo(); }
+      }
     }
   }
   try {
-    vi = window.beginTransitionVi(core);
     if (core._DolphinWeb_HarnessLoadStats()) throw Error('Existing producer counters');
+    // Reset EFB counters before arming the VI observer. The shared helper
+    // validates DVD and EFB totals and releases its scratch space on exit.
+    window.beginTransitionIo();
+    io = window.restoreIo;
+    vi = window.beginTransitionVi(core);
     core._DolphinWeb_HarnessLoadStatsEnable(1);
     enabled = true;
     const ptr = core._DolphinWeb_HarnessLoadStats() >>> 0;
@@ -62,16 +73,30 @@ function check(ok) {
   if (!ok) throw Error('Inconsistent transition observation');
 }
 
+// All counters are cumulative. The CPU publishes transfers at slice
+// boundaries. DVD and EFB waits are visible only after they return.
+const progressKeys = ['reads','readUs','cpuWaits','cpuWaitUs','transfers',
+  'deferredUs','deferredBehindUs','immediateUs','immediateBehindUs'];
+
 function work(a,b) {
   if (!a || !b || a.to >= b.from) return null;
   return {minSpanMs:round(b.from-a.to),maxSpanMs:round(b.to-a.from),
-    ...Object.fromEntries(producerKeys.map((key,i) => [key,(b.values[i] - a.values[i]) >>> 0]))};
+    ...Object.fromEntries(producerKeys.map((key,i) => [key,(b.values[i] - a.values[i]) >>> 0])),
+    ...Object.fromEntries(progressKeys.map(key => [key,b.progress[key]-a.progress[key]]))};
 }
 
 // Never interpolate browser time from audio time through a long stall.
 // Bound both edges by paired observations on the existing OpenAL timer.
-function audioBounds(gap,samples,origin) {
+function audioBounds(gap,samples,origin,frames) {
   if (!gap) return null;
+  const left = frames.findLastIndex(at => at < gap.start);
+  const right = frames.findIndex(at => at >= gap.end);
+  let maxFrameMs = null;
+  if (left >= 0 && right > left) {
+    maxFrameMs = 0;
+    for (let i = left+1; i <= right; ++i)
+      maxFrameMs = Math.max(maxFrameMs,round(1000*(frames[i]-frames[i-1])));
+  }
   const before = samples.findLast(s => s.audio < gap.start);
   const after = samples.find(s => s.audio > gap.end);
   const inside = samples.filter(s => s.audio > gap.start && s.audio < gap.end);
@@ -80,6 +105,7 @@ function audioBounds(gap,samples,origin) {
     outerEndMs:after ? round(after.to-origin) : null,
     innerStartMs:inside.length >= 2 ? round(inside[0].to-origin) : null,
     innerEndMs:inside.length >= 2 ? round(inside.at(-1).from-origin) : null,
+    frames:gap.frames,maxFrameMs,
     timers:gap.timers,emptyTimers:gap.emptyTimers,polls:gap.polls,submissions:gap.submissions};
 }
 
@@ -90,6 +116,8 @@ export function transitionReport(trace,display) {
   for (const [i,s] of samples.entries()) {
     check([s.from,s.to,s.audio].every(Number.isFinite) && s.to >= s.from &&
       (!i || s.from >= samples[i-1].to && s.audio >= samples[i-1].audio) &&
+      progressKeys.every(key => Number.isSafeInteger(s.progress?.[key]) &&
+        s.progress[key] >= (i ? samples[i-1].progress[key] : 0)) &&
       s.values.length === producerKeys.length && s.values.every(n => n === (n >>> 0)));
   }
   const start = samples[0].audio;
@@ -130,5 +158,5 @@ export function transitionReport(trace,display) {
       overlappingTasks:display.tasks?.filter(t => t.at < b.at && t.at+t.ms > a.at).length ?? null,
       workInside:work(inner[0],inner.at(-1)),workIncludingEdges:work(older,newer)},
     longestFresh:{startMs:pictures.longestStartMs,durationMs:pictures.longestMs},
-    largestGap:audioBounds(gap,samples,display.from),audio};
+    largestGap:audioBounds(gap,samples,display.from,events.frames),audio};
 }

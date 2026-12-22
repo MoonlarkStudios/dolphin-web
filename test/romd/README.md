@@ -99,6 +99,15 @@ edges. Work can start earlier and report later. Shader and pipeline
 times can overlap, so do not add them. This diagnostic changes timing
 and allocates counters. Exclude it from CPU and memory qualification.
 
+The same brackets also report completed DVD reads, CPU waits for the
+disc, EFB copy times and transfers published by the emulation thread.
+Transfers publish once per slice. EFB counters cover immediate and
+deferred copies, excluding other GPU waits. Driver work can overlap
+the CPU and span either boundary. For the largest audio gap, `frames`
+counts window animation callbacks on the audio clock. `maxFrameMs`
+includes the intervals crossing each edge and is null without both
+brackets. Animation callbacks cannot establish visible presentation.
+
 On Linux the hardware controller can additionally constrain a quality
 run. Display diagnostics accept only the unloaded reference profile.
 Use distinct physical cores, one logical CPU per core.
