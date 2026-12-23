@@ -34,8 +34,8 @@ test('the loopback trial changes only the matching adapter and keys translation 
     assert.ok(result.includes(`coreRegionTranslator(core, {
       functionCap:${target},`));
     assert.ok(result.includes(`keyParts:{...keyParts, functionCap:${target}}`));
-    assert.ok(result.includes('loadCompiler = undefined;'));
-    assert.match(result.toString(),/if \(queue.push\(region, bases\)\) \{\s+compiler\?\.queued\(region.bytes\);\s+warmup.offer\(region.bytes\); survey.observe\(region.bytes\);\s+\}/);
+    assert.ok(result.includes('loadCompiler = undefined; createStore = undefined;'));
+    assert.match(result.toString(),/if \(!queue.push\(region, bases\)\) return false;\s+warmup.offer\(region.bytes\); survey.observe\(region.bytes\);/);
   }
   assert.deepEqual(readFileSync(adapter), source);
   assert.throws(() => functionTrial(new Map([[path, new URL(import.meta.url)]]), 0),

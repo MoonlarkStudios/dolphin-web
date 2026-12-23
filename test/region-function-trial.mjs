@@ -97,7 +97,8 @@ export function functionTrial(routes, target, split = false, study) {
     const translator = coreRegionTranslator(core, {
       functionCap:${split ? 0 : target},`);
   // The historical function-cap controls use the original C++ translator.
-  replace('const stats = {policy:false,','loadCompiler = undefined; const stats = {policy:false,');
+  // A trial changes generated code, so it never reads or saves modules.
+  replace('const stats = {policy:false,','loadCompiler = undefined; createStore = undefined; const stats = {policy:false,');
   replace('discKey, keyParts, translator:source,',
     `discKey, keyParts:{...keyParts, ${identity}}, translator:source,`);
   replace('warmup.offer(region.bytes);','warmup.offer(region.bytes); survey.observe(region.bytes);');

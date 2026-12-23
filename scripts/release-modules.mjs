@@ -35,6 +35,7 @@ const renderer = new Set(`
 const dynamic = new Map([
   ['host.js', ['./replay.js']],
   ['mounted-regions.js', ['./compiler/index.js', './devices/aot-plan.js']],
+  ['region-store.js', ['./region-store-worker.js']],
   ['region-volume.js', ['./region-planner.js']],
   ['region-warmup.js', ['./region-compiler.js']],
   ['regions.js', ['./region-policy.wasm']],

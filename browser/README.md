@@ -48,7 +48,7 @@ Only this separate `libretro-build/host-regions/` build attempts to
 compile groups of guest functions from the mounted raw ISO or GCM.
 Use a browser with Wasm tail calls. A compressed RVZ can still play
 using ordinary dispatch. Preparation runs again for each new session.
-There is no persistent region cache. In the [two measured scenes](../BENCHMARK.md#phase-5c-direct-region-execution)
+This host has no persistent region cache. In the [two measured scenes](../BENCHMARK.md#phase-5c-direct-region-execution)
 preparation took 5.6–7.7 seconds and submitted 138–152 MiB of code and
 metadata. Expect additional memory use for translation and compiled code.
 

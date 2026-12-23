@@ -314,13 +314,9 @@ test('retiring the planner drops a pending assembly without synchronous retry', 
   assert.equal(stopped, 1);
 });
 
-test('a delayed module must still match the live core when assembly completes', {timeout:5000}, async t => {
-  const dir = await stageRegions(t);
-  const image = syntheticDisc();
-  const {planDisc} = await import(join(dir, 'devices/aot-recomp.js'));
-  const plan = await planDisc(async (offset, length) => image.slice(offset, offset + length));
-  // Only the native translation interface is synthetic. Exercise the staged
-  // optimizer, assembler, Rust policy, heap decoder and install queue.
+// Only the native translation interface is synthetic. Exercise the staged
+// optimizer, assembler, Rust policy, heap decoder and install queue.
+function stageTranslator(dir) {
   writeFileSync(join(dir, 'devices/aot-orchestrator.js'), `
     export const yieldToEventLoop = () => {};
     export const coreHeapBases = core => core.bases;
@@ -331,6 +327,14 @@ test('a delayed module must still match the live core when assembly completes', 
         heapBases:core.bases, layout:core.layout, code:[0, 0x41, 0, 0x0b], relocs:[]}}))
     });
   `);
+}
+
+test('a delayed module must still match the live core when assembly completes', {timeout:5000}, async t => {
+  const dir = await stageRegions(t);
+  const image = syntheticDisc();
+  const {planDisc} = await import(join(dir, 'devices/aot-recomp.js'));
+  const plan = await planDisc(async (offset, length) => image.slice(offset, offset + length));
+  stageTranslator(dir);
   t.mock.method(globalThis, 'fetch', async url => new Response(readFileSync(url),
     {headers:{'Content-Type':'application/wasm'}}));
   const {beginRegionPlan} = await import(join(dir, 'regions.js'));
@@ -372,4 +376,67 @@ test('a delayed module must still match the live core when assembly completes', 
     if (!accepted && change !== 'abort') assert.equal(session.metrics().stale, 1, change);
     session.close();
   }
+});
+
+test('saved modules skip preparation and are discarded if the engine refuses them', {timeout:5000}, async t => {
+  const dir = await stageRegions(t);
+  const image = syntheticDisc();
+  const {planDisc} = await import(join(dir, 'devices/aot-recomp.js'));
+  const plan = await planDisc(async (offset, length) => image.slice(offset, offset + length));
+  stageTranslator(dir);
+  t.mock.method(globalThis, 'fetch', async url => new Response(readFileSync(url),
+    {headers:{'Content-Type':'application/wasm'}}));
+  const {beginRegionPlan} = await import(join(dir, 'regions.js'));
+  const saves = [], keys = [];
+  let saved = null, discarded = 0, closed = 0;
+  // The store has its own tests. Record only what this host asks of it.
+  const createStore = () => {
+    const added = [];
+    let cursor = 0;
+    return {
+      async find(discKey, key) { keys.push([discKey, key]); return saved && {...saved.summary, count:saved.regions.length}; },
+      next:async () => structuredClone(saved.regions[cursor++]),
+      add:region => added.push(structuredClone(region)),
+      async save(summary) { saves.push({summary, regions:added}); return true; },
+      async discard() { ++discarded; },
+      close() { ++closed; }
+    };
+  };
+  async function launch(change) {
+    let queued = 0, enabled = 0, planned = 0;
+    const core = {
+      mask:0, layout:123, bases:[1024, 64], HEAPU8:new Uint8Array(65536),
+      _malloc:() => 8, _free() {}, _DolphinWeb_AotRamReady:() => true,
+      _DolphinWeb_AotLayoutHash:() => core.layout,
+      _DolphinWeb_AotQueueRegion:() => ++queued,
+      _DolphinWeb_JitSetRegionsEnabled:() => ++enabled
+    };
+    const prepare = async (signal, reuse) => {
+      if (await reuse('disc')) { change?.(core); return {discKey:'disc'}; }
+      ++planned;
+      return {discKey:'disc', plan};
+    };
+    const session = beginRegionPlan(core, () => false, prepare, {createStore});
+    while (session.metrics().state === 'preparing') {
+      t.signal.throwIfAborted();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    session.close();
+    return {queued, enabled, planned, metrics:session.metrics()};
+  }
+  const first = await launch();
+  assert.deepEqual([first.queued, first.enabled, first.planned, saves.length], [1, 1, 1, 1]);
+  assert.deepEqual(keys, [['disc', [1, 0, 123, 1024, 64, false]]]);
+  [saved] = saves;
+  const second = await launch();
+  assert.deepEqual([second.queued, second.enabled, second.planned], [1, 1, 0]);
+  assert.equal(second.metrics.state, 'ready');
+  assert.equal(second.metrics.reused, true);
+  for (const name of ['modules', 'codeBytes', 'total', 'compiled', 'refused', 'deferred'])
+    assert.equal(second.metrics[name], first.metrics[name], name);
+  assert.equal(discarded, 0);
+  const moved = await launch(core => { core.bases = [2048, 64]; });
+  assert.deepEqual([moved.queued, moved.enabled, discarded], [0, 0, 1]);
+  assert.equal(saves.length, 1);
+  assert.equal(closed, 3);
 });

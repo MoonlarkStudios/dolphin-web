@@ -30,7 +30,9 @@ async function readRange(core, offset, length, active) {
   return bytes;
 }
 
-export async function planMountedDisc(core, signal, spawn = spawnPlanner, timeoutMs = 120000) {
+// The optional `reuse` callback receives the disc key before planning starts.
+// A true result skips the plan.
+export async function planMountedDisc(core, signal, spawn = spawnPlanner, timeoutMs = 120000, reuse) {
   signal.throwIfAborted();
   const size = core._GetDataSize();
   if (!Number.isSafeInteger(size) || size < 0x440) return;
@@ -46,6 +48,13 @@ export async function planMountedDisc(core, signal, spawn = spawnPlanner, timeou
         if (closed || signal.aborted) return;
         if (reading || !data) return abort();
         if (data.type === 'done') return resolve(data.result);
+        if (data.type === 'key') {
+          reading = true;
+          const found = Boolean(await reuse?.(data.discKey));
+          reading = false;
+          if (!closed && !signal.aborted) worker.postMessage(found);
+          return;
+        }
         const {offset, length} = data;
         if (data.type !== 'read' || !Number.isSafeInteger(offset) || offset < 0 ||
             !Number.isSafeInteger(length) || length < 0 || length > maxRange ||

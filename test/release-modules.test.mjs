@@ -21,6 +21,7 @@ function fixture() {
     'mounted-regions.js': `
       import './regions.js';
       import './region-volume.js';
+      import './region-store.js';
       import './devices/aot-assembler-worker.js';
       import('./compiler/index.js');
       import('./devices/aot-plan.js');
@@ -28,6 +29,8 @@ function fixture() {
     'regions.js': "import './region-warmup.js'; new URL('./region-policy.wasm', import.meta.url);",
     'region-policy.wasm': 'policy',
     'region-volume.js': "new Worker(new URL('./region-planner.js', import.meta.url));",
+    'region-store.js': "new Worker(new URL('./region-store-worker.js', import.meta.url));",
+    'region-store-worker.js': 'export {};',
     'region-planner.js': "import './devices/aot-plan-worker.js';",
     'region-warmup.js': "new Worker(new URL('./region-compiler.js', import.meta.url));",
     'region-compiler.js': "import './devices/aot-compiler-worker.js';",
