@@ -147,8 +147,8 @@ in the draft invocation, using independently obtained, trusted copies.
 
 The [comparison](notice_inputs.py) needs the matching vendor trees
 and Emscripten SDK in the checkout, Rust documentation for both
-toolchains, the matching LGPL 2.1 text and the five Font Awesome
-npm archives named in the icon inventory. Include the reference
+toolchains, the matching LGPL 2.1 text and the five Font Awesome and one
+Iconoir npm archives named in the icon inventory. Include the reference
 package `@iconify-json/fa@1.2.0` as `fa-1.2.0.tgz` in the same
 directory for the cache manager comparison. Store each scoped npm package as
 `<unscoped-name>-<version>.tgz`. Nothing is installed. The comparison

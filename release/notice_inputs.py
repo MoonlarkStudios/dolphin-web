@@ -57,10 +57,14 @@ def package_members(archive, members):
     return content
 
 
+# Icon packages name their license file differently.
+PACKAGE_LICENSES = {'@fortawesome/': 'package/LICENSE.txt', '': 'package/LICENSE'}
+
+
 def package_inputs(archives, name, record, icons):
-    match = re.fullmatch(r'@fortawesome/([a-z-]+)@(\d+\.\d+\.\d+) npm archive', record['source'])
-    check(match and record['selection'] == 'package/LICENSE.txt', 'package label')
-    archive = (archives / f'{match[1]}-{match[2]}.tgz').read_bytes()
+    match = re.fullmatch(r'(@fortawesome/|)([a-z-]+)@(\d+\.\d+\.\d+) npm archive', record['source'])
+    check(match and record['selection'] == PACKAGE_LICENSES[match[1]], 'package label')
+    archive = (archives / f'{match[2]}-{match[3]}.tgz').read_bytes()
     check(sha256(archive).hexdigest() == record['sourceSha256'], 'package digest')
     refs = [(ref, paths) for ref, paths in icons if ref['license'] == name]
     check(refs, 'unused package')
@@ -180,7 +184,7 @@ def verify_external(files, external, player, checkout, toolchains, archives, lgp
     packages = set()
     for name in external:
         record = notices[name]
-        if record['selection'] == 'package/LICENSE.txt':
+        if record['selection'] in PACKAGE_LICENSES.values():
             selected = package_inputs(archives, name, record, icons)
             packages.add(name)
         else:
