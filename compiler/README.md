@@ -5,6 +5,13 @@ The [EmulatorJS worker](../emulatorjs/README.md#automatic-compilation-on-the-web
 and [direct host](../browser/README.md#experimental-region-compilation)
 use Rust to bound the module transfers they submit to the CPU.
 
+**Guarded dispatch, December 23 UTC.** The [two-target study](dual-dispatch.md)
+measured **3.799× native** for both guard classes against **3.836×**
+for their matched cumulative control. The median paired CPU saving
+was 0.91% over 20 orders. Keep the intervention experimental.
+The next compiler test should measure what keeping live state through
+a boundary can save beyond skipping the destination lookup.
+
 **Batch preparation, December 22.** The [worker replay](live-regions.md#faster-five-pass-preparation)
 matched every intermediate result across 22,671 recorded fragments.
 In the private player's adapter, median paired CPU time fell 53.49%
