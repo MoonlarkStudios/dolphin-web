@@ -15,7 +15,7 @@ export const requiredRuntime = Object.freeze([
     'devices/aot-orchestrator.js', 'devices/aot-plan-worker.js',
     'compiler/index.js', 'compiler/batch.js', 'compiler/direct/index.js', 'compiler/direct/emit.js',
     'compiler/region-worker.wasm', 'compiler/paired-worker.wasm',
-    'replay.js', 'relaxed-madd-probe.js', 'mounted-regions.js', 'region-volume.js', 'translation-pacing.js',
+    'replay.js', 'relaxed-madd-probe.js', 'mounted-regions.js', 'region-volume.js', 'region-store.js', 'region-store-worker.js', 'translation-pacing.js',
     'region-planner.js', 'regions.js', 'region-queue.js', 'region-warmup.js', 'region-compiler.js', 'region-session.js', 'region-policy.wasm']
     .map(file => 'data/cores/dolphin-webgpu/' + file)
 ]);

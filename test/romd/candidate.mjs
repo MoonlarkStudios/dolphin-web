@@ -419,7 +419,7 @@ async function launch(page,root,player,path,dolphin,visit) {
     const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
     const declined = count(r.declined), invalid = count(r.invalid), stale = count(r.stale);
     const rejected = [declined,invalid,stale].includes(null) ? null : count(declined+invalid+stale);
-    return {state:r.state,chains:r.chained,ms:r.ms,modules:r.modules,warmed:r.warmed,
+    return {state:r.state,reused:r.reused === true,chains:r.chained,ms:r.ms,modules:r.modules,warmed:r.warmed,
       ...(r.warmupStudy && {warmupStudy:r.warmupStudy,warmupAnchor:c.presentation.stats.active &&
         c.presentation.stats.epoch === 1 && c.presentation.stats.appliedEpoch === 1 &&
         Number.isFinite(c.presentation.stats.firstAppliedAt) && c.presentation.stats.firstAppliedAt >= 0 &&
@@ -467,13 +467,15 @@ async function launch(page,root,player,path,dolphin,visit) {
     compilerFetch:loaded.has(prefix+'compiler/region-worker.wasm'),
     directFetch:loaded.has(prefix+'compiler/paired-worker.wasm')}));
   step = 'region installation and compiler checks';
+  // A launch that reuses saved modules has no work for the compiler.
+  const lowered = rust && !fallback && !first.reused;
   requireCheck(first.state === 'ready' && first.rejected === 0 && first.chains > 0 &&
     first.presenting && first.compiler.policy && first.compiler.requested === rust &&
     first.compiler.fallbacks === Number(fallback) && aborted === Number(fallback) &&
     (first.compiler.rewritten > 0) === (rust && !fallback) &&
-    loaded.has(prefix+'compiler/region-worker.wasm') === (rust && !fallback) &&
+    loaded.has(prefix+'compiler/region-worker.wasm') === lowered &&
     ((rust && !fallback) || !first.compiler.direct) &&
-    (!first.compiler.direct || loaded.has(prefix+'compiler/paired-worker.wasm')) &&
+    (!first.compiler.direct || first.reused || loaded.has(prefix+'compiler/paired-worker.wasm')) &&
     (rust || !loaded.has(prefix+'compiler/paired-worker.wasm')));
   verifyWarmup?.();
   if (study) {

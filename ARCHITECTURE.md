@@ -614,7 +614,8 @@ entry point for loading executable bytes.
 1. The [adapter](browser/regions.js) uses the pinned disc planner and
    translator with the active engine's compiler identity, code generation
    mask, layout, helpers and heap bases. It checks these assumptions at
-   submission and skips stale work. The optimizer has no persistent store.
+   submission and skips stale work. The direct host has no persistent
+   store. The regular player supplies its own [module store](emulatorjs/README.md#saved-modules).
 2. The [session](browser/region-session.js) waits for exclusive access
    after asynchronous yields. Closing cancels preparation. A fatal or
    incomplete pass cannot enable regions. A completed pass may submit

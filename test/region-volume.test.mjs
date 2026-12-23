@@ -27,7 +27,7 @@ function fixture(first, read) {
   };
   return {
     controller, calls, core, closed:() => closed,
-    run:timeout => planMountedDisc(core, controller.signal, () => worker, timeout)
+    run:(timeout, reuse) => planMountedDisc(core, controller.signal, () => worker, timeout, reuse)
   };
 }
 
@@ -47,6 +47,21 @@ test('logical disc chunks use bounded scratch space and transfer an owned array'
   assert.equal(bytes[0], 2);
   assert.equal(bytes.at(-1), 3);
   assert.equal(f.closed(), 1);
+});
+
+test('the planner waits for the saved module lookup and learns its result', async () => {
+  for (const reuse of [async key => key === 'disc', async () => false, undefined]) {
+    const answers = [];
+    const f = fixture((message, reply) => {
+      if (message.size) return reply({type:'key', discKey:'disc'});
+      answers.push(message);
+      reply({type:'done', result:{discKey:'disc', plan:message ? undefined : 42}});
+    });
+    const found = Boolean(await reuse?.('disc'));
+    assert.deepEqual(await f.run(undefined, reuse), {discKey:'disc', plan:found ? undefined : 42});
+    assert.deepEqual(answers, [found]);
+    assert.equal(f.closed(), 1);
+  }
 });
 
 test('planner rejects invalid volume requests before allocating', async () => {

@@ -81,7 +81,7 @@ test('the split worker consumes its own trailer with either translator wrapper',
     const trial = splitWorker(routes, source, 123, undefined,
       (_, encoding) => encoding === 'utf8' ? translator : Buffer.from([1]));
     assert.ok(trial.source.includes('assemble:claimed => assembler.assemble(expand(claimed, splits))'));
-    assert.ok(trial.source.includes('loadCompiler = undefined;'));
+    assert.ok(trial.source.includes('loadCompiler = undefined; createStore = undefined;'));
     const {translate} = await import('data:text/javascript;base64,' + trial.translator.toString('base64'));
     const m = {
       HEAPU8:new Uint8Array(packet().buffer.buffer),

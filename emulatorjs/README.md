@@ -65,7 +65,7 @@ RetroArch queues the path and opens the file on a later task turn.
 An earlier timer could remove a newer input in that interval. The
 current load retains the normal five-second cleanup. Callers still
 serialize loads and wait for the core and display acknowledgements.
-No compiled code is persisted. A missing planner, unavailable Wasm tail
+A missing planner, unavailable Wasm tail
 calls, an unsupported image or a rejected region leaves ordinary block
 execution available.
 
@@ -75,6 +75,32 @@ during preparation. Installation remains ordered and rechecks the live
 heap and layout. If the helper fails or takes over two seconds to reply,
 the session retries inline and reports `assemblyFallback`. An assembly
 error still goes to the optimizer. Retirement discards pending work.
+
+#### Saved modules
+
+After a complete preparation the player [saves the accepted modules](region-store.js)
+in its origin's private file system. The next launch of that disc queues
+them again and skips planning, translation, lowering and assembly. The CPU
+still installs each module itself and checks the guest code by hash.
+
+A save matches only the same disc header, executable and file table, engine
+layout, heap addresses and compiler choice, plus the same build. Packaging
+stamps the [store](region-store.js) with a digest of the linked core and all
+region assets, so a player update never runs older modules. A pass that
+fell back from the Rust compiler is not saved.
+
+A [worker](region-store-worker.js) handles files and compression. Each disc
+has one gzip file with a SHA-256 checked before any module is queued. The
+browser replaces the file only when a write completes. The oldest saves are
+removed above 256 MiB. Compression starts after preparation and uses about
+a quarter of one core. Leaving the game before it finishes saves nothing. Storage that is missing, blocked, full or damaged
+reads as a miss and preparation runs normally. If the engine refuses a
+saved module the session uses ordinary blocks, removes the save and
+prepares again at the next launch. The digest detects damage. It does not
+authenticate code against another script on the same origin.
+`metrics().reused` reports a launch that used saved modules. The files hold
+code derived from the user's own disc and never leave the browser. Clearing
+site data removes them.
 
 The regular player keeps translating during restore. In an
 [opt-in endurance experiment](../test/audio-restore.md#translation-pacing),

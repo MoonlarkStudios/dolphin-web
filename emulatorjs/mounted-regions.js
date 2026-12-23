@@ -2,6 +2,7 @@
 import {createTranslationPacer, scheduledLeadMs} from './translation-pacing.js';
 import {beginRegionPlan} from './regions.js';
 import {planMountedDisc} from './region-volume.js';
+import {createRegionStore} from './region-store.js';
 import {createAotAssemblerClient} from './devices/aot-assembler-worker.js';
 import {assembleRegion} from './devices/aot-region-module.js';
 
@@ -31,7 +32,8 @@ export function beginMountedRegions(core, playing) {
         !playing() || globalThis.document?.hidden) return null;
     return scheduledLeadMs(core.AL?.currentCtx);
   }) : undefined;
-  const session = beginRegionPlan(core, () => false, signal => planMountedDisc(core, signal), {
+  const session = beginRegionPlan(core, () => false, (signal, reuse) => planMountedDisc(core, signal, undefined, undefined, reuse), {
+    createStore:createRegionStore,
     createAssembler:createMountedAssembler,
     loadCompiler:core.dolphinRustEnabled === false ? undefined : async (key,signal) => {
       const [{loadCompiler},{regionHash}] = await Promise.all([

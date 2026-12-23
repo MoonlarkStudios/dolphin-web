@@ -29,13 +29,26 @@ function addCompiler(assets) {
   assets.set('compiler/index.js',Buffer.from(parts.join(JSON.stringify(hashes))));
 }
 
+// Code generation depends on the linked core and every script or compiler
+// beside it. A changed byte in any of them retires all saved modules.
+function identifyStore(assets) {
+  const hash = createHash('sha256').update(readFileSync('emulatorjs-build/dolphin_libretro.wasm'));
+  for (const name of [...assets.keys()].sort()) {
+    const bytes = assets.get(name);
+    hash.update(name + '\0' + bytes.length + '\0').update(bytes);
+  }
+  const parts = assets.get('region-store.js').toString().split("/* region build */ ''");
+  if (parts.length !== 2) throw Error('Unexpected region store');
+  assets.set('region-store.js',Buffer.from(parts.join("'" + hash.digest('hex') + "'")));
+}
+
 // The regular worker has the same translator, policy, guards, and binary
 // queue as the direct reference. Never include the reference engine itself.
 export function regionAssets() {
   const assets = new Map();
   for (const name of ['regions.js', 'region-session.js', 'region-queue.js', 'region-warmup.js', 'region-compiler.js'])
     assets.set(name, readFileSync('browser/' + name));
-  for (const name of ['mounted-regions.js','region-volume.js','region-planner.js','translation-pacing.js'])
+  for (const name of ['mounted-regions.js','region-volume.js','region-planner.js','region-store.js','region-store-worker.js','translation-pacing.js'])
     assets.set(name, readFileSync('emulatorjs/' + name));
   assets.set('region-policy.wasm',
     readFileSync('compiler/target/wasm32-unknown-unknown/release/region_policy.wasm'));
@@ -50,5 +63,6 @@ export function regionAssets() {
       execFileSync('python3', ['-B','scripts/stage_sources.py','replay','--emit',name]) : read('src/' + name);
     assets.set('devices/' + name, name === 'aot-orchestrator.js' ? withDirectCapture(bytes) : bytes);
   }
+  identifyStore(assets);
   return assets;
 }
