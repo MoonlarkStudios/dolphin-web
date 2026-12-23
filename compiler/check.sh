@@ -37,6 +37,8 @@ cargo build --locked --offline --release --target "$target" --example call_regio
 cargo build --locked --offline --release --target "$target" --example chain_stub
 cargo build --locked --offline --release --target "$target" --example gather_store
 cargo build --locked --offline --release --target "$target" --example dispatch_exit
+cargo build --locked --offline --release --target "$target" -p wasm-emitter --features research \
+  --example dispatch_exit --target-dir target/research
 node tests/chain-stub.mjs
 node tests/gather-store.mjs
 node tests/dispatch-exit.mjs
