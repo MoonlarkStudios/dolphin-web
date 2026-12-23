@@ -100,6 +100,28 @@ class NoticeInputsTest(unittest.TestCase):
         self.assertEqual((report['geometryArchives'], report['translatedIconReferences']), (1, 1))
         self.assertEqual(report['iconReviewRequired'], ['cacheManager', *map(str, range(2, 20))])
 
+    def test_unscoped_package_uses_its_own_license_name(self):
+        code = b'<path d="M 2 17"/>'
+        archive = self.work / 'plain-2.0.0.tgz'
+        with tarfile.open(archive, 'w:gz') as output:
+            for name, data in [('package/LICENSE', b'terms'), ('package/icon.svg', code)]:
+                entry = tarfile.TarInfo(name)
+                entry.size = len(data)
+                output.addfile(entry, BytesIO(data))
+        data = archive.read_bytes()
+        self.files['notices/plain'] = b'terms'
+        self.notices['plain'] = {'selection': 'package/LICENSE', 'source': 'plain@2.0.0 npm archive',
+                                 'sourceSha256': digest(data)}
+        self.inventory['icons'][2]['exactPathReference'] = {
+            'license': 'plain', 'package': 'plain@2.0.0', 'member': 'package/icon.svg',
+            'memberSha256': digest(code), 'archiveSha512': sha512(data).hexdigest()}
+        report = self.verify()
+        self.assertEqual((report['npmArchives'], report['exactIconReferences']), (2, 2))
+        self.assertNotIn('2', report['iconReviewRequired'])
+        self.notices['plain']['selection'] = 'package/LICENSE.txt'
+        with self.assertRaisesRegex(ValueError, 'package label'):
+            self.verify()
+
     def test_geometry_requires_archive_and_inventory(self):
         self.geometry.unlink()
         with self.assertRaises(FileNotFoundError):

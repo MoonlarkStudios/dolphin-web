@@ -12,6 +12,7 @@ import re
 import tarfile
 
 from git_packs import git
+from iconoir_notice import add_iconoir_notice
 from notice_inputs import verify_external
 from source_kit import digest, verify_player
 
@@ -195,6 +196,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     sources = dict(committed_files(root, new['sourceCommit']))
     changed = update_sources(files, sources, new['version'])
+    add_iconoir_notice(files)
     coverage = update_metadata(files, player(previous), new)
     if args.notice_inputs:
         coverage.update(verify_external(files, coverage['externalNoticeInputs'],
