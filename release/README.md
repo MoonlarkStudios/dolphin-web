@@ -80,6 +80,16 @@ directory when repeating. To verify a finished rebuild separately, run
 python3 -B release/source_kit.py --pin "$pin" verify "$work/rebuild"
 ```
 
+## Check the candidate on a hosted runner
+
+[candidate.json](candidate.json) records the exact commit and digests of
+the player being qualified. The [Candidate workflow](../.github/workflows/candidate.yml)
+builds that commit on a GitHub runner and requires the same manifest
+and archive. Ordinary pull request builds use a merge commit. The
+player embeds its commit, so their digests always differ from the pin.
+Keep the recorded commit reachable from a branch or tag. The workflow
+uploads no binaries. A match does not replace the distribution review.
+
 ## Run the upgrade suite after verifying the player
 
 Preserve the verified archive, manifest and link map before building

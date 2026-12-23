@@ -1,0 +1,61 @@
+name: Candidate
+
+# The player embeds its source commit, so a pull request's merge commit cannot
+# reproduce the pinned digests. Build the recorded commit itself.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - release/candidate.json
+      - .github/workflows/candidate.yml
+      - .github/workflows/linked-player.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pin:
+    name: Read the candidate pin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      revision: ${{ steps.pin.outputs.revision }}
+      manifest: ${{ steps.pin.outputs.manifest }}
+      archive: ${{ steps.pin.outputs.archive }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: pin
+        run: node release/candidate.mjs >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: pin
+    uses: ./.github/workflows/linked-player.yml
+    with:
+      directory: candidate
+      abbreviation: 10
+      revision: ${{ needs.pin.outputs.revision }}
+
+  verify:
+    name: Compare the hosted build with the candidate pin
+    needs: [pin, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require the pinned manifest and archive digests
+        shell: bash
+        env:
+          EXPECTED_MANIFEST: ${{ needs.pin.outputs.manifest }}
+          EXPECTED_ARCHIVE: ${{ needs.pin.outputs.archive }}
+          MANIFEST: ${{ needs.build.outputs.manifest }}
+          ARCHIVE: ${{ needs.build.outputs.archive }}
+        run: |
+          echo "Manifest: built $MANIFEST, pinned $EXPECTED_MANIFEST"
+          echo "Archive: built $ARCHIVE, pinned $EXPECTED_ARCHIVE"
+          [[ "$MANIFEST" =~ ^[a-f0-9]{64}$ && "$MANIFEST" == "$EXPECTED_MANIFEST" ]]
+          [[ "$ARCHIVE" =~ ^[a-f0-9]{64}$ && "$ARCHIVE" == "$EXPECTED_ARCHIVE" ]]
