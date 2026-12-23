@@ -11,6 +11,25 @@ const modes = ['train','verify','timing','control'];
 const compare = ([a],[b]) => a-b;
 const framed = n => n+Math.max(1,Math.ceil((32-Math.clz32(n))/7));
 
+// Freeze the values used by both the route and the assembler. Only the
+// source is an aligned entry. Each prediction is a raw observed u32 PC.
+export function dispatchRecipe(mode,recipe,selection = 'all') {
+  check(modes.includes(mode) && (selection === 'all' ||
+    (mode === 'timing' && ['single','double'].includes(selection))),'selection');
+  check(Array.isArray(recipe) && recipe.length <= 65536 && (mode !== 'train' || !recipe.length),'recipe');
+  const copy = [];
+  let prior = -1;
+  for (const row of recipe) {
+    check(Array.isArray(row) && (row.length === 2 || row.length === 3),'recipe');
+    const [source,first,second] = row;
+    check(u32(source) && !(source&3) && source > prior && u32(first) &&
+      (row.length === 2 || (u32(second) && second !== first)),'recipe');
+    copy.push(row.length === 2 ? [source,first] : [source,first,second]);
+    prior = source;
+  }
+  return copy;
+}
+
 async function digest(data) {
   const bytes = new TextEncoder().encode(JSON.stringify(data));
   const hash = await crypto.subtle.digest('SHA-256',bytes);
@@ -73,21 +92,27 @@ function claimed(fragments,helpers,chain) {
   return {first,owners};
 }
 
-export function bindDispatch(core,mode,compiler,recipe = []) {
+export function bindDispatch(core,mode,compiler,recipe = [],selection = 'all') {
   const memory = core.HEAPU8.buffer;
-  check(memory instanceof SharedArrayBuffer && modes.includes(mode) &&
+  check(memory instanceof SharedArrayBuffer &&
     WebAssembly.Module.imports(compiler).length === 0,'binding');
-  check(Array.isArray(recipe) && recipe.length <= 65536 && (mode !== 'train' || !recipe.length) &&
-    recipe.every((pair,i) => Array.isArray(pair) && pair.length === 2 && pair.every(u32) &&
-      !(pair[0]&3) && (!i || pair[0] > recipe[i-1][0])),'recipe');
+  const predictions = dispatchRecipe(mode,recipe,selection);
   const {exports:rust} = new WebAssembly.Instance(compiler);
-  const requested = new Map(recipe);
+  const requested = new Map(predictions.map(([source,...pcs]) => [source,pcs]));
+  const targetCount = predictions.reduce((n,row) => n+row.length-1,0);
+  const paired = targetCount > requested.size;
+  if (paired) check(typeof rust.emit_pair === 'function','pair emitter');
   const marked = mode === 'train' || mode === 'verify';
   const records = [], roster = [], candidate = [], seen = new Set();
+  const guards = {single:0,double:0}, growth = {single:0,double:0,all:0};
+  const subsets = {single:[],double:[]}, installed = [];
   let sites = 0, skipped = 0, added = 0, local = 0, external = 0, current;
 
-  function emit(which,at,pc = 0,target = 0) {
-    const n = rust.emit(modes.indexOf(which),0,at,pc,target);
+  function emit(which,at,pcs = [],targets = []) {
+    const index = modes.indexOf(which);
+    const n = pcs.length === 2 ?
+      rust.emit_pair(index,0,at,pcs[0],targets[0],pcs[1],targets[1]) :
+      rust.emit(index,0,at,pcs[0] ?? 0,targets[0] ?? 0);
     check(n > 0 && n <= 160,'emission');
     return new Uint8Array(rust.memory.buffer,rust.output_ptr(),n).slice();
   }
@@ -105,7 +130,7 @@ export function bindDispatch(core,mode,compiler,recipe = []) {
       check(base && !(base%8) && base+size <= memory.byteLength,'counter allocation');
       new BigUint64Array(memory,base,n*words).fill(0n);
     }
-    current = {first,owners,growth:0};
+    current = {first,owners,growth:0,single:0,double:0};
     const rows = [];
     roster.push([first,rows]);
     return fragments.map((f,i) => {
@@ -128,14 +153,26 @@ export function bindDispatch(core,mode,compiler,recipe = []) {
       let prefix;
       if (mode === 'train') prefix = emit(mode,at);
       else {
-        const pc = requested.get(f.entry);
-        const target = owners.get(pc) ?? first-1;
-        if (target === first-1) ++external;
-        else ++local;
-        const bytes = emit('timing',0,pc,target);
-        candidate.push([f.entry,target,Array.from(bytes)]);
-        if (mode === 'control') return f;
-        prefix = marked ? emit(mode,at,pc,target) : bytes;
+        const pcs = requested.get(f.entry);
+        const targets = pcs.map(pc => owners.get(pc) ?? first-1);
+        for (const target of targets) {
+          if (target === first-1) ++external;
+          else ++local;
+        }
+        // All arms compile the full candidate in module order. Filter
+        // installation only after recording its uninstrumented bytes.
+        const bytes = emit('timing',0,pcs,targets);
+        const row = [f.entry,...targets,Array.from(bytes)];
+        candidate.push(row);
+        const width = pcs.length === 1 ? 'single' : 'double';
+        if (paired) subsets[width].push(row);
+        current[width] += framed(f.code.length+bytes.length)-framed(f.code.length);
+        if (mode === 'control' || (selection !== 'all' && selection !== width)) return f;
+        ++guards[width];
+        prefix = marked ? emit(mode,at,pcs,targets) : bytes;
+        // Verification binds the same guard as timing without including
+        // a private counter pointer in the identity of the selected rows.
+        if (paired) installed.push(row);
       }
       current.growth += framed(f.code.length+prefix.length)-framed(f.code.length);
       return insert(f,site,prefix);
@@ -149,16 +186,30 @@ export function bindDispatch(core,mode,compiler,recipe = []) {
     check(current && current.first === first && current.owners.size === owners.size &&
       length > current.growth,'assembler');
     for (const [pc,index] of owners) check(current.owners.get(pc) === index,'owner index');
-    added += framed(length)-framed(length-current.growth);
+    // Combining subsets can change the width of the section length
+    // even when neither subset does. Start all three at the original size.
+    const original = length-current.growth;
+    const change = delta => framed(original+delta)-framed(original);
+    added += change(current.growth);
+    growth.single += change(current.single);
+    growth.double += change(current.double);
+    growth.all += change(current.single+current.double);
     current = undefined;
   }
 
   async function report() {
-    check(!current && sites && local+external === recipe.length,'incomplete roster');
-    const sources = roster.flatMap(([,rows]) => rows.filter(r => r[2] !== null).map(r => r[0]));
-    return {mode,modules:roster.length,sites,skipped,added,local,external,
+    check(!current && sites && candidate.length === requested.size && local+external === targetCount,
+      'incomplete roster');
+    const sources = [], unavailable = [];
+    for (const [,rows] of roster) for (const [source,,offset] of rows)
+      (offset === null ? unavailable : sources).push(source);
+    return {mode,...(selection !== 'all' && {selection}),modules:roster.length,sites,skipped,added,local,external,
+      ...(paired && {guards:{...guards},growth:{...growth},
+        subsets:{single:await digest(subsets.single),double:await digest(subsets.double)},
+        installed:await digest(installed)}),
+      ...(skipped > 0 && {skippedSources:await digest(unavailable.sort((a,b) => a-b))}),
       sources:await digest(sources.sort((a,b) => a-b)),
-      recipe:await digest(recipe),roster:await digest(roster),candidate:await digest(candidate)};
+      recipe:await digest(predictions),roster:await digest(roster),candidate:await digest(candidate)};
   }
 
   function read([entry,view]) {

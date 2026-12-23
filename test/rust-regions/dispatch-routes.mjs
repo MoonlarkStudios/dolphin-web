@@ -2,7 +2,10 @@
 // Run only on the isolated, authenticated analysis assembler. The gather
 // adapter supplies its original imports in control mode. Both experiments
 // run after entry claims and the complete cumulative optimizer.
+import {dispatchRecipe} from './dispatch-exit.js';
+
 const emitter = 'compiler/target/wasm32-unknown-unknown/release/examples/dispatch_exit.wasm';
+export const dualEmitter = 'compiler/target/research/wasm32-unknown-unknown/release/examples/dispatch_exit.wasm';
 const adapter = 'test/rust-regions/dispatch-exit.js';
 const suffix = 'test/rust-regions/fallback-layout.js';
 export const dispatchInputs = [emitter,adapter,suffix,'test/rust-regions/dispatch-routes.mjs',
@@ -23,17 +26,18 @@ export function dispatchModule(source) {
   return 'let exits; export function bindExits(s) { if (exits) throw Error("Duplicate exit binding"); exits=s; }\n'+source;
 }
 
-export function dispatchRoutes(routes,previous,{mode,recipe}) {
-  if (!['train','verify','timing','control'].includes(mode) || !Array.isArray(recipe) ||
-      !recipe.every(pair => Array.isArray(pair) && pair.length === 2 && pair.every(Number.isSafeInteger)))
-    throw Error('Unexpected dispatch study');
-  routes.set('/player/dispatch-exit.wasm',emitter);
+export function dispatchRoutes(routes,previous,{mode,recipe,selection = 'all',arm}) {
+  const predictions = dispatchRecipe(mode,recipe,selection);
+  if (arm === undefined && (selection !== 'all' || predictions.some(row => row.length !== 2)))
+    throw Error('Paired exits require the research emitter');
+  const subset = selection === 'all' ? '' : ','+JSON.stringify(selection);
+  routes.set('/player/dispatch-exit.wasm',arm === undefined ? emitter : dualEmitter);
   routes.set('/player/dispatch-exit.js',adapter);
   routes.set('/player/fallback-layout.js',suffix);
   const setup = `import {bindDispatch} from '/player/dispatch-exit.js';
 import {bindExits} from './aot-region-module.js';
 const exitCompiler = await WebAssembly.compileStreaming(fetch('/player/dispatch-exit.wasm'));
-const exitStudy = bindDispatch(window.EJS_emulator.Module,'${mode}',exitCompiler,${JSON.stringify(recipe)});
+const exitStudy = bindDispatch(window.EJS_emulator.Module,'${mode}',exitCompiler,${JSON.stringify(predictions)}${subset});
 bindExits(exitStudy);
 window.dispatchStudy = exitStudy;
 `;

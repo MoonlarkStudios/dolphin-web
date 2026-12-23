@@ -9,6 +9,8 @@ import {BatchPipeline} from './pipeline.js';
 
 const release = new URL('../../compiler/target/wasm32-unknown-unknown/release/',import.meta.url);
 const compiler = new WebAssembly.Module(readFileSync(new URL('examples/dispatch_exit.wasm',release)));
+const research = new WebAssembly.Module(readFileSync(new URL(
+  '../../research/wasm32-unknown-unknown/release/examples/dispatch_exit.wasm',release)));
 const worker = new WebAssembly.Module(readFileSync(new URL('region_worker.wasm',release)));
 const scratch = 0x80100000;
 
@@ -33,7 +35,8 @@ function codeBytes(bytes) {
 
 // Independent event model. The interpreter supplies architectural state,
 // while each test spells out which *shared* dispatch tails should run.
-function counters(mode,adapter,predictions) {
+function counters(mode,adapter,recipe) {
+  const predictions = new Map(recipe.map(([entry,...targets]) => [entry,targets]));
   const seen = new Map();
   return (events,label) => {
     for (const [entry,target] of events) {
@@ -41,6 +44,8 @@ function counters(mode,adapter,predictions) {
       seen.get(entry).push(target);
     }
     const rows = adapter.snapshot();
+    if (mode === 'verify')
+      assert.deepEqual(rows.map(([entry]) => entry),[...predictions.keys()],label);
     const active = rows.filter(row => row[1]);
     assert.equal(active.length,seen.size,label);
     for (const [entry,targets] of seen) {
@@ -55,8 +60,9 @@ function counters(mode,adapter,predictions) {
         if (b !== undefined) assert.equal(second,b,label);
         assert.deepEqual([n1,n2,other],[count(a),count(b),targets.length-count(a)-count(b)],label);
       } else {
-        const hits = count(predictions.get(entry));
-        assert.deepEqual([n1,n2,other],[hits,0,targets.length-hits],label);
+        const [a,b] = predictions.get(entry);
+        const x = count(a), y = count(b);
+        assert.deepEqual([first,n1,second,n2,other],[0,x,0,y,targets.length-x-y],label);
       }
     }
   };
@@ -91,15 +97,19 @@ export async function checkDispatch({core,pc,asm,snapshot,fprf,translate,bigEndi
     }
     groups.push(jobs);
   }
-  const predictions = new Map([[caller,fp],[fp,next],[leaf,next],[remote,next]]);
+  const single = [[caller,fp],[fp,next],[leaf,next],[remote,next]];
+  // Both aliases of the caller resolve to one function locally and to the
+  // same stub remotely. The selected PC must still reach the right entry.
+  // Zero is a valid second prediction, distinct from an unused slot.
+  const paired = [[caller,fp,remote],[fp,caller,next],[leaf,next,0],[remote,next,caller]];
+  const mixed = [paired[0],single[1],paired[2],single[3]];
   const expectedRam = new Uint8Array(core.ram().length);
   let checks = 0, invalidations = 0;
 
-  async function replay(mode,lower) {
-    const recipe = mode === 'train' ? [] : [...predictions];
-    const adapter = bindDispatch(m,mode,compiler,recipe);
+  async function replay(mode,lower,recipe = [],selection = 'all') {
+    const adapter = bindDispatch(m,mode,recipe === paired || recipe === mixed ? research : compiler,recipe,selection);
     const marked = mode === 'train' || mode === 'verify';
-    const observe = marked && counters(mode,adapter,predictions);
+    const observe = marked && counters(mode,adapter,recipe);
     const batch = lower && new BatchPipeline(worker);
     let added = 0;
     const queues = groups.map(jobs => {
@@ -108,6 +118,12 @@ export async function checkDispatch({core,pc,asm,snapshot,fprf,translate,bigEndi
       const before = structuredClone(fragments);
       const patched = adapter.patch(fragments,options);
       assert.deepEqual(fragments,before);
+      const changed = fragments.map(({entry}) => {
+        const row = recipe.find(r => r[0] === entry);
+        return mode === 'train' || mode !== 'control' && !!row &&
+          (selection === 'all' || row.length === (selection === 'single' ? 2 : 3));
+      });
+      assert.deepEqual(patched.map((f,i) => f !== fragments[i]),changed);
       const unit = assembleRegion(patched,options);
       const entries = fragments.flatMap((f,i) => f.entries.map(at => [at,i]));
       assert.deepEqual(unit.entries,entries.sort(([a],[b]) => a-b));
@@ -115,7 +131,7 @@ export async function checkDispatch({core,pc,asm,snapshot,fprf,translate,bigEndi
       const reference = assembleRegion(fragments,options);
       const first = reference.helpers.length+4; // chain, f, inner and stub
       adapter.record(first,new Map(reference.entries.map(([at,i]) => [at,first+i])),codeBytes(unit.bytes));
-      if (mode === 'control') assert.deepEqual(unit.bytes,reference.bytes);
+      if (!changed.includes(true)) assert.deepEqual(unit.bytes,reference.bytes);
       else assert.ok(unit.bytes.length > reference.bytes.length);
       added += unit.bytes.length-reference.bytes.length;
       return () => {
@@ -127,11 +143,12 @@ export async function checkDispatch({core,pc,asm,snapshot,fprf,translate,bigEndi
     if (lower) assert.ok(batch.report().changed > 0);
     const report = await adapter.report();
     assert.deepEqual([report.modules,report.sites,report.skipped,report.added],[2,6,0,added]);
-    assert.deepEqual([report.local,report.external],mode === 'train' ? [0,0] : [3,1]);
+    const counts = mode === 'train' ? [0,0] : recipe === single ? [3,1] : recipe === mixed ? [3,3] : [4,4];
+    assert.deepEqual([report.local,report.external],counts);
     const chainLog = [];
     function run(steps,events,{at = caller,target = fp,lr = next,budget = 32,end = exit,
         msr = 0x2032,trap = false,refuse = false,chains = 0} = {}) {
-      const label = [mode,lower,fprf,checks,at,target,budget].join(' ');
+      const label = [mode,recipe === paired,lower,fprf,checks,at,target,budget].join(' ');
       const input = new Uint32Array(248);
       input.set([scratch,lr+3,12,scratch+8+Number(trap)],5);
       input.set([lr+3,target+3,0,msr],34); // both branch targets must clear the low bits
@@ -176,6 +193,11 @@ export async function checkDispatch({core,pc,asm,snapshot,fprf,translate,bigEndi
       run(7,[[caller,leaf],[leaf,next]],{target:leaf});
       run(5,[[leaf,direct+8]],{at:leaf,lr:direct+8});
       run(3,[[fp,0]],{at:fp,lr:0,end:0}); // zero is a real training key
+      run(3,[[leaf,0]],{at:leaf,lr:0,end:0});
+      // Land at the primary entry, execute the indirect call, then return
+      // through the alternate entry. Both paths publish the same final PC.
+      run(10,[[fp,caller],hit,[fp,next]],{at:fp,lr:caller});
+      run(9,[[remote,caller],hit,[fp,next]],{at:remote,lr:caller,chains:1});
       run(4,[[caller,direct+8]],{target:direct+8});
       run(2,[[caller,fp+4]],{target:fp+4,end:fp+4}); // not a declared entry
       run(2,[[caller,0]],{target:0,end:0});
@@ -183,6 +205,7 @@ export async function checkDispatch({core,pc,asm,snapshot,fprf,translate,bigEndi
       run(4,[],{target:caller,budget:4,end:caller});
       run(2,[],{at:next});
       for (const budget of [1,2]) run(2,[],{budget,end:fp});
+      run(2,[],{target:remote,budget:2,end:remote});
       for (const budget of [3,5]) run(5,[hit],{budget,end:next});
       run(7,[hit,[fp,next]],{budget:6});
       run(2,[hit],{msr:0x32,end:fp,refuse:true});
@@ -195,6 +218,7 @@ export async function checkDispatch({core,pc,asm,snapshot,fprf,translate,bigEndi
       local();
       run(2,[alternate],{target:remote,end:remote});
       run(2,[back],{at:remote,end:next});
+      run(2,[[remote,caller]],{at:remote,lr:caller,end:caller});
       core.setRegionChaining(true);
       distant();
 
@@ -205,6 +229,7 @@ export async function checkDispatch({core,pc,asm,snapshot,fprf,translate,bigEndi
       core.invalidate(fp,4);
       try {
         run(2,[back],{at:remote,end:next});
+        run(2,[[remote,caller]],{at:remote,lr:caller,end:caller});
         for (const late of [false,true]) {
           if (late) queues[0]();
           for (const at of [caller,next,fp]) run(0,[],{at,end:at,refuse:true});
@@ -226,12 +251,28 @@ export async function checkDispatch({core,pc,asm,snapshot,fprf,translate,bigEndi
   }
 
   for (const lower of [false,true]) {
-    const reference = await replay('control',lower);
-    for (const mode of ['train','verify','timing']) {
-      const {chainLog,report} = await replay(mode,lower);
-      assert.deepEqual(chainLog,reference.chainLog,mode);
-      assert.equal(report.roster,reference.report.roster);
-      if (mode !== 'train') assert.equal(report.candidate,reference.report.candidate);
+    const training = await replay('train',lower);
+    for (const recipe of [single,paired,mixed]) {
+      const reference = await replay('control',lower,recipe);
+      assert.deepEqual(reference.chainLog,training.chainLog);
+      assert.equal(reference.report.roster,training.report.roster);
+      for (const mode of ['verify','timing']) {
+        const {chainLog,report} = await replay(mode,lower,recipe);
+        assert.deepEqual(chainLog,reference.chainLog,mode);
+        assert.equal(report.roster,reference.report.roster);
+        assert.equal(report.candidate,reference.report.candidate);
+        if (mode === 'timing' && recipe === mixed) {
+          assert.equal(report.installed,report.candidate);
+          assert.equal(report.added,reference.report.growth.all);
+        }
+      }
+      if (recipe === mixed) for (const selection of ['single','double']) {
+        const {chainLog,report} = await replay('timing',lower,recipe,selection);
+        assert.deepEqual(chainLog,reference.chainLog);
+        assert.equal(report.added,reference.report.growth[selection]);
+        assert.equal(report.installed,reference.report.subsets[selection]);
+        assert.equal(report.candidate,reference.report.candidate);
+      }
     }
   }
   console.log('Dolphin dispatch comparisons',{fprf,checks,invalidations});
