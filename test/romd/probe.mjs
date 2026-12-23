@@ -5,7 +5,8 @@ function requireCheck(ok) {
   if (!ok) throw Error('Invalid qualification probe');
 }
 
-export async function installProbe(page,playerOrigin,version,files,prefix,names,transform) {
+export async function installProbe(page,playerOrigin,version,files,prefix,names,transform,
+    {sharedModule} = {}) {
   const port = Number(process.env.ROMD_IMAGE_PORT);
   requireCheck(/^http:\/\/localhost:\d+$/.test(playerOrigin) &&
     new URL(playerOrigin).origin === playerOrigin && +new URL(playerOrigin).port >= 1024 &&
@@ -21,19 +22,26 @@ export async function installProbe(page,playerOrigin,version,files,prefix,names,
     const bytes = Buffer.from(await response.arrayBuffer());
     requireCheck(Object.hasOwn(files,prefix+name) &&
       createHash('sha256').update(bytes).digest('hex') === files[prefix+name]);
-    assets.push({name,url:playerOrigin+path,bytes});
+    // A module imported by both the page and a dedicated worker must
+    // retain the image's isolation headers on both responses.
+    const headers = {'cache-control':'no-store'};
+    for (const [key,value] of response.headers)
+      if (key.startsWith('cross-origin-') || key === 'content-security-policy' ||
+          key === 'x-content-type-options') headers[key] = value;
+    assets.push({name,url:playerOrigin+path,bytes,headers});
   }
-  for (const {name,url,bytes} of assets) {
+  for (const {name,url,bytes,headers} of assets) {
     const body = transform(name,bytes.toString());
-    let used = false;
-    await page.route(url,async route => {
-      if (used || route.request().url() !== url || route.request().method() !== 'GET') {
+    const shared = name === sharedModule;
+    if (shared) ++session.remaining;
+    let left = shared ? 2 : 1;
+    await (shared ? page.context() : page).route(url,async route => {
+      if (!left || route.request().url() !== url || route.request().method() !== 'GET') {
         session.failed = true;
         return route.abort();
       }
-      used = true;
-      await route.fulfill({status:200,contentType:'text/javascript',
-        headers:{'cache-control':'no-store'},body});
+      --left;
+      await route.fulfill({status:200,contentType:'text/javascript',headers,body});
       --session.remaining;
     });
   }

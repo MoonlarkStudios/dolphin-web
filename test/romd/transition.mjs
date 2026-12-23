@@ -53,14 +53,14 @@ export function beginTransition(count) {
     sample();
     timers = window.transitionRefill('transition', sample);
     timeout = setTimeout(close, 45_000);
-    window.finishTransition = (end, intervals) => {
+    window.finishTransition = (end, intervals, steering) => {
       let scanouts, events;
       try {
         scanouts = vi.finish();
         sample();
         if (overflow || clock !== core.AL.currentCtx.audioCtx) throw Error('Interrupted trace');
       } finally { events = close(); }
-      return {samples,scanouts,events,end,intervals:intervals.map(({at,end}) => ({at,end}))};
+      return {samples,scanouts,events,end,steering,intervals:intervals.map(({at,end}) => ({at,end}))};
     };
   } catch (error) {
     close();
@@ -109,9 +109,32 @@ function audioBounds(gap,samples,origin,frames) {
     timers:gap.timers,emptyTimers:gap.emptyTimers,polls:gap.polls,submissions:gap.submissions};
 }
 
+// Match frameCoverage's first longest interval, including both window edges.
+// Keep the original timestamps for trace alignment. An edge or an unknown
+// tag does not establish a complete hold between two fresh submissions.
+function freshInterval(display) {
+  const summary = summarizePresentation(display,{extended:true});
+  let from = display.from, anchored = false, longest;
+  function close(to,complete) {
+    if (!longest || to-from > longest.to-longest.from)
+      longest = {from,to,complete:anchored && complete};
+    from = to;
+    anchored = true;
+  }
+  for (const {kind,at} of display.frames) {
+    if (at < display.from || at > display.to) continue;
+    if (kind === 'new') close(at,true);
+    if (kind === 'unknown') anchored = false;
+  }
+  close(display.to,false);
+  check(round(longest.from-display.from) === summary.longestStartMs &&
+    round(longest.to-longest.from) === summary.longestMs);
+  return longest;
+}
+
 // Only derived durations, relative offsets and counters leave the runner.
 export function transitionReport(trace,display,onGap) {
-  const {scanouts,events,samples,end,intervals} = trace ?? {};
+  const {scanouts,events,samples,end,intervals,steering} = trace ?? {};
   check(Array.isArray(samples) && samples.length >= 3 && samples.length <= 4096);
   for (const [i,s] of samples.entries()) {
     check([s.from,s.to,s.audio].every(Number.isFinite) && s.to >= s.from &&
@@ -140,24 +163,31 @@ export function transitionReport(trace,display,onGap) {
     longest = {a,b,ms};
   }
   const {a,b,ms} = longest;
+  const {deadline,before,after} = steering ?? {};
+  check([deadline,before,after].every(Number.isFinite) && display.from <= deadline && deadline <= before &&
+    scanouts.from <= before && before <= after && after <= scanouts.to);
+  const priorVi = fields.findLast(f => f.at < before)?.vi ?? null;
+  const nextVi = fields.find(f => f.at > after)?.vi ?? null;
   const inner = samples.filter(s => s.from > a.at && s.to < b.at);
   const older = samples.findLast(s => s.to < a.at);
   const newer = samples.find(s => s.from > b.at);
   const submitted = display.frames.filter(f => a.at <= f.at && f.at < b.at);
-  const pictures = summarizePresentation(display,{extended:true});
-  const freshStart = display.from + pictures.longestStartMs;
-  const overlap = Math.min(b.at,freshStart+pictures.longestMs) - Math.max(a.at,freshStart);
+  const fresh = freshInterval(display);
+  const overlap = Math.min(b.at,fresh.to) - Math.max(a.at,fresh.from);
   const gap = largestAudioGap(events,intervals,start,end);
   const audio = summarizeRefillTrace(events,intervals,start,start,end).gameplay;
-  onGap?.({from:a.at,to:b.at});
+  onGap?.({from:a.at,to:b.at,fresh:fresh.complete ? {from:fresh.from,to:fresh.to} : null});
   return {fields:fields.length,stalls:stalls.length,stallMs:round(stalls.reduce((v,t) => v+t,0)),
     viFromMs:round(scanouts.from-display.from),viToMs:round(scanouts.to-display.from),
     longestOverlapMs:round(Math.max(0,overlap)),
+    steering:{deadlineMs:round(deadline-display.from),beforeMs:round(before-display.from),
+      afterMs:round(after-display.from),priorVi,nextVi},
     longestVi:{startMs:round(a.at-display.from),durationMs:round(ms),
       guestMs:round((b.ticks-a.ticks)/486000),fresh:submitted.filter(f => f.kind === 'new').length,
       repeats:submitted.filter(f => f.kind === 'repeat').length,
       overlappingTasks:display.tasks?.filter(t => t.at < b.at && t.at+t.ms > a.at).length ?? null,
       workInside:work(inner[0],inner.at(-1)),workIncludingEdges:work(older,newer)},
-    longestFresh:{startMs:pictures.longestStartMs,durationMs:pictures.longestMs},
+    longestFresh:{startMs:round(fresh.from-display.from),durationMs:round(fresh.to-fresh.from),
+      complete:fresh.complete},
     largestGap:audioBounds(gap,samples,display.from,events.frames),audio};
 }

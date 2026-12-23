@@ -233,6 +233,35 @@ test('the region result shares the first playback fence and never leaks into a l
   assert.equal(fences, 2);
 });
 
+test('transition brackets both axis writes at 65 seconds without changing input or adding a fence',async () => {
+  const {win,page,c} = session({windows:4});
+  const origin = 1_700_000_000_000;
+  page.performance.timeOrigin = origin;
+  await win.enduranceWindow(0);
+  await win.enduranceWindow(1);
+  const manager = win.EJS_emulator.gameManager;
+  const {simulateInput} = manager, {now} = page.performance;
+  let delay = 0, fences = 0;
+  const inputs = [];
+  c._DolphinWeb_SyncField = () => ++fences;
+  page.performance.now = () => now() + (now() >= 65000 ? 2 + delay : 0);
+  manager.simulateInput = (port,axis,value) => {
+    inputs.push([axis,value]);
+    if (now() === 65000) ++delay;
+    simulateInput(port,axis,value);
+  };
+  win.finishTransition = (end,intervals,steering) => {
+    delete win.finishTransition;
+    return steering;
+  };
+  const row = await win.enduranceWindow(2);
+  assert.deepEqual(structuredClone(row.transition),{
+    deadline:origin+65000,before:origin+65002,after:origin+65004});
+  assert.equal(fences,1);
+  assert.deepEqual(inputs,[[16,0],[17,0],[16,0],[17,32767],[16,0],[17,0],[16,32767],[17,0]]);
+  assert.equal((await win.enduranceWindow(3)).transition,undefined);
+});
+
 test('restore trace sees expired buffers before pruning and ends at the first boundary', async () => {
   const calls = [];
   const s = session({windows:2, armAudio(win, schedule) {

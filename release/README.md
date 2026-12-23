@@ -80,6 +80,106 @@ directory when repeating. To verify a finished rebuild separately, run
 python3 -B release/source_kit.py --pin "$pin" verify "$work/rebuild"
 ```
 
+## Check the candidate on a hosted runner
+
+[candidate.json](candidate.json) records the exact commit and digests of
+the player being qualified. The [Candidate workflow](../.github/workflows/candidate.yml)
+builds that commit on a GitHub runner and requires the same manifest
+and archive. Ordinary pull request builds use a merge commit. The
+player embeds its commit, so their digests always differ from the pin.
+Keep the recorded commit reachable from a branch or tag. The workflow
+uploads no binaries. A match does not replace the distribution review.
+
+## Run the upgrade suite after verifying the player
+
+Preserve the verified archive, manifest and link map before building
+test targets. The production rebuild omits the standalone upstream
+pair under `dist/` and the guest profile used by the dispatch tests.
+Stage them in the reconstructed checkout after the production graph
+and player have passed verification. Use absolute paths for `work`
+and the same SDK directory as the rebuild.
+
+```sh
+(
+  set -eo pipefail
+  cd "$work/rebuild/integration"
+  export DOLPHIN_SOURCE="$PWD/vendor/wasm-dolphin"
+  export CARGO_HOME="$work/rebuild/cargo-home" CARGO_NET_OFFLINE=true
+  DOLPHIN_BUILD="$DOLPHIN_SOURCE/build/repro/linux-x64/core" npm run build
+  npm run build:guest-profile
+  npm run check:upgrade
+)
+```
+
+Keep the profile binaries private. To repeat the production build,
+start with a fresh destination and the original source kit.
+
+## Draft corresponding source after a compiler update
+
+Start with the previously published source archive and its trusted ROMD
+pin. Supply a second ROMD pin for the new, independently rebuilt player.
+Keep the two files distinct. The local repository must contain the
+new integration commit. Run from the Dolphin Web root.
+
+```sh
+umask 077
+mkdir "$work/draft"
+python3 -B release/draft.py --previous-pin "$previous_pin" \
+  --previous-archive "$previous_source" --pin "$pin" \
+  --build "$work/rebuild" --output "$work/draft"
+```
+
+The tool checks the old source archive and the complete new player against
+their pins. It reads tracked files from the new Git commit and uses the
+prior archive's upstream sources, notices and recipient build scripts.
+It regenerates the source digests, checkout revision, embedded pin and
+notice references. The archive contains no private Git packs. Its internal
+pin omits the digest of the enclosing source archive.
+
+Review the printed file list and the actual diff. By default the tool
+checks each notice file and the original inputs in the supplied source
+subset. To check the remaining inputs, include the following arguments
+in the draft invocation, using independently obtained, trusted copies.
+
+```sh
+--notice-inputs "$checkout" "$HOME/.rustup/toolchains" "$npm_archives" "$lgpl_copy"
+```
+
+The [comparison](notice_inputs.py) needs the matching vendor trees
+and Emscripten SDK in the checkout, Rust documentation for both
+toolchains, the matching LGPL 2.1 text and the five Font Awesome
+npm archives named in the icon inventory. Include the reference
+package `@iconify-json/fa@1.2.0` as `fa-1.2.0.tgz` in the same
+directory for the cache manager comparison. Store each scoped npm package as
+`<unscoped-name>-<version>.tgz`. Nothing is installed. The comparison
+checks the complete original files, including lines outside the
+distributed excerpts. For each exact icon reference it checks the package
+digest, license text, member digest and path bytes. It compares all
+20 inline SVGs in order against the independently rebuilt player.
+For the translated database shape it verifies the reference archive
+and path digests, then compares all 54 moves and segments after the
+128-unit horizontal shift. Both paths must close every subpath.
+The geometry package is counted separately from the notice archives.
+Keep the resulting counts and `iconReviewRequired` list. Byte matches
+do not establish authorship or redistribution rights. A translated
+geometry reference still requires separate review. Missing inputs or
+unexpected differences stop this check before the archive is written.
+The option leaves the recipient archive unchanged.
+
+Only the version may change
+in the player packaging script. Updating dependencies,
+source selection, toolchains, notice inputs, recipient scripts or the
+package layout requires a new inventory review. This procedure allows
+only a narrow set of compiler, harness and maintainer source changes.
+The region assembler patch requires the original source from the previous
+archive and the exact reviewed patch and two staging scripts listed in
+`draft.py`. A change to any of those bytes requires a fresh review.
+Even within that set, verify any new credits, linked code and generated
+assets. Reproduce the archive in a second directory and compare the bytes.
+Verify the checksums and follow the enclosed README from a fresh environment
+when the pinned commit is available. A local draft cannot establish that
+recipients can fetch it or that the release has distribution approval.
+
 ## Distribution review
 
 This is private build material. It includes Git commit metadata such as

@@ -8,6 +8,7 @@ import { fixture } from './build-fixture.mjs';
 import './game-settings-audit.mjs';
 import './restore-cleanup.mjs';
 import './replay-qualification.mjs';
+import './region-assembly.mjs';
 import { checkLinkedSettings } from './linked-settings.mjs';
 
 test('both linked players embed the reviewed Dolphin profile set', () => {

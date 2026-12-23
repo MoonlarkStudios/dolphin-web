@@ -42,7 +42,7 @@ ${offset}--- a/${name}
 +after
 `);
   }
-  const stage = group => spawnSync('python3', ['-B', 'scripts/stage_sources.py', group], {cwd, env, encoding:'utf8'});
+  const stage = (...args) => spawnSync('python3', ['-B', 'scripts/stage_sources.py', ...args], {cwd, env, encoding:'utf8'});
   return {out, inputs, patches, stage};
 }
 
@@ -79,6 +79,27 @@ test('source checks write nothing and native and browser patches only publish th
   writeFileSync(join(out, 'replay-base.js'), 'previous build');
   assert.match(stage('verify').stderr, /Stale staged file replay-base.js/);
   assert.equal(readFileSync(join(out, 'replay-base.js'), 'utf8'), 'previous build');
+});
+
+test('a single group member is reconstructed without using staged files', t => {
+  const {out, inputs, stage} = fixture(t);
+  const file = 'aot-region-module.js';
+  const emit = name => stage('replay','--emit',name);
+  assert.equal(emit(file).stdout,'after\n');
+  assert.equal(existsSync(out),false);
+  for (const name of ['../'+file,'openal.c','no-file.js']) {
+    const result = emit(name);
+    assert.notEqual(result.status,0);
+    assert.equal(result.stdout,'');
+  }
+  mkdirSync(out);
+  writeFileSync(join(out,file),'previous');
+  assert.equal(emit(file).stdout,'after\n');
+  writeFileSync(inputs[file],'drift');
+  const failed = emit(file);
+  assert.match(failed.stderr,/Unexpected source.*aot-region-module/);
+  assert.equal(failed.stdout,'');
+  assert.equal(readFileSync(join(out,file),'utf8'),'previous');
 });
 
 test('source drift outside the patched expression blocks the entire group', t => {

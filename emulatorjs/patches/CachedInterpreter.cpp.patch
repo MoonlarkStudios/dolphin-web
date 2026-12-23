@@ -541,6 +541,29 @@
 +#endif
  }
 
+@@ -3245,4 +3504,22 @@
+ void EmitSystemCall(std::vector<u8>& body, const PPCAnalyst::CodeOp& op, u32 downcount);
+
++// Direct mfspr/mtspr omit the interpreter. Only XER, LR and CTR in this
++// direct subset are available in user mode. Time-base reads use the helper.
++// Check the live MSR at the access, after any preceding fault or side effect.
++void EmitSprPrivilegeCheck(std::vector<u8>& body, const WasmStateLayout& layout,
++                           const PPCAnalyst::CodeOp& op, u32 downcount, u32 index)
++{
++  if (index == SPR_XER || index == SPR_LR || index == SPR_CTR)
++    return;
++
++  EmitStateLoadU32(body, layout.msr_offset);
++  EmitI32Const(body, 1u << 14);  // MSR.PR
++  body.push_back(0x71);          // i32.and
++  body.push_back(0x04);          // if
++  body.push_back(0x40);
++  EmitSystemCall(body, op, downcount);  // Program exception halts before the direct access.
++  body.push_back(0x0b);
++}
++
+ void EmitMfmsr(std::vector<u8>& body, const WasmStateLayout& layout, const PPCAnalyst::CodeOp& op,
+                u32 downcount)
 @@ -3349,9 +3608,41 @@
    EmitLocalSet(body, 2);
 
@@ -719,6 +742,24 @@
 +  EmitIsMem1AddressForSize(body, layout, inst.W ? sizeof(u32) : sizeof(u64), store);
    body.push_back(0x71);
  }
+@@ -7593,7 +7946,8 @@
+       if (spr_index != SPR_XER && !IsDirectSimpleMfspr(spr_index))
+       {
+         EmitSystemCall(body, op, downcount);
+         return true;
+       }
++      EmitSprPrivilegeCheck(body, layout, op, downcount, spr_index);
+       EmitStateStoreU32Prefix(body);
+       if (spr_index == SPR_XER)
+@@ -7609,7 +7963,8 @@
+       if (spr_index != SPR_XER && !IsDirectSimpleMtspr(spr_index))
+       {
+         EmitSystemCall(body, op, downcount);
+         return true;
+       }
++      EmitSprPrivilegeCheck(body, layout, op, downcount, spr_index);
+       EmitStateLoadU32(body, GprOffset(layout, inst.RD));
+       EmitLocalSet(body, 3);
 @@ -8538,4 +8873,25 @@
  bool RegionInterpretsInline(const PPCAnalyst::CodeOp& op);
 
@@ -2038,7 +2079,7 @@
  // blocks with FPU ops checked at the head. 37 (0196): the four per-game
  // call imports are gone (a bl to those addresses is an ordinary call).
 -constexpr u32 AOT_COMPILER_VERSION = 37;
-+constexpr u32 AOT_COMPILER_VERSION = 37 | (1u << 23) | (1u << 22);  // GP32 and analyzer stats.
++constexpr u32 AOT_COMPILER_VERSION = 38 | (1u << 23) | (1u << 22);  // SPR checks, GP32 and stats.
  constexpr u32 AOT_MAX_FRAGMENT_BYTES = 1u << 20;
  thread_local std::vector<u32> t_aot_out;
 @@ -15945,4 +16934,21 @@

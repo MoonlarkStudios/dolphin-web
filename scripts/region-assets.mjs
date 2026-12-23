@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {read} from './host-sources.mjs';
 
@@ -43,7 +44,10 @@ export function regionAssets() {
   for (const name of [...planner, 'aot-cache.js', 'aot-assembler-worker.js', 'aot-compiler-worker.js', 'dol.js', 'incremental-sha256.js',
     'jit-cache-identity.js', 'prebuilt-jit-cache-format.js', 'remote-disc.js', 'wasm-feature-probe.js']) {
     if (!/^[a-z0-9-]+\.js$/.test(name)) throw Error('Invalid planner dependency');
-    const bytes = read('src/' + name);
+    // Reconstruct the assembler independently when checking the bundle.
+    // Never use the staged file as its own expected value.
+    const bytes = name === 'aot-region-module.js' ?
+      execFileSync('python3', ['-B','scripts/stage_sources.py','replay','--emit',name]) : read('src/' + name);
     assets.set('devices/' + name, name === 'aot-orchestrator.js' ? withDirectCapture(bytes) : bytes);
   }
   return assets;

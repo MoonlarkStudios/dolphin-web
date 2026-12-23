@@ -4,27 +4,28 @@
 const maxBytes = 262144;
 
 function checkWindow(job, length) {
-  const {buffer, ptr, sites, order} = job;
-  const end = ptr + length, limit = sites + 4 * order.length;
+  const {buffer, ptr, sites, relocs} = job;
+  const end = ptr + length, limit = sites + 4 * relocs.length;
   if (ptr <= 0 || sites <= 0 || sites % 4 || end > buffer.byteLength ||
-      limit > buffer.byteLength || (order.length && sites < end && ptr < limit))
+      limit > buffer.byteLength || (relocs.length && sites < end && ptr < limit))
     throw Error('Invalid compiler buffers');
 }
 
 function read(job, ptr, sites) {
-  if (!job || job.order) throw Error('Unexpected compiler read');
+  if (!job || job.ptr) throw Error('Unexpected compiler read');
   const {code, relocs, buffer} = job;
-  const order = Array.from(relocs.keys()).sort((a,b) => relocs[a].offset - relocs[b].offset);
+  const order = job.sorted ? null :
+    Array.from(relocs.keys()).sort((a,b) => relocs[a].offset - relocs[b].offset);
   Object.assign(job,{ptr,sites,order});
   checkWindow(job,code.length);
   new Uint8Array(buffer,ptr,code.length).set(code);
-  const offsets = new Uint32Array(buffer,sites,order.length);
-  for (let i = 0; i < order.length; ++i) offsets[i] = relocs[order[i]].offset;
+  const offsets = new Uint32Array(buffer,sites,relocs.length);
+  for (let i = 0; i < relocs.length; ++i) offsets[i] = relocs[order ? order[i] : i].offset;
 }
 
 function publish(job, ptr, length, sites, loads, adds, probe, branches, guards, tables,
   forwarded, repeats, carried, words, edges, escapes, swaps) {
-  if (!job?.order || ptr !== job.ptr || sites !== job.sites || length <= 0 ||
+  if (!job?.ptr || ptr !== job.ptr || sites !== job.sites || length <= 0 ||
       probe <= 0 || probe >= length || forwarded || words || edges || escapes || swaps)
     throw Error('Invalid compiler publication');
   checkWindow(job,length);
@@ -46,10 +47,10 @@ function publish(job, ptr, length, sites, loads, adds, probe, branches, guards, 
     throw Error('Invalid compiler instruction');
 
   // Each pass only inserts or only deletes. Duplicates must move together.
-  const offsets = new Uint32Array(buffer,sites,order.length);
+  const offsets = new Uint32Array(buffer,sites,relocs.length);
   let prior = -1, last = -1, shift = 0;
-  for (let i = 0; i < order.length; ++i) {
-    const original = relocs[order[i]].offset;
+  for (let i = 0; i < relocs.length; ++i) {
+    const original = relocs[order ? order[i] : i].offset;
     const from = previous ? previous[i] : original;
     const to = offsets[i], delta = repeats ? to - from : from - to;
     if (to >= length || bytes[to] !== code[original] || delta < shift ||
@@ -79,18 +80,27 @@ export function createBatch(module) {
   return fragment => {
     const {code,relocs} = fragment;
     if (retired || job || !(code instanceof Uint8Array) || !code.length || code.length > maxBytes ||
-        !Array.isArray(relocs) || relocs.length > 16384 || relocs.some(r =>
-          !Number.isInteger(r?.offset) || r.offset < 0 || r.offset >= code.length)) return fragment;
-    job = {buffer,code,relocs,output:code,mask:0,next:0};
+        !Array.isArray(relocs) || relocs.length > 16384) return fragment;
+    // Dolphin usually emits sites in address order. Only build a permutation
+    // on an inversion. Equal offsets keep their original relative order.
+    let sorted = true, last = -1;
+    for (let i = 0; i < relocs.length; ++i) {
+      const offset = relocs[i]?.offset;
+      if (!Number.isInteger(offset) || offset < 0 || offset >= code.length) return fragment;
+      if (offset < last) sorted = false;
+      last = offset;
+    }
+    job = {buffer,code,relocs,sorted,output:code,mask:0,next:0};
     try {
       const mask = batch(code.length,relocs.length);
-      if (!job.order || memory.buffer !== buffer || mask !== job.mask)
+      if (!job.ptr || memory.buffer !== buffer || mask !== job.mask)
         throw Error('Incomplete region rewrite');
       if (!mask) return fragment;
       const moved = new Array(relocs.length);
-      job.order.forEach((index,i) => {
+      for (let i = 0; i < relocs.length; ++i) {
+        const index = job.order ? job.order[i] : i;
         moved[index] = {...relocs[index],offset:job.previous[i]};
-      });
+      }
       return {...fragment,code:job.output,relocs:moved};
     } catch (error) {
       retired = true;

@@ -38,11 +38,13 @@ const MAX_INPUT: usize = MAX_SLOTS * BYTES_PER_SLOT;
 // a four-byte FP predicate, a two-byte branch and one end each.
 const GROWTH: usize = 64 * 18;
 
-const GUARDS: Pass = Pass::Compact(region_lowering::lower_guards);
-const REGISTERS: Pass = Pass::Compact(region_lowering::lower);
-const BRANCHES: Pass = Pass::Compact(region_lowering::lower_branches);
-const REPEAT: Pass = Pass::Expand(region_lowering::lower_repeat);
-const TABLES: Pass = Pass::Compact(region_lowering::lower_tables);
+enum Pass {
+    Guards,
+    Registers,
+    Branches,
+    Repeat,
+    Tables,
+}
 
 /// Read once and publish each changed stage synchronously at the same
 /// addresses. Bits 0 through 4 indicate guards, registers, branches,
@@ -50,32 +52,16 @@ const TABLES: Pass = Pass::Compact(region_lowering::lower_tables);
 // SAFETY: This standalone module defines the Wasm export exactly once.
 #[unsafe(no_mangle)]
 pub extern "C" fn batch_v1(code_length: usize, relocation_count: usize) -> u32 {
-    run(
-        code_length,
-        relocation_count,
-        &[GUARDS, REGISTERS, BRANCHES, REPEAT, TABLES],
-    )
-}
-
-type Compact = fn(&mut [u8], &mut [u32], &mut [u8]) -> Option<region_lowering::Summary>;
-type Expand = fn(&[u8], &mut [u32], &mut [u8]) -> Option<region_lowering::Summary>;
-
-enum Pass {
-    Compact(Compact),
-    Expand(Expand),
-}
-
-fn run(code_length: usize, relocation_count: usize, passes: &[Pass]) -> u32 {
     if code_length == 0 {
         return 0;
     }
     let slots = code_length.div_ceil(BYTES_PER_SLOT).max(relocation_count);
     if slots <= 256 {
-        lower::<256, { 4096 + GROWTH }>(code_length, relocation_count, passes)
+        lower::<256, { 4096 + GROWTH }>(code_length, relocation_count)
     } else if slots <= 2048 {
-        lower::<2048, { 32768 + GROWTH }>(code_length, relocation_count, passes)
+        lower::<2048, { 32768 + GROWTH }>(code_length, relocation_count)
     } else if slots <= MAX_SLOTS {
-        lower::<MAX_SLOTS, { MAX_INPUT + GROWTH }>(code_length, relocation_count, passes)
+        lower::<MAX_SLOTS, { MAX_INPUT + GROWTH }>(code_length, relocation_count)
     } else {
         0
     }
@@ -86,7 +72,6 @@ fn run(code_length: usize, relocation_count: usize, passes: &[Pass]) -> u32 {
 fn lower<const SLOTS: usize, const CAPACITY: usize>(
     code_length: usize,
     relocation_count: usize,
-    passes: &[Pass],
 ) -> u32 {
     let mut storage = [0; CAPACITY];
     let mut relocations = [0; SLOTS];
@@ -95,36 +80,43 @@ fn lower<const SLOTS: usize, const CAPACITY: usize>(
     // SAFETY: Both nonoverlapping slices are live for the synchronous copy.
     // The host writes exactly the requested byte and u32 counts into them.
     unsafe { read(code.as_mut_ptr(), offsets.as_mut_ptr()) };
-    apply(
-        passes,
-        &mut storage,
-        code_length,
-        offsets,
-        &mut [0; CAPACITY],
-    )
+    apply(&mut storage, code_length, offsets, &mut [0; CAPACITY])
 }
 
-fn apply(
-    passes: &[Pass],
-    storage: &mut [u8],
-    mut length: usize,
-    offsets: &mut [u32],
-    scratch: &mut [u8],
-) -> u32 {
+fn apply(storage: &mut [u8], mut length: usize, offsets: &mut [u32], scratch: &mut [u8]) -> u32 {
+    use Pass::{Branches, Guards, Registers, Repeat, Tables};
     let mut changed = 0;
-    for (index, pass) in passes.iter().enumerate() {
+    let mut skip_repeat = false;
+    for (index, pass) in [Guards, Registers, Branches, Repeat, Tables]
+        .into_iter()
+        .enumerate()
+    {
         // Repeat can cross a storage tier. Preserve the standalone input
         // limit for tables even when the current buffer has room.
         if length > MAX_INPUT {
             break;
         }
         let code = &mut storage[..length];
+        // A negative proof applies only to the immediate next pass.
+        let skip = core::mem::take(&mut skip_repeat);
         // Compact passes clear their own bitmap and commit in place.
         // An expansion may leave partial output on refusal. Only a complete
         // result can replace the current body. Both preserve sites on refusal.
         let result = match pass {
-            Pass::Compact(compact) => compact(code, offsets, scratch),
-            Pass::Expand(expand) => expand(code, offsets, scratch),
+            Guards => region_lowering::lower_guards(code, offsets, scratch),
+            Registers => region_lowering::lower(code, offsets, scratch),
+            Branches => {
+                let Some(scan) =
+                    region_lowering::lower_branches_before_repeat(code, offsets, scratch)
+                else {
+                    continue; // An incomplete scan cannot rule out a self-edge.
+                };
+                skip_repeat = !scan.may_repeat;
+                scan.summary
+            }
+            Repeat if skip => continue,
+            Repeat => region_lowering::lower_repeat(code, offsets, scratch),
+            Tables => region_lowering::lower_tables(code, offsets, scratch),
         };
         let Some(summary) = result else {
             continue;
@@ -133,7 +125,7 @@ fn apply(
         let Some(output) = storage.get_mut(..length) else {
             return 0;
         };
-        if matches!(pass, Pass::Expand(_)) {
+        if matches!(pass, Repeat) {
             output.copy_from_slice(&scratch[..length]);
         }
         send(output, offsets, summary);

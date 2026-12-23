@@ -7,7 +7,37 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {core,digest} from '../../scripts/player-package.mjs';
 import {packageCore} from '../../scripts/release-frontend.mjs';
-import {linkSymbols,workerLookup} from './transition-cpu.mjs';
+import {compilerWindow} from '../restore-compiler.mjs';
+import {linkSymbols,transitionCompilation,workerLookup} from './transition-cpu.mjs';
+
+test('one worker trace measures lazy compilation over the full fresh hold and peak VI separately',() => {
+  const start = 1_700_000_000_000, anchors = {start,finish:start+200};
+  const marks = ['start','finish'].map((key,i) => ({
+    name:'dolphin.transition.'+key,pid:8,tid:9,ts:10_000+i*200_000}));
+  const trace = compilerWindow({pid:8,tid:7});
+  trace.collect({value:[[5,30],[15,20],[100,129],[133,139],[1,200,9]].map(([a,b,tid=7]) =>
+    ({pid:8,tid,cat:'v8.wasm',ph:'X',name:'wasm.CompileLazy',ts:10_000+1000*a,dur:1000*(b-a)}))});
+  const bounds = {from:start+20,to:start+120,fresh:{from:start+10,to:start+135}};
+  const measure = () => transitionCompilation(trace,marks,anchors,bounds,(a,b) => (b-a)/1000);
+  const row = measure();
+  assert.equal(row.scheduler,100);
+  assert.equal(row.compilation.lazyWallMs,30);
+  assert.equal(row.compilation.lazy.crossing,2);
+  assert.equal(row.freshCompilation.lazyWallMs,51);
+  assert.equal(row.freshCompilation.lazyOverlaps,1);
+  assert.equal(row.freshCompilation.lazy.completed,2);
+  assert.equal(row.freshCompilation.lazy.crossing,2);
+  assert.equal(row.freshCompilation.coverage.lazy,4);
+  assert.equal(row.freshCompilation.lazy.cpuMs,null);
+  assert.ok(!JSON.stringify(row).includes(String(start)));
+  bounds.fresh = {from:start+130,to:start+190};
+  assert.equal(measure().freshCompilation.lazyWallMs,6);
+  bounds.fresh.from = start-1;
+  assert.throws(measure,/transition clocks/);
+  bounds.fresh = null;
+  assert.equal(measure().freshCompilation,null);
+  assert.equal(measure().compilation.lazyWallMs,30);
+});
 
 test('worker discovery requires one exact match and drains before detaching',async () => {
   for (const mode of ['unique','lost','duplicate','missing','invalid']) {

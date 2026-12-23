@@ -25,6 +25,16 @@ export function linkSymbols(directory,files,expectedMap) {
   return {symbols:parseGuestSymbols(map.toString()),mapDigest:expectedMap};
 }
 
+// Use the same worker and capture for both intervals. The longest VI and
+// longest fresh hold can overlap, be disjoint or trade places across runs.
+// Never add these totals or estimate a full interval from a clipped hold.
+export function transitionCompilation(compiler,marks,anchors,bounds,work) {
+  const {begin,end,driftMs} = transitionClock(marks,anchors,bounds);
+  const fresh = bounds.fresh === null ? null : transitionClock(marks,anchors,bounds.fresh);
+  return {driftMs,scheduler:work(begin,end),compilation:compiler.interval(begin,end),
+    freshCompilation:fresh && compiler.interval(fresh.begin,fresh.end)};
+}
+
 // Discover the active worker before restore. Keep discovery and teardown
 // outside all four windows so they never extend a steering input.
 export async function sampleTransition(frame,link,capture,identify,compile) {
@@ -73,11 +83,8 @@ export async function sampleTransition(frame,link,capture,identify,compile) {
     stage = 'worker profile alignment';
     if (!bounds) throw Error('Missing transition profile interval');
     const work = scheduler && ((a,b) => scheduler.report({...worker,ts:a},{...worker,ts:b}));
-    if (compiler) {
-      const {begin,end,driftMs} = transitionClock(marks,{start,finish},bounds);
-      return {mapDigest:link.mapDigest,driftMs,scheduler:work(begin,end),
-        compilation:compiler.interval(begin,end)};
-    }
+    if (compiler) return {mapDigest:link.mapDigest,
+      ...transitionCompilation(compiler,marks,{start,finish},bounds,work)};
     return {mapDigest:link.mapDigest,...transitionSamples(cpu,marks,{start,finish},bounds,work)};
   } catch {
     throw Error('ROMD qualification failed at ' + stage);

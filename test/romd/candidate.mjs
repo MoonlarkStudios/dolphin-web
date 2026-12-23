@@ -6,12 +6,20 @@ import {readFileSync,realpathSync,lstatSync,mkdirSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {chromium} from 'playwright';
 import {chromiumOptions,requireHardware} from '../chromium.mjs';
-import {openRomd,checkUnavailable,switchPlan} from './session.mjs';
-import {beginResumeAudio,observePlayback,playback,windowCount} from './playback.mjs';
+import {openRomd,checkNes,checkUnavailable,switchPlan} from './session.mjs';
+import {interruptManifest} from './manifest-retry.mjs';
+import {interruptDiscovery} from './discovery-retry.mjs';
+import {beginResumeAudio,captureAtRestore,observePlayback,playback,windowCount} from './playback.mjs';
 import {failureSignal} from '../endurance.mjs';
 import {installExecutionMarkers,readExecutionMarkers} from './execution.mjs';
 import {installProbe} from './probe.mjs';
+import {installPacing,pacingExposure,verifyPacingSample} from './pacing.mjs';
+import {batchSource,verifyBatchStages} from './batch-slicing.mjs';
+import {warmupEvidence,warmupSource} from './delayed-warmup.mjs';
 import {verifiedReport} from './diagnostics.mjs';
+import {clearGameCache,launchTraffic,verifyDelivery} from './traffic.mjs';
+import {workerFiles,workerSource,verifyWorker} from './worker-rewrite.mjs';
+import {imagePin,playerEntry,readImagePin} from './image-pin.mjs';
 import {profiles,withHardware} from '../qualification/hardware/index.mjs';
 
 function requireCheck(ok) {
@@ -24,13 +32,23 @@ const display = action === 'display' || transition;
 const quality = action === 'quality' || display;
 const fallback = action === 'fallback';
 const unavailable = action === 'unavailable';
+const refuseWebGL = action === 'webgl-unavailable';
 const diagnostic = action === 'execution';
-const startup = action === 'resume-audio' || action === 'resume-audio-warm';
-const recover = action === 'resume' || action === 'reloads' || quality || startup;
+const slicing = action === 'resume-batch' || action === 'resume-sliced';
+const sliced = action === 'resume-sliced';
+const workerArm = new Map([['resume-page','same'],['resume-worker','move'],
+  ['resume-worker-check','check']]).get(action);
+const pacing = action === 'resume-paced' || action === 'resume-unpaced' || slicing || !!workerArm;
+const paced = action === 'resume-paced';
+const startup = action === 'resume-audio' || action === 'resume-audio-warm' || pacing;
+const retry = action === 'resume-retry' || action === 'resume-discovery';
+const recover = action === 'resume' || retry || action === 'reloads' || quality || startup;
 const env = process.env;
+const warmupArm = env.ROMD_WARMUP_STUDY;
+const study = warmupArm !== undefined;
 const warm = action === 'resume-audio-warm' || env.ROMD_TRANSITION_PROFILE === 'compile-warm';
 const compile = ['compile-warm','compile'].includes(env.ROMD_TRANSITION_PROFILE);
-const diagnosticLabel = startup ? {diagnostic:action} : env.ROMD_TRANSITION_LINK ?
+const diagnosticLabel = study ? {diagnostic:'delayed-warmup',warmupArm} : startup ? {diagnostic:action} : env.ROMD_TRANSITION_LINK ?
   {diagnostic:warm ? 'resume-warmup' : compile ? 'worker-compilation' : 'worker-profile'} : {};
 let step = 'setup';
 let context;
@@ -44,12 +62,19 @@ async function checkDownload(page,frame,dolphin,rust,first) {
     panel.getByRole('button',{name:'Download diagnostics'}).click({timeout:10000})]);
   requireCheck(download.suggestedFilename() === 'romd-gamecube-diagnostics.json');
   const report = json(await download.path());
-  requireCheck(verifiedReport(report,dolphin,env.ROMD_IMAGE_REVISION,rust,first));
+  requireCheck(verifiedReport(report,dolphin,env.ROMD_IMAGE_REVISION,rust,first,env.ROMD_DIAGNOSTIC_SCHEMA));
   await download.delete();
   await panel.locator('summary').click({timeout:10000});
 }
 
-async function lifecycle(page,session,sample,action) {
+// Buffer fixed labels and monotonic durations until each UI operation
+// finishes. Never serialize Playwright errors, locators or page content.
+function reportStages(timings,operation,index) {
+  if (timings?.length)
+    console.log(JSON.stringify({event:'session-stages',operation,index,stages:timings.splice(0)}));
+}
+
+async function lifecycle(page,session,sample,action,timings) {
   const {frame} = session;
   let prematureRemovals = 0;
   if (action === 'reloads') {
@@ -82,8 +107,10 @@ async function lifecycle(page,session,sample,action) {
     });
   }
   step = 'pause and resume';
-  await session.pause();
-  await session.resume();
+  try {
+    await session.pause();
+    await session.resume();
+  } finally { reportStages(timings,'pause'); }
   if (action === 'save') {
     step = 'save';
     await session.save();
@@ -95,20 +122,26 @@ async function lifecycle(page,session,sample,action) {
     const count = action === 'reloads' ? 12 : 2;
     for (let index = 1; index <= count; ++index) {
       const started = performance.now();
-      const {epoch} = await session.restore().catch(async error => {
+      const {epoch,armedToAckMs} = await session.restore().catch(async error => {
+        const ms = Math.round(performance.now()-started);
+        const detached = frame.isDetached();
+        reportStages(timings,'restore',index);
         const alert = await page.locator('[data-testid="player-launch"] [role="alert"]').first()
           .innerText({timeout:2000}).catch(() => '');
-        console.error(JSON.stringify({event:'restore-failure',index,detached:frame.isDetached(),
-          ms:Math.round(performance.now()-started),
+        console.error(JSON.stringify({event:'restore-failure',index,detached,ms,
           reason:alert.includes('Dolphin could not confirm') ? 'acknowledgement' :
             alert.includes('Dolphin stopped') ? 'stopped' :
             alert.includes('working WebGPU adapter') ? 'graphics' : alert ? 'other' : 'unknown'}));
         throw error;
       });
+      const ms = Math.round(performance.now()-started);
+      reportStages(timings,'restore',index);
       requireCheck(!previous || epoch === previous + 1);
       previous = epoch;
-      if (action === 'reloads') console.log(JSON.stringify({event:'reloaded',index,
-        ms:Math.round(performance.now()-started)}));
+      if (action === 'reloads') {
+        requireCheck(Number.isSafeInteger(armedToAckMs) && armedToAckMs >= 0);
+        console.log(JSON.stringify({event:'reloaded',index,ms,armedToAckMs}));
+      }
     }
   }
   step = 'guest progress';
@@ -120,15 +153,24 @@ async function lifecycle(page,session,sample,action) {
   step = 'temporary state lifetime';
   requireCheck(!prematureRemovals);
   step = 'quit';
-  await session.quit({save:action === 'save' || action === 'resume'});
+  try { await session.quit({save:action === 'save' || action === 'resume'}); }
+  finally { reportStages(timings,'quit'); }
   console.log(JSON.stringify({event:'shutdown',mode,action,fields:b.frame-a.frame,
     audio:b.audio,restored:b.restored,download:true,detached:frame.isDetached()}));
 }
 
 async function run() {
-  requireCheck(process.argv.length === 4 && (unavailable ? ['default','disabled'].includes(mode) :
-    ['default','cpp'].includes(mode) && (['smoke','save','resume','reloads','switch'].includes(action) || quality || startup ||
-    ((diagnostic || fallback) && mode === 'default'))));
+  if (study) requireCheck(['off','delayed'].includes(warmupArm) &&
+    (action === 'resume-unpaced' || action === 'quality' || transition) &&
+    [env.ROMD_TRANSITION_LINK,env.ROMD_TRANSITION_MAP_SHA256,env.ROMD_TRANSITION_PROFILE]
+      .every(value => value === undefined));
+  const motion = env.ROMD_RELOAD_MOTION;
+  if (motion !== undefined)
+    requireCheck(action === 'reloads' && ['reduce','no-preference'].includes(motion));
+  if (slicing || workerArm) requireCheck(mode === 'default');
+  requireCheck(process.argv.length === 4 && (unavailable || action === 'nes' ? ['default','disabled'].includes(mode) :
+    ['default','cpp'].includes(mode) && (['smoke','save','resume','reloads','switch','cache'].includes(action) || quality || startup || retry ||
+    ((diagnostic || fallback || refuseWebGL) && mode === 'default'))));
   const root = realpathSync(env.ROMD_ROOT);
   const {urls} = json(join(root,'.data/dev/session.json'));
   const player = new URL(urls.player);
@@ -136,13 +178,15 @@ async function run() {
     player.origin === urls.player && Number(player.port) >= 1024);
   const port = Number(env.ROMD_IMAGE_PORT);
   requireCheck(Number.isInteger(port) && port >= 1024 && port <= 65535);
-  const {dolphin} = json(join(root,'web/tools/emulatorjs/pin.json'));
+  step = 'image source revision';
+  const dolphin = imagePin(json(join(root,'web/tools/emulatorjs/pin.json')),env.ROMD_IMAGE_REVISION,
+    revision => readImagePin(root,revision));
   const path = '/dolphin/' + dolphin.version + '/';
   mkdirSync('test-results',{recursive:true,mode:0o700});
   const base = realpathSync('test-results');
   const profile = env.ROMD_TEST_PROFILE;
   requireCheck(!profile || /^[a-zA-Z0-9-]{1,64}$/.test(profile));
-  const create = action === 'save' || action === 'switch';
+  const create = action === 'save' || action === 'switch' || action === 'cache';
   requireCheck(Boolean(profile) === (recover || create));
   const directory = profile ? resolve(base,'romd-'+profile) : '';
   if (recover) requireCheck(realpathSync(directory) === directory);
@@ -166,7 +210,19 @@ async function run() {
   step = 'hardware';
   if (mode !== 'default' || !unavailable) await requireHardware(context.browser(),true);
   const page = context.pages()[0];
+  if (action === 'reloads') {
+    step = 'reload motion';
+    if (motion) await page.emulateMedia({reducedMotion:motion});
+    const reduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
+    requireCheck(!motion || reduced === (motion === 'reduce'));
+    console.log(JSON.stringify({event:'reload-motion',reduced,emulated:Boolean(motion)}));
+  }
   const exercise = async () => {
+    if (action === 'cache') {
+      for (const phase of ['cold','warm','cleared'])
+        await launch(page,root,player,path,dolphin,{phase,action:phase === 'cold' ? 'save' : 'resume'});
+      return;
+    }
     if (action !== 'switch') return launch(page,root,player,path,dolphin);
     for (const visit of switchPlan(env.QUAL_TITLE,env.QUAL_SECOND_TITLE)) {
       await launch(page,root,player,path,dolphin,visit);
@@ -196,12 +252,23 @@ async function launch(page,root,player,path,dolphin,visit) {
   const config = await page.goto(player.origin+'/player-config.json');
   step = 'nginx configuration';
   const settings = await config.json();
+  const entry = playerEntry(player.origin,settings);
   requireCheck(config.status() === 200 && config.headers().server?.startsWith('nginx/') &&
     settings.cores.includes('dolphin') === (mode !== 'disabled') &&
     settings.dolphinRustEnabled === (mode === 'disabled' ? undefined : mode === 'default'));
   const fixture = {root,diagnostics:false,recover:visit ? visit.action === 'resume' : recover,
     fingerprint:env.QUAL_FINGERPRINT,titleId:visit?.titleId ?? env.QUAL_TITLE,timeoutMs:120000};
-  if (unavailable) {
+  if (action === 'nes') {
+    step = 'NES fixture';
+    requireCheck(settings.cores.includes('fceumm'));
+    await checkNes(page,fixture,entry);
+    return;
+  }
+  if (action === 'reloads' || retry) fixture.timings = [];
+  if (visit?.phase === 'cleared') fixture.beforeLaunch = () => clearGameCache(page,15000);
+  if (action === 'resume-retry') fixture.beforeHandoff = await interruptManifest(page);
+  if (action === 'resume-discovery') fixture.beforePlayability = await interruptDiscovery(page,player.origin);
+  if (unavailable || refuseWebGL) {
     let transferred = false;
     await page.route('**/*',route => {
       const r = route.request();
@@ -213,7 +280,7 @@ async function launch(page,root,player,path,dolphin,visit) {
       }
       return route.continue();
     });
-    await checkUnavailable(page,fixture,mode === 'disabled');
+    await checkUnavailable(page,fixture,mode === 'disabled' ? 'disabled' : action);
     requireCheck(!transferred);
     console.log(JSON.stringify({event:'unavailable',mode,transferred}));
     return;
@@ -227,10 +294,13 @@ async function launch(page,root,player,path,dolphin,visit) {
     await installExecutionMarkers(page,player.origin,dolphin.version,(await response.json()).files);
   }
   let verifyDisplay;
-  if (display) {
+  if (display || (study && quality)) {
     step = 'presentation probe';
+    if (study) await page.addInitScript({content:'window.captureResume = ' + beginResumeAudio.toString()});
     verifyDisplay = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
       'data/cores/dolphin-webgpu/',['host.js'],(_,source) => {
+        if (study) source = captureAtRestore(source);
+        if (!display) return source;
         const parts = source.split('diagnostics = false, WorkerClass');
         requireCheck(parts.length === 2);
         return parts.join('diagnostics = true, WorkerClass');
@@ -239,17 +309,23 @@ async function launch(page,root,player,path,dolphin,visit) {
   const count = quality && windowCount(env.ROMD_SECONDS);
   if (transition) requireCheck(count === 4);
   let profiler, finishLookup, identify, verifyWarmup;
-  let verifyAck;
-  if (startup) {
+  let verifyAck,verifyBatch,verifyRoutes;
+  if (pacing) {
+    step = 'translation pacing probe';
+    // Use the existing presentation messages for first output instead of
+    // asking openRomd to fence the CPU inside the passive interval.
+    fixture.diagnostics = true;
+    verifyAck = await installPacing(page,player.origin,dolphin.version,(await response.json()).files,paced);
+    if (slicing) verifyBatch = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
+      'data/cores/dolphin-webgpu/compiler/',['index.js'],(_,source) => batchSource(source,sliced));
+    if (workerArm) verifyRoutes = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
+      'data/cores/dolphin-webgpu/',workerFiles,(name,source) => workerSource(name,source,workerArm),
+      {sharedModule:'devices/aot-assembler-worker.js'});
+  } else if (startup) {
     step = 'first restore acknowledgement';
     await page.addInitScript({content:'window.captureResume = ' + beginResumeAudio.toString()});
     verifyAck = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
-      'data/cores/dolphin-webgpu/',['host.js'],(_,source) => {
-        const line = 'stats.appliedEpoch = data.epoch;';
-        const parts = source.split(line);
-        requireCheck(parts.length === 2);
-        return parts.join(line + ' if (data.epoch === 1) window.captureResume();');
-      });
+      'data/cores/dolphin-webgpu/',['host.js'],(_,source) => captureAtRestore(source));
   }
   if (env.ROMD_TRANSITION_LINK !== undefined || env.ROMD_TRANSITION_MAP_SHA256 !== undefined ||
       env.ROMD_TRANSITION_PROFILE !== undefined) {
@@ -263,7 +339,11 @@ async function launch(page,root,player,path,dolphin,visit) {
     };
     profiler = (frame,capture) => sampleTransition(frame,link,capture,identify,compile);
   }
-  if (warm) {
+  if (study) {
+    step = 'delayed warmup probe';
+    verifyWarmup = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
+      'data/cores/dolphin-webgpu/',['region-session.js'],(_,source) => warmupSource(source,warmupArm));
+  } else if (warm) {
     // Test the existing scratch worker after Resume. Preserve the
     // normal limits, error handling, preparation and shutdown cleanup.
     verifyWarmup = await installProbe(page,player.origin,dolphin.version,(await response.json()).files,
@@ -283,8 +363,14 @@ async function launch(page,root,player,path,dolphin,visit) {
       });
   }
   const loaded = new Set();
+  const traffic = launchTraffic(json(join(root,'.data/dev/session.json')).urls);
+  let staleEntry = false;
   const observed = r => {
     const url = new URL(r.url());
+    if (r.ok()) traffic.observe(url,r.request().method());
+    if (url.origin === player.origin && url.pathname === '/' &&
+        r.request().resourceType() === 'document' && url.href !== entry)
+      staleEntry = true;
     if (url.origin === player.origin && url.pathname.startsWith(path) && r.ok())
       loaded.add(url.pathname.slice(path.length));
   };
@@ -293,35 +379,76 @@ async function launch(page,root,player,path,dolphin,visit) {
   step = 'launch';
   let session;
   try { session = await openRomd(page,fixture); }
+  catch (error) {
+    page.off('response',observed);
+    reportStages(fixture.timings,'launch');
+    if (staleEntry) throw Error('ROMD qualification failed at player entry revision');
+    throw error;
+  }
   finally { if (finishLookup) identify = await finishLookup(); }
   const launchMs = Math.round(performance.now()-started);
+  reportStages(fixture.timings,'launch');
   const {frame} = session;
+  step = 'player entry revision';
+  requireCheck(!staleEntry && frame.url() === entry);
   if (compile) await frame.evaluate(beginResumeAudio);
-  step = 'region preparation';
-  await frame.waitForFunction(() => {
+  let passive;
+  if (pacing) {
+    step = 'passive Resume observation';
+    const pending = await frame.waitForFunction(() => window.finishPacing(),null,
+      {polling:100,timeout:60000});
+    try { passive = await pending.jsonValue(); }
+    finally { await pending.dispose(); }
+    verifyPacingSample(passive);
+  }
+  step = 'region readiness and chaining';
+  const ready = await frame.waitForFunction(() => {
     const r = window.EJS_emulator.Module.dolphinRegions?.();
     return r && r.state !== 'preparing' && (r.state !== 'ready' || r.chained > 0);
   },null,{polling:200,timeout:120000});
-  const sample = () => frame.evaluate(() => {
+  await ready.dispose();
+  const sample = async () => {
+    const result = await frame.evaluate(readPlayerState);
+    if (!result) throw Error('ROMD qualification failed at field fence');
+    return result;
+  };
+  function readPlayerState() {
     const c = window.EJS_emulator.Module;
-    if (!c._DolphinWeb_SyncField()) throw Error('No field fence');
+    if (!c._DolphinWeb_SyncField()) return null;
     const r = c.dolphinRegions();
+    const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+    const declined = count(r.declined), invalid = count(r.invalid), stale = count(r.stale);
+    const rejected = [declined,invalid,stale].includes(null) ? null : count(declined+invalid+stale);
     return {state:r.state,chains:r.chained,ms:r.ms,modules:r.modules,warmed:r.warmed,
-      rejected:r.declined+r.invalid+r.stale,compiler:c.dolphinCompiler(),frame:c._GetFrame()>>>0,
+      ...(r.warmupStudy && {warmupStudy:r.warmupStudy,warmupAnchor:c.presentation.stats.active &&
+        c.presentation.stats.epoch === 1 && c.presentation.stats.appliedEpoch === 1 &&
+        Number.isFinite(c.presentation.stats.firstAppliedAt) && c.presentation.stats.firstAppliedAt >= 0 &&
+        c.presentation.stats.firstAppliedAt <= performance.now() && !document.hidden}),
+      deferred:count(r.deferred),refused:count(r.refused),declined,invalid,stale,rejected,
+      assemblyFallback:typeof r.assemblyFallback === 'boolean' ? r.assemblyFallback : null,
+      compiler:c.dolphinCompiler(),frame:c._GetFrame()>>>0,
       audio:c.AL?.currentCtx?.audioCtx?.state,presenting:c.presentation.stats.active,
       restored:c.presentation.stats.epoch > 0 &&
         c.presentation.stats.epoch === c.presentation.stats.appliedEpoch};
-  });
+  }
+  step = 'initial player snapshot';
   const first = await sample();
   page.off('response',observed);
-  if (compile || startup) {
+  const delivery = traffic.counts();
+  step = 'fresh release authorization';
+  requireCheck(delivery.manifests > 0);
+  if (visit?.phase) {
+    step = 'game cache ' + visit.phase;
+    verifyDelivery(visit.phase,delivery);
+  }
+  if (compile || (startup && !pacing) || (study && quality)) {
     step = 'Resume audio coverage';
     const pending = await frame.waitForFunction(() => window.finishResumeAudio(),null,
       {polling:100,timeout:10000});
     const audio = await pending.jsonValue();
     await pending.dispose();
     console.log(JSON.stringify({event:'resume',...diagnosticLabel,
-      anchor:startup ? 'applied' : 'output',audio}));
+      anchor:startup || study ? 'applied' : 'output',audio}));
   }
   const prefix = 'data/cores/dolphin-webgpu/';
   const rust = mode === 'default';
@@ -336,9 +463,10 @@ async function launch(page,root,player,path,dolphin,visit) {
     await session.quit({save:false});
     return;
   }
-  console.log(JSON.stringify({version:dolphin.version,mode,action,...diagnosticLabel,launchMs,first,
+  console.log(JSON.stringify({version:dolphin.version,mode,action,phase:visit?.phase,...diagnosticLabel,launchMs,delivery,first,
     compilerFetch:loaded.has(prefix+'compiler/region-worker.wasm'),
     directFetch:loaded.has(prefix+'compiler/paired-worker.wasm')}));
+  step = 'region installation and compiler checks';
   requireCheck(first.state === 'ready' && first.rejected === 0 && first.chains > 0 &&
     first.presenting && first.compiler.policy && first.compiler.requested === rust &&
     first.compiler.fallbacks === Number(fallback) && aborted === Number(fallback) &&
@@ -348,10 +476,33 @@ async function launch(page,root,player,path,dolphin,visit) {
     (!first.compiler.direct || loaded.has(prefix+'compiler/paired-worker.wasm')) &&
     (rust || !loaded.has(prefix+'compiler/paired-worker.wasm')));
   verifyWarmup?.();
-  if (warm) requireCheck(first.restored && first.warmed > 0);
+  if (study) {
+    step = 'delayed warmup accounting';
+    console.log(JSON.stringify({event:'warmup',...diagnosticLabel,...warmupEvidence(warmupArm,first)}));
+  }
+  if (compile || warm) requireCheck(first.restored && Number.isSafeInteger(first.warmed) &&
+    first.warmed >= (warm ? 1 : 0) && first.warmed <= first.modules);
   if (startup) {
     verifyAck();
     requireCheck(first.restored);
+    if (pacing) {
+      step = 'translation pacing exposure';
+      const observation = await frame.evaluate(() => {
+        const core = window.EJS_emulator.Module;
+        return {requested:core.dolphinPaceTranslation,metrics:core.dolphinRegions().translationPacing};
+      });
+      verifyBatch?.();
+      verifyRoutes?.();
+      const worker = workerArm && verifyWorker(first,workerArm,await frame.evaluate(() => window.workerReport()));
+      const stages = slicing ? await frame.evaluate(() =>
+        window.batchReport(window.EJS_emulator.Module.presentation.stats.firstAppliedAt)) : undefined;
+      await session.quit({save:false});
+      const exposure = pacingExposure(paced,observation);
+      console.log(JSON.stringify({event:'resume',...diagnosticLabel,anchor:'applied',exposure,stages,worker,...passive}));
+      requireCheck(exposure.exposed === paced);
+      if (slicing) verifyBatchStages(first,stages,sliced);
+      return;
+    }
     await session.quit({save:false});
     return;
   }
@@ -366,7 +517,7 @@ async function launch(page,root,player,path,dolphin,visit) {
     return;
   }
   await checkDownload(page,frame,dolphin,rust,first);
-  await lifecycle(page,session,sample,visit?.action ?? action);
+  await lifecycle(page,session,sample,visit?.action ?? action,fixture.timings);
 }
 
 try {

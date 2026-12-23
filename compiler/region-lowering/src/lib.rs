@@ -21,6 +21,9 @@ mod writer;
 #[cfg(test)]
 mod tests;
 
-pub use lower::{Summary, lower, lower_branches, lower_guards, lower_tables};
+pub use lower::{
+    BranchScan, Summary, lower, lower_branches, lower_branches_before_repeat, lower_guards,
+    lower_tables,
+};
 pub use paired::paired_slot;
 pub use repeat::lower_repeat;
