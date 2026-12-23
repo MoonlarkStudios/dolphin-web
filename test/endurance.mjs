@@ -6,14 +6,16 @@ import {serveFiles} from '../scripts/serve.mjs';
 import {chromiumOptions, requireHardware} from './chromium.mjs';
 import {observeAudioSchedule, audioCoverage} from './audio-schedule.mjs';
 import {restoreGame, startGameplay} from './endurance-session.mjs';
-import {audioRestoreReport, observeAudioRestore, usesAudioPrefix} from './audio-restore.mjs';
+import {audioRestoreReport, observeAudioRestore, prefixSeconds} from './audio-restore.mjs';
 import {checkWorkerBoot, requestWorkerBoot, workerBootOptions} from './worker-boot.mjs';
 import {beginRestoreIo, endRestoreIo} from './restore-io.mjs';
 import {restoreMarks, traceRestoreCompiler} from './restore-compiler.mjs';
+import {armDelivery, deliveryTrial, detachDelivery, summarizeDelivery, usesDeliveryProbe} from './audio-delivery/trial.mjs';
 import {functionTarget, functionTrial} from './region-function-trial.mjs';
 import {planDigest, savePlan, splitStudy, studyInput} from './region-split/study.mjs';
 import {profileDispatch} from './region-split/dispatch.mjs';
 import {armRegionTrial} from './restore-region-trial.mjs';
+import {armStartup, observeStartup, startupReport} from './startup-audio.mjs';
 import {observeDisplay} from './endurance-display.mjs';
 
 function toggle(name, value = '0') {
@@ -23,7 +25,8 @@ function toggle(name, value = '0') {
 
 export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUNDLE:bundle,
   ENDURANCE_CPU_THREAD:thread, ENDURANCE_GPU_IDLE:gpuIdle, ENDURANCE_SYNC_ON_IDLE:sync,
-  ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace, ENDURANCE_RESTORE_PROFILE:profile,
+  ENDURANCE_TRANSLATION_PACING:pacing, ENDURANCE_AUDIO_DELIVERY:delivery,
+  ENDURANCE_STARTUP_AUDIO:startup, ENDURANCE_DISPLAY:display, ENDURANCE_AUDIO_TRACE:audioTrace, ENDURANCE_RESTORE_PROFILE:profile,
   ENDURANCE_RESTORE_REGIONS:regions, ENDURANCE_FUNCTION_BYTES:target, ENDURANCE_SPLIT_BYTES:split,
   ENDURANCE_DISPATCH_PROFILE:dispatch, ENDURANCE_SPLIT_RECORD:record,
   ENDURANCE_SPLIT_PLAN:plan, ENDURANCE_SPLIT_POLICY:policy,
@@ -36,8 +39,8 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   const segmentSeconds = Number(segment);
   if (!Number.isInteger(segmentSeconds) || segmentSeconds < 30 || segmentSeconds % 30 || seconds % segmentSeconds)
     throw Error('ENDURANCE_SEGMENT_SECONDS must divide ENDURANCE_SECONDS in multiples of 30');
-  if (audioTrace !== undefined && !usesAudioPrefix(audioTrace) && !['0','1'].includes(audioTrace))
-    throw Error('ENDURANCE_AUDIO_TRACE must be 0, 1, passive, producer or fields');
+  if (audioTrace !== undefined && !prefixSeconds(audioTrace) && !['0','1'].includes(audioTrace))
+    throw Error('ENDURANCE_AUDIO_TRACE must be 0, 1, early, passive, producer or fields');
   const restoreProfile = toggle('ENDURANCE_RESTORE_PROFILE', profile);
   if (restoreProfile && audioTrace !== 'fields')
     throw Error('ENDURANCE_RESTORE_PROFILE requires ENDURANCE_AUDIO_TRACE=fields');
@@ -47,6 +50,13 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
   const functionBytes = split === undefined ? functionTarget(target) : functionTarget(split, 'ENDURANCE_SPLIT_BYTES');
   if (functionBytes !== undefined && regions !== undefined)
     throw Error('Function trials require normal region dispatch');
+  const startupAudio = toggle('ENDURANCE_STARTUP_AUDIO', startup);
+  if (audioTrace === 'early' && (startupAudio || segmentSeconds !== seconds || functionBytes !== undefined))
+    throw Error('Early restore requires one segment without a startup or function trial');
+  const deliveryProbe = usesDeliveryProbe(delivery);
+  if (delivery && (!['early', 'passive'].includes(audioTrace) || segmentSeconds !== seconds ||
+      functionBytes !== undefined || pacing === '1'))
+    throw Error('Audio delivery requires one early or passive restore without compiler trials');
   const dispatchProfile = toggle('ENDURANCE_DISPATCH_PROFILE', dispatch);
   if (dispatchProfile && (!restoreProfile || split === undefined))
     throw Error('ENDURANCE_DISPATCH_PROFILE requires restore profiling and the split worker');
@@ -58,7 +68,8 @@ export function options({GAMECUBE_DISC:disc, GAMECUBE_STATE:save, ENDURANCE_BUND
       cpuThread:thread === undefined ? undefined : toggle('ENDURANCE_CPU_THREAD', thread),
       syncOnIdle:sync === undefined ? undefined : toggle('ENDURANCE_SYNC_ON_IDLE', sync)}),
     display:toggle('ENDURANCE_DISPLAY', display),
-    audioTrace:usesAudioPrefix(audioTrace) ? audioTrace : audioTrace === '1'};
+    startupAudio, audioDelivery:delivery, deliveryProbe, paceTranslation:toggle('ENDURANCE_TRANSLATION_PACING', pacing),
+    audioTrace:prefixSeconds(audioTrace) ? audioTrace : audioTrace === '1'};
 }
 
 // Only public bundle files and the normal demo entry point go on loopback.
@@ -213,9 +224,11 @@ async function run(browser, url, config, emit, diagnostic) {
   });
   await page.goto(url);
   await page.selectOption('#renderer', 'webgpu-worker');
-  const {cpuThread, gpuSpinUs, syncOnIdle} = config;
-  const trial = cpuThread !== undefined || gpuSpinUs !== undefined || syncOnIdle !== undefined;
-  if (trial) await page.evaluate(requestWorkerBoot, {cpuThread, gpuSpinUs, syncOnIdle});
+  const {cpuThread, gpuSpinUs, syncOnIdle, paceTranslation} = config;
+  const audio48k = config.audioDelivery !== undefined;
+  const trial = audio48k || cpuThread !== undefined || gpuSpinUs !== undefined || syncOnIdle !== undefined || paceTranslation;
+  if (trial) await page.evaluate(requestWorkerBoot, {cpuThread, gpuSpinUs, syncOnIdle, paceTranslation, audio48k});
+  if (config.startupAudio) await page.evaluate(`(${armStartup})(${observeStartup})`);
   launch = performance.now();
   await page.locator('footer input[type=file]').setInputFiles(config.disc);
   await page.waitForFunction(() => /^(Running|Startup failed)/.test(document.querySelector('output').textContent),
@@ -224,12 +237,17 @@ async function run(browser, url, config, emit, diagnostic) {
   const bootMs = Math.round(performance.now() - launch);
   const activeSync = await page.evaluate(checkWorkerBoot, trial);
   if (syncOnIdle !== undefined && activeSync !== syncOnIdle) throw Error('SyncOnSkipIdle mismatch');
-  emit({event:'booted', bootMs, syncOnIdle:activeSync});
-  diagnostic.stage = 'compiler';
-  await page.waitForFunction(() => {
-    const state = window.EJS_emulator?.Module?.dolphinRegions?.()?.state;
-    return (state && state !== 'preparing') || window.EJS_emulator?.failedToStart;
-  }, null, {timeout:180000, polling:500});
+  if (audio48k) await page.evaluate(worklet => {
+    const c = window.EJS_emulator.Module;
+    const driver = JSON.parse(c.UTF8ToString(c._DolphinWeb_AudioStats()));
+    if (driver.rate !== 48000 || c.AL.currentCtx.audioCtx.sampleRate !== 48000 ||
+        Boolean(c._DolphinGuestAudioProduction) !== worklet)
+      throw Error('[endurance:delivery-mode]');
+  }, config.deliveryProbe);
+  emit({event:'booted', bootMs, syncOnIdle:activeSync, ...(audio48k && {outputRate:48000})});
+  if (config.audioTrace !== 'early') await waitForCompiler(page, diagnostic);
+  if (config.startupAudio)
+    emit({event:'startup', ...startupReport(await page.evaluate(() => window.finishStartup()))});
   const playback = (seconds, report, segment) => {
     diagnostic.segment = segment;
     return playFromSave({page, config, diagnostic, memory, verify}, seconds, report);
@@ -237,22 +255,36 @@ async function run(browser, url, config, emit, diagnostic) {
   if (!await measurePlayback(config, playback, emit)) process.exitCode = 1;
 }
 
+async function waitForCompiler(page, diagnostic) {
+  diagnostic.stage = 'compiler';
+  await page.waitForFunction(() => {
+    const state = window.EJS_emulator?.Module?.dolphinRegions?.()?.state;
+    return (state && state !== 'preparing') || window.EJS_emulator?.failedToStart;
+  }, null, {timeout:180000, polling:500});
+}
+
+function preparationMetrics(page, config) {
+  return page.evaluate(target => {
+    const regions = window.EJS_emulator?.Module?.dolphinRegions?.();
+    if (regions?.state !== 'ready') throw Error('Compiler preparation failed');
+    const {functions, entries, codeBytes, declined, invalid, deferred, refused, stale} = regions;
+    const regionCounts = {entries, codeBytes, declined, invalid, deferred, refused, stale};
+    const result = {prepareMs:regions.ms, warmed:regions.warmed, regionCounts,
+      assemblyFallback:regions.assemblyFallback, translationPacing:regions.translationPacing};
+    if (target !== undefined) {
+      if (functions?.target !== target) throw Error('Missing region function trial');
+      result.regionFunctions = {...functions, ...regionCounts};
+    }
+    return result;
+  }, config.functionBytes);
+}
+
 async function playFromSave({page, config, diagnostic, memory, verify}, seconds, emit) {
   verify();
   diagnostic.stage = 'restore';
   delete diagnostic.index;
-  const preparation = await page.evaluate(target => {
-    const regions = window.EJS_emulator?.Module?.dolphinRegions?.();
-    if (regions?.state !== 'ready') throw Error('Compiler preparation failed');
-    document.body.append(Object.assign(document.createElement('input'), {type:'file', hidden:true, id:'save'}));
-    const result = {prepareMs:regions.ms, warmed:regions.warmed};
-    if (target !== undefined) {
-      const {functions, entries, codeBytes, declined, invalid, deferred, refused, stale} = regions;
-      if (functions?.target !== target) throw Error('Missing region function trial');
-      result.regionFunctions = {...functions, entries, codeBytes, declined, invalid, deferred, refused, stale};
-    }
-    return result;
-  }, config.functionBytes);
+  const early = config.audioTrace === 'early';
+  const preparation = early ? {} : await preparationMetrics(page, config);
   if (config.split) {
     const {splits, fragments, selection} = preparation.regionFunctions;
     const expectSplit = config.functionBytes > 0 && config.study?.mode !== 'none';
@@ -260,13 +292,19 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
         selection?.mode !== config.study?.mode || (expectSplit ? !splits.expanded : splits.expanded !== 0))
       throw Error('Unconfirmed split function setting or incomplete queue');
   }
+  await page.evaluate(() => {
+    document.body.append(Object.assign(document.createElement('input'), {type:'file', hidden:true, id:'save'}));
+  });
   await page.locator('#save').setInputFiles(config.save);
   const restore = async () => {
     if (config.restoreProfile) await page.evaluate(beginRestoreIo);
+    if (config.deliveryProbe) preparation.deliverySetupMs = await armDelivery(page, config.audioDelivery);
     if (config.audioTrace)
       await observeAudioRestore(page, config.audioTrace, config.restoreProfile ? restoreMarks : undefined);
     if (config.restoreRegions !== undefined) await page.evaluate(armRegionTrial, config.restoreRegions);
-    await page.evaluate(restoreGame, config.display);
+    await page.evaluate(restoreGame, {display:config.display, deliveryProbe:config.deliveryProbe});
+    if (config.deliveryProbe)
+      preparation.deliveryDetachMs = await detachDelivery(page, prefixSeconds(config.audioTrace));
     // On a failed restore the runner discards the entire browser.
     if (config.restoreProfile) preparation.io = await page.evaluate(endRestoreIo);
   };
@@ -282,6 +320,12 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
   } else if (config.restoreProfile) {
     preparation.compiler = await traceRestoreCompiler(page.context().browser(), restore);
   } else await restore();
+  if (early) {
+    await waitForCompiler(page, diagnostic);
+    Object.assign(preparation, await preparationMetrics(page, config));
+  }
+  if (Boolean(preparation.translationPacing) !== config.paceTranslation)
+    throw Error('Unexpected translation pacing mode');
   if (config.restoreRegions !== undefined) await page.evaluate(() => window.confirmRegionTrial());
   verify();
   diagnostic.stage = 'baseline';
@@ -305,6 +349,11 @@ async function playFromSave({page, config, diagnostic, memory, verify}, seconds,
     windows.push(row);
     emit({event:'window', index:i + 1, ...row});
   }
+  if (config.deliveryProbe) {
+    diagnostic.stage = 'delivery';
+    emit({event:'delivery', ...await summarizeDelivery(page, config.audioDelivery)});
+    verify();
+  }
   return summarize(windows);
 }
 
@@ -317,8 +366,9 @@ async function main() {
   const {routes, version, manifestSha256} = release(config.bundle);
   const study = studyInput(config.study);
   const trial = functionTrial(routes, config.functionBytes, config.split, study);
+  const delivery = config.deliveryProbe && deliveryTrial(routes);
   if (config.dispatchProfile) config.archive = trial.digests.probeArchiveSha256;
-  const server = await serveFiles(routes, 0, {blobScripts:true, transform:trial?.transform});
+  const server = await serveFiles(routes, 0, {blobScripts:true, transform:trial?.transform ?? delivery?.transform});
   const emit = event => console.log(JSON.stringify(event));
   const diagnostic = {stage:'launch', events:[]};
   let browser, timer;
@@ -327,6 +377,8 @@ async function main() {
     emit({event:'start', version, manifestSha256, browser:browser.version(), seconds:config.seconds,
       segmentSeconds:config.segmentSeconds,
       ...(trial && {functionBytes:config.functionBytes, regionAdapterSha256:trial.sha256, ...trial.digests}),
+      ...(config.audioDelivery && {audioDelivery:config.audioDelivery}),
+      ...(delivery && {probeArchiveSha256:delivery.probeArchiveSha256}),
       ...(config.split && {split:true}),
       ...(config.dispatchProfile && {dispatchProfile:true}),
       ...(study && {splitPolicy:study.mode}),
@@ -334,15 +386,17 @@ async function main() {
       ...(config.cpuThread !== undefined && {cpuThreadRequested:config.cpuThread}),
       ...(config.gpuSpinUs !== undefined && {gpuSpinUsRequested:config.gpuSpinUs}),
       ...(config.syncOnIdle !== undefined && {syncOnIdleRequested:config.syncOnIdle}),
+      ...(config.paceTranslation && {translationPacingRequested:true}),
+      ...(config.startupAudio && {startupAudio:true}),
       ...(config.display && {display:true}),
       ...(config.restoreProfile && {restoreProfile:true}),
       ...(config.restoreRegions !== undefined && {restoreRegions:config.restoreRegions}),
       ...(config.audioTrace && {audioTrace:config.audioTrace})});
-    const prefixSeconds = usesAudioPrefix(config.audioTrace) ? 5 * (config.seconds / config.segmentSeconds) : 0;
+    const extraSeconds = prefixSeconds(config.audioTrace) * (config.seconds / config.segmentSeconds);
     // Page timers cannot interrupt a stuck synchronous Wasm call.
     diagnostic.stage = 'boot';
     await Promise.race([run(browser, server.url, config, emit, diagnostic), new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Error('Endurance deadline exceeded')), (config.seconds + prefixSeconds + 360) * 1000);
+      timer = setTimeout(() => reject(Error('Endurance deadline exceeded')), (config.seconds + extraSeconds + 360) * 1000);
     })]);
     if (config.study?.mode === 'record' && !process.exitCode) savePlan(config.study.record, config.recorded);
   } catch (error) {

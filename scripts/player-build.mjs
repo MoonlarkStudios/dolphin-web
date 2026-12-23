@@ -35,7 +35,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   rmSync(record, {force:true});
   const before = revision();
   const run = (command, ...args) => execFileSync(command, args, {stdio:'inherit'});
-  for (const target of ['compile', 'build:region-policy', 'build:libretro']) run('npm', 'run', target);
+  for (const target of ['compile', 'build:region-compiler', 'build:libretro']) run('npm', 'run', target);
   run('python3', '-B', 'scripts/build-emulatorjs.py');
   run('node', 'scripts/stage-emulatorjs.mjs');
   run('node', 'scripts/package-emulatorjs.mjs');

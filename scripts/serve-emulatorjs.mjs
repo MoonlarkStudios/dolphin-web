@@ -15,6 +15,7 @@ export function frontendData(checkout, revision) {
     const tab = entry.indexOf('\t');
     const path = entry.slice(tab + 1);
     if (path === 'data/emulator.min.js' || path.startsWith('data/cores/') ||
+        (path.startsWith('data/compression/') && path !== 'data/compression/extract7z.js') ||
         !/\.(js|css|wasm|json)$/.test(path)) continue;
     if (!/^100(?:644|755) blob /.test(entry) || !path.startsWith('data/'))
       throw Error('Expected a regular tracked EmulatorJS asset');
@@ -36,7 +37,8 @@ export function emulatorAssets() {
   for (const path of frontendData('vendor/emulatorjs', revision))
     routes.set('/' + path, 'vendor/emulatorjs/' + path);
   for (const path of readdirSync('emulatorjs-build/dolphin-webgpu', {recursive:true})) {
-    if (path.endsWith('.js') || path === 'region-policy.wasm')
+    if (path.endsWith('.js') || path === 'region-policy.wasm' ||
+        /^compiler\/(region|paired)-worker\.wasm$/.test(path))
       routes.set('/data/cores/dolphin-webgpu/' + path, 'emulatorjs-build/dolphin-webgpu/' + path);
   }
   routes.set('/data/src/emulator.js', 'emulatorjs-build/emulator.js');

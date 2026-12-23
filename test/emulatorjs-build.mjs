@@ -2,10 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fixture } from './build-fixture.mjs';
 import './game-settings-audit.mjs';
+import './restore-cleanup.mjs';
+import './replay-qualification.mjs';
 import { checkLinkedSettings } from './linked-settings.mjs';
 
 test('both linked players embed the reviewed Dolphin profile set', () => {
@@ -30,10 +32,12 @@ test('a 72 Hz core can quit on a worker while the browser ticks or pauses', t =>
   for (const name of ['atomic', 'emscripten', 'threading', 'proxying'])
     writeFileSync(join(dir, 'emscripten', name + '.h'), '// Emulated by browser-loop.c\n');
   const exe = join(dir, 'browser-loop');
-  execFileSync('cc', ['-std=c11', '-pthread', '-Wall', '-Wextra', '-Werror',
-    '-I', dir, '-Ivendor/libretro-common/include', 'test/browser-loop.c', '-o', exe]);
-  execFileSync(exe, [], {timeout:5000});
-  execFileSync(exe, ['tick'], {timeout:5000});
+  for (const flags of [[], ['-DDOLPHIN_AUDIO_PRODUCTION', '-Itest']]) {
+    execFileSync('cc', ['-std=c11', '-pthread', '-Wall', '-Wextra', '-Werror', ...flags,
+      '-I', dir, '-Ivendor/libretro-common/include', 'test/browser-loop.c', '-o', exe]);
+    execFileSync(exe, [], {timeout:5000});
+    execFileSync(exe, ['tick'], {timeout:5000});
+  }
 });
 
 test('only an uncached, whole, local Dolphin response is handed to MEMFS by reference', async () => {
@@ -125,7 +129,10 @@ async function stageRegions(t) {
   const folder = fixture(t);
   mkdirSync(join(folder, 'devices'));
   writeFileSync(join(folder, 'package.json'), '{"type":"module"}');
-  for (const [name, body] of regionAssets()) writeFileSync(join(folder, name), body);
+  for (const [name, body] of regionAssets()) {
+    mkdirSync(dirname(join(folder,name)),{recursive:true});
+    writeFileSync(join(folder,name),body);
+  }
   return folder;
 }
 
@@ -153,6 +160,24 @@ test('the staged region worker warms isolated functions and refuses invalid Wasm
   }
 });
 
+function syntheticDisc() {
+  // A synthetic disc with a single executable section and two PPC opcodes.
+  const image = new Uint8Array(0x5000);
+  const words = new DataView(image.buffer);
+  image.set(new TextEncoder().encode('TEST01'));
+  words.setUint32(0x1c, 0xc2339f3d);
+  words.setUint32(0x420, 0x3000);
+  words.setUint32(0x424, 0x4000);
+  words.setUint32(0x428, 12);
+  words.setUint32(0x3000, 0x100);
+  words.setUint32(0x3048, 0x80004000);
+  words.setUint32(0x3090, 8);
+  words.setUint32(0x30e0, 0x80004000);
+  words.setUint32(0x3100, 0x38600001);
+  words.setUint32(0x3104, 0x4e800020);
+  return image;
+}
+
 test('the staged module worker discovers code through logical mounted volume reads', async t => {
   const {Worker} = await import('node:worker_threads');
   const {pathToFileURL} = await import('node:url');
@@ -174,20 +199,7 @@ test('the staged module worker discovers code through logical mounted volume rea
     child.on('error', error => worker.onerror(error));
     return worker;
   };
-  // A synthetic disc with a single executable section and two PPC opcodes.
-  const image = new Uint8Array(0x5000);
-  const words = new DataView(image.buffer);
-  image.set(new TextEncoder().encode('TEST01'));
-  words.setUint32(0x1c, 0xc2339f3d);
-  words.setUint32(0x420, 0x3000);
-  words.setUint32(0x424, 0x4000);
-  words.setUint32(0x428, 12);
-  words.setUint32(0x3000, 0x100);
-  words.setUint32(0x3048, 0x80004000);
-  words.setUint32(0x3090, 8);
-  words.setUint32(0x30e0, 0x80004000);
-  words.setUint32(0x3100, 0x38600001);
-  words.setUint32(0x3104, 0x4e800020);
+  const image = syntheticDisc();
   const reads = [];
   const core = {
     HEAPU8:new Uint8Array(0x5000), _GetDataSize:() => image.length, _malloc:() => 64, _free() {},
@@ -207,19 +219,156 @@ test('the mounted planner observes a restore before or after its dynamic import'
   const {pathToFileURL} = await import('node:url');
   const dir = await stageRegions(t);
   writeFileSync(join(dir, 'regions.js'), `
-    export function beginRegionPlan(core) {
-      return {stopWarmup:() => ++core.stops};
+    export function beginRegionPlan(core, busy, prepare, {beforeTranslate}) {
+      core.beforeTranslate = beforeTranslate;
+      return {stopWarmup:() => ++core.stops, metrics:() => ({}), close:() => ++core.closed};
     }
   `);
   const {beginMountedRegions} = await import(pathToFileURL(join(dir, 'mounted-regions.js')));
   for (const epoch of [0, 1]) {
     const resetEvents = new EventTarget();
-    const core = {stops:0, presentation:{stats:{epoch}, resetEvents}};
-    beginMountedRegions(core);
+    const stats = {epoch, appliedEpoch:0, active:true};
+    const core = {stops:0, closed:0, presentation:{stats, resetEvents}, dolphinPaceTranslation:true};
+    let playing = true;
+    const session = beginMountedRegions(core, () => playing);
     assert.equal(core.stops, epoch);
     ++core.presentation.stats.epoch;
     resetEvents.dispatchEvent(new Event('change'));
     resetEvents.dispatchEvent(new Event('change'));
     assert.equal(core.stops, 1);
+    const controller = new AbortController();
+    await core.beforeTranslate(controller.signal);
+    assert.equal(session.metrics().translationPacing.pauses, 0);
+    stats.appliedEpoch = stats.epoch;
+    stats.firstAppliedAt = performance.now();
+    core.AL = {currentCtx:{audioCtx:{state:'running', currentTime:1}, sources:{1:{audioQueue:[]}}}};
+    playing = false;
+    await core.beforeTranslate(controller.signal);
+    assert.equal(session.metrics().translationPacing.pauses, 0);
+    playing = true;
+    const pending = core.beforeTranslate(controller.signal);
+    assert.equal(session.metrics().translationPacing.pauses, 1);
+    controller.abort();
+    await pending;
+    session.close();
+    assert.equal(core.closed, 1);
+  }
+  const resetEvents = new EventTarget();
+  const core = {stops:0, closed:0, presentation:{stats:{epoch:0}, resetEvents}};
+  const regular = beginMountedRegions(core, () => true);
+  assert.equal(core.beforeTranslate, undefined);
+  assert.equal(regular.metrics().translationPacing, undefined);
+  regular.close();
+  resetEvents.dispatchEvent(new Event('change'));
+  assert.equal(core.stops, 0);
+});
+
+test('the mounted assembler transfers identical modules and distinguishes invalid input from worker failure', async t => {
+  const dir = await stageRegions(t);
+  const {createMountedAssembler} = await import(join(dir, 'mounted-regions.js'));
+  const {installAotAssemblerWorker} = await import(join(dir, 'devices/aot-assembler-worker.js'));
+  const {assembleRegion} = await import(join(dir, 'devices/aot-region-module.js'));
+  const options = {helpers:{}, pcOffset:0, memoryPages:2, chain:true, fragmentEntries:true};
+  const fragments = [{entry:4, entries:[4], code:[0, 0x41, 0, 0x0b], relocs:[]}];
+  const expected = assembleRegion(fragments, options).bytes;
+  const controller = new AbortController();
+  let sent = 0, stopped = 0;
+  const worker = {
+    postMessage(data) {
+      ++sent;
+      scope.onmessage({data:structuredClone(data)});
+    },
+    terminate() { ++stopped; }
+  };
+  const scope = {
+    postMessage(data, transfer) {
+      worker.onmessage({data:structuredClone(data, {transfer})});
+    }
+  };
+  installAotAssemblerWorker(scope);
+  const client = createMountedAssembler(options, controller.signal, () => worker);
+  t.after(() => client.terminate());
+  await assert.rejects(client.assemble([]), /no fragments/);
+  assert.deepEqual(await client.assemble(fragments), expected);
+  assert.equal(client.failed, null);
+  worker.postMessage = () => { ++sent; worker.onmessageerror(); };
+  assert.deepEqual(await client.assemble(fragments), expected);
+  assert.deepEqual(await client.assemble(fragments), expected);
+  assert.ok(client.failed);
+  assert.equal(sent, 3);
+  assert.equal(stopped, 1);
+});
+
+test('retiring the planner drops a pending assembly without synchronous retry', async t => {
+  const dir = await stageRegions(t);
+  const {createMountedAssembler} = await import(join(dir, 'mounted-regions.js'));
+  const controller = new AbortController();
+  let stopped = 0;
+  const worker = {postMessage() {}, terminate() { ++stopped; }};
+  const client = createMountedAssembler({}, controller.signal, () => worker);
+  const pending = client.assemble([]);
+  controller.abort();
+  client.terminate();
+  await assert.rejects(pending, {name:'AbortError'});
+  assert.equal(stopped, 1);
+});
+
+test('a delayed module must still match the live core when assembly completes', {timeout:5000}, async t => {
+  const dir = await stageRegions(t);
+  const image = syntheticDisc();
+  const {planDisc} = await import(join(dir, 'devices/aot-recomp.js'));
+  const plan = await planDisc(async (offset, length) => image.slice(offset, offset + length));
+  // Only the native translation interface is synthetic. Exercise the staged
+  // optimizer, assembler, Rust policy, heap decoder and install queue.
+  writeFileSync(join(dir, 'devices/aot-orchestrator.js'), `
+    export const yieldToEventLoop = () => {};
+    export const coreHeapBases = core => core.bases;
+    export const coreAotKeyParts = core => ({compilerVersion:1, codegenMask:core.mask});
+    export const coreAssembleOptions = () => ({assemble:{helpers:{}, pcOffset:0, memoryPages:2}});
+    export const coreRegionTranslator = core => ({
+      translate:batch => batch.map(({entry}) => ({fragment:{entry, entries:[entry],
+        heapBases:core.bases, layout:core.layout, code:[0, 0x41, 0, 0x0b], relocs:[]}}))
+    });
+  `);
+  t.mock.method(globalThis, 'fetch', async url => new Response(readFileSync(url),
+    {headers:{'Content-Type':'application/wasm'}}));
+  const {beginRegionPlan} = await import(join(dir, 'regions.js'));
+  const {assembleRegion} = await import(join(dir, 'devices/aot-region-module.js'));
+  for (const change of ['none', 'bases', 'layout', 'mask', 'abort']) {
+    let queued = 0, enabled = 0, closed = false;
+    const core = {
+      mask:0, layout:123, bases:[1024, 64], HEAPU8:new Uint8Array(65536),
+      _malloc:() => 8, _free() {}, _DolphinWeb_AotRamReady:() => true,
+      _DolphinWeb_AotLayoutHash:() => core.layout,
+      _DolphinWeb_AotQueueRegion:() => ++queued,
+      _DolphinWeb_JitSetRegionsEnabled:() => ++enabled
+    };
+    const started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const createAssembler = options => ({
+      async assemble(fragments) {
+        const {bytes} = assembleRegion(fragments, options);
+        started.resolve();
+        await resume.promise;
+        return bytes;
+      },
+      terminate() { closed = true; }
+    });
+    const session = beginRegionPlan(core, () => false, () => ({discKey:'test', plan}), {createAssembler});
+    await started.promise;
+    if (change === 'bases') core.bases = [2048, 64];
+    if (change === 'layout') ++core.layout;
+    if (change === 'mask') ++core.mask;
+    if (change === 'abort') session.close();
+    resume.resolve();
+    while (session.metrics().state === 'preparing') {
+      t.signal.throwIfAborted();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    const accepted = Number(change === 'none');
+    assert.equal(queued, accepted, change);
+    assert.equal(enabled, accepted, change);
+    assert.equal(closed, true, change);
+    if (!accepted && change !== 'abort') assert.equal(session.metrics().stale, 1, change);
+    session.close();
   }
 });

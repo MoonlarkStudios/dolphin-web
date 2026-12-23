@@ -114,10 +114,40 @@ set_source_files_properties(${vi_probe} PROPERTIES GENERATED TRUE)
 target_sources(dolphin_browser_region-unmatched PRIVATE ${vi_probe})
 add_dispatch_probe(region-audio DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_REGIONS=1
   DOLPHIN_GUEST_REGION_FE=1 DOLPHIN_GUEST_MIXER=1)
-# Only the provenance probe substitutes the instrumented mixer for the archive member.
+# Only provenance probes substitute the instrumented mixer for the archive member.
 set(mixer_probe "${guest}/Mixer.cpp")
-set_source_files_properties("${mixer_probe}" PROPERTIES GENERATED TRUE)
 target_sources(dolphin_browser_region-audio PRIVATE "${mixer_probe}")
+
+# Stage phase sampling and rewind policy in the probe alone. These objects
+# resolve ahead of the normal core archive members. The inputs already exist
+# before configure. Marking them GENERATED could create a dependency cycle.
+function(add_audio_probe)
+  set(dir "libretro-build/audio-production/guest")
+  set(patches "${RETRO_ROOT}/test/audio-guest.patch" "${RETRO_ROOT}/test/audio-mixer.patch")
+  get_target_property(core_dir core SOURCE_DIR)
+  set(inputs "${interpreter}" "${guest}/Fifo.cpp" "${core_dir}/CoreTiming.cpp" "${mixer_probe}")
+  set(probes "")
+  foreach(input IN LISTS inputs)
+    get_filename_component(name "${input}" NAME)
+    list(APPEND probes "${RETRO_ROOT}/${dir}/${name}")
+  endforeach()
+  add_custom_command(OUTPUT ${probes}
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
+    COMMAND "${CMAKE_COMMAND}" -E copy ${inputs} "${dir}"
+    COMMAND git apply --no-index --whitespace=error-all "--directory=${dir}" ${patches}
+    DEPENDS ${inputs} ${patches} WORKING_DIRECTORY "${RETRO_ROOT}" VERBATIM)
+  add_retroarch(dolphin_audio_worker "${RETRO_ROOT}/libretro-build/audio-production"
+    "${out}/audio-production.rsp" "${entrypoint}" ${probes} ${sources})
+  foreach(property IN ITEMS COMPILE_DEFINITIONS COMPILE_OPTIONS INCLUDE_DIRECTORIES)
+    get_target_property(regular dolphin_emulatorjs ${property})
+    set_property(TARGET dolphin_audio_worker PROPERTY ${property} "${regular}")
+  endforeach()
+  target_compile_definitions(dolphin_audio_worker PRIVATE
+    DOLPHIN_AUDIO_PRODUCTION=1 DOLPHIN_GUEST_MIXER=1 DOLPHIN_GUEST_SERVICE=1)
+  target_include_directories(dolphin_audio_worker PRIVATE "${RETRO_ROOT}/test" "${RETRO_ROOT}/platform")
+endfunction()
+add_audio_probe()
+
 # Change one thing at a time against the combined dispatch and exit control.
 add_dispatch_probe(masked DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_FP_GUARD)
 add_dispatch_probe(lookup DOLPHIN_GUEST_FAST_EXIT=1 DOLPHIN_GUEST_FAST_LOOKUP=1)

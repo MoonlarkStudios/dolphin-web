@@ -1,6 +1,9 @@
 # wasm-dolphin/vendor/dolphin/Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreter.cpp
 # SHA256 665cc25b66fb8e11ca82f3692626e0376cf60276454f29165a07b746ea4240ba
 # Shared execution and compiler changes. Profiling and differential hooks stay probe-only.
+# Helpers must halt on alignment faults before the generated RA update and any
+# following instruction. SingleStepInner handles DSI itself but leaves program
+# and alignment exceptions pending. Both oracles dispatch them at the fault PC.
 --- a/CachedInterpreter.cpp
 +++ b/CachedInterpreter.cpp
 @@ -5,4 +5,54 @@
@@ -113,6 +116,14 @@
 +#endif
  // Synchronous WASM JIT block compile, called from the pthread that owns
  // the cached interpreter. Day-6 attempted to move this off the pthread
+@@ -790,6 +880,6 @@
+ }
+ template <typename T>
+-void SlowMemWrite(Core::System& system, u32 kind, T value, u32 address)
++void SlowMemWrite(Core::System& system, u32 kind, Common::MakeAtLeastU32<T> value, u32 address)
+ {
+   system.GetMMU().Write<T>(value, address);
+   CountSlowMemAccess(kind);
 @@ -848,5 +938,5 @@
  // reset >= 0: zero the totals and count from the next slice boundary on;
  // < 0: only read. Returns the MemAccessStatsV1 address.
@@ -158,6 +169,14 @@
 +extern "C" DOLPHIN_WEB_PROBE_API u32 DolphinWeb_JitDumpBlocksCount()
  {
    return static_cast<u32>(s_block_dump.size() / 3);
+@@ -1282,5 +1372,5 @@
+ // Same mapping as EmitMem1ViewOffset: only the 0x8 and 0xC views are RAM.
+-static u32 Mem1ViewOffset(u32 address)
++static u32 Mem1ViewOffset(u32 address, bool cached_only = false)
+ {
+-  return (address ^ 0x80000000u) & 0xbfffffffu;
++  return (address ^ 0x80000000u) & (cached_only ? 0xffffffffu : 0xbfffffffu);
+ }
 @@ -1418,4 +1508,10 @@
  extern "C" u32 DolphinWeb_CachedInterpreterReadU32(int state_ptr, u32 address)
  {
@@ -224,6 +243,13 @@
 +#endif
    (void)state_ptr;
    Core::System::GetInstance().GetMMU().Write<u16>(value, address);
+@@ -1478,5 +1604,5 @@
+                                                    u32 current_pc, u32 downcount)
+ {
+-  if ((ppc_state.Exceptions & (EXCEPTION_DSI | EXCEPTION_PROGRAM)) == 0)
++  if ((ppc_state.Exceptions & (EXCEPTION_DSI | EXCEPTION_PROGRAM | EXCEPTION_ALIGNMENT)) == 0)
+     return false;
+
 @@ -1491,4 +1617,10 @@
                                                  u32 current_pc, u32 downcount)
  {
@@ -290,6 +316,13 @@
 +#endif
    (void)state_ptr;
    (void)unused_a;
+@@ -1701,5 +1863,5 @@
+   const u32 element_bytes = PairedQuantizedElementBytes(type);
+   const u32 bytes = inst.W ? element_bytes : element_bytes * 2;
+-  const u32 offset = Mem1ViewOffset(address);
++  const u32 offset = Mem1ViewOffset(address, store);
+   const u32 ram_size = system.GetMemory().GetRamSizeReal();
+   if (offset > ram_size - bytes)
 @@ -1792,4 +1954,10 @@
                                                   u32 downcount, u32 unused)
  {
@@ -361,6 +394,13 @@
 +#endif
    auto& system = Core::System::GetInstance();
    auto& interpreter = system.GetInterpreter();
+@@ -2143,5 +2342,5 @@
+       CountSlowMemAccess(static_cast<u32>(kind));
+   }
+-  if ((ppc_state.Exceptions & (EXCEPTION_DSI | EXCEPTION_PROGRAM)) != 0)
++  if ((ppc_state.Exceptions & (EXCEPTION_DSI | EXCEPTION_PROGRAM | EXCEPTION_ALIGNMENT)) != 0)
+   {
+     ppc_state.pc = current_pc;
 @@ -2235,6 +2434,6 @@
  constexpr u32 WASM_IMPORT_INTERPRET_INDEX = 13;
  constexpr u32 WASM_IMPORT_FMA_INDEX = 15;
@@ -548,6 +588,38 @@
 +  }
 
    body.push_back(0x04);
+@@ -3560,14 +3851,13 @@
+ }
+
+-// [i32 address] -> [i32 offset]: the MEM1 offset of an address in the
+-// 0x80000000 (cached) or 0xC0000000 (uncached) view, the only ones the
+-// standard BATs map; any other address yields a value >= 0x3fffffff, so the
+-// caller's "offset < RAM size" test sends it to the MMU helper, as the
+-// interpreter does (0x0xxxxxxx and 0x4xxxxxxx are not RAM).
+-void EmitMem1ViewOffset(std::vector<u8>& body)
++// For narrow or potentially unaligned stores keep bit 30 so the uncached alias
++// fails the bounds check. The MMU handles data duplication and the PI interrupt.
++void EmitMem1ViewOffset(std::vector<u8>& body, bool cached_only = false)
+ {
+   EmitI32Const(body, 0x80000000);
+   body.push_back(0x73);  // i32.xor: the 0x8 and 0xC views lose bit 31
++  if (cached_only)
++    return;
+   EmitI32Const(body, 0xbfffffff);
+   body.push_back(0x71);  // i32.and: the 0xC view folds onto 0x8; others keep bit 31
+ }
+@@ -3581,8 +3871,9 @@
+ }
+
+-void EmitIsMem1AddressForSize(std::vector<u8>& body, const WasmStateLayout& layout, u32 bytes)
++void EmitIsMem1AddressForSize(std::vector<u8>& body, const WasmStateLayout& layout, u32 bytes,
++                              bool cached_only = false)
+ {
+   EmitLocalGet(body, 1);
+-  EmitMem1ViewOffset(body);
++  EmitMem1ViewOffset(body, cached_only);
+   EmitI32Const(body, layout.ram_size_real - bytes);
+   body.push_back(0x4d);
 @@ -3647,5 +3938,8 @@
  void EmitBswap32FromLocal(std::vector<u8>& body, u32 local_index)
  {
@@ -557,6 +629,33 @@
 +#endif
    {
      EmitLocalGet(body, local_index);
+@@ -3945,7 +4239,7 @@
+ void EmitWriteU32MaybeDirect(std::vector<u8>& body, const WasmStateLayout& layout)
+ {
+   EmitLocalGet(body, 1);
+-  EmitMem1ViewOffset(body);
++  EmitMem1ViewOffset(body, /*cached_only=*/true);
+   body.push_back(0x22);
+   EmitU32Leb(body, 3);
+   EmitI32Const(body, layout.ram_size_real - sizeof(u32));
+@@ -3973,7 +4267,7 @@
+ void EmitWriteU8MaybeDirect(std::vector<u8>& body, const WasmStateLayout& layout)
+ {
+   EmitLocalGet(body, 1);
+-  EmitMem1ViewOffset(body);
++  EmitMem1ViewOffset(body, /*cached_only=*/true);
+   body.push_back(0x22);
+   EmitU32Leb(body, 3);
+   EmitI32Const(body, layout.ram_size_real - sizeof(u8));
+@@ -3999,7 +4293,7 @@
+ void EmitWriteU16MaybeDirect(std::vector<u8>& body, const WasmStateLayout& layout)
+ {
+   EmitLocalGet(body, 1);
+-  EmitMem1ViewOffset(body);
++  EmitMem1ViewOffset(body, /*cached_only=*/true);
+   body.push_back(0x22);
+   EmitU32Leb(body, 3);
+   EmitI32Const(body, layout.ram_size_real - sizeof(u16));
 @@ -4143,4 +4437,8 @@
  u32 WasmFpScratchLocal(u32 n)
  {
@@ -597,11 +696,11 @@
 +    EmitStateLoadU32(body, layout.fpscr_offset);
 +    EmitI32Const(body, FPSCR_ANY_E | FPSCR_FEX);
 +    body.push_back(0x71);
-+    // Preserve the helper's post-operation DSI and Program fault delivery.
++    // Preserve the helper's synchronous fault delivery.
 +    const auto& state = Core::System::GetInstance().GetPPCState();
 +    const auto base = reinterpret_cast<std::uintptr_t>(&state);
 +    EmitStateLoadU32(body, static_cast<u32>(reinterpret_cast<std::uintptr_t>(&state.Exceptions) - base));
-+    EmitI32Const(body, EXCEPTION_DSI | EXCEPTION_PROGRAM);
++    EmitI32Const(body, EXCEPTION_DSI | EXCEPTION_PROGRAM | EXCEPTION_ALIGNMENT);
 +    body.insert(body.end(), {0x71, 0x72, 0x45});  // masked faults | FPSCR bits, eqz
 +#ifdef DOLPHIN_GUEST_FP_FALLBACK
 +    // Close the typed if before the existing arithmetic branch.
@@ -613,6 +712,13 @@
 +#endif
    HintNextIf(body, true);  // FP exceptions off
    body.push_back(0x04);
+@@ -6377,5 +6712,5 @@
+   body.push_back(0x71);
+
+-  EmitIsMem1AddressForSize(body, layout, inst.W ? sizeof(u32) : sizeof(u64));
++  EmitIsMem1AddressForSize(body, layout, inst.W ? sizeof(u32) : sizeof(u64), store);
+   body.push_back(0x71);
+ }
 @@ -8538,4 +8873,25 @@
  bool RegionInterpretsInline(const PPCAnalyst::CodeOp& op);
 
@@ -1445,6 +1551,13 @@
 +#endif
    return sizeof(AnyCallback) + sizeof(operands);
  }
+@@ -11401,5 +12158,5 @@
+   operands.func(operands.interpreter, operands.inst);
+
+-  if ((ppc_state.Exceptions & (EXCEPTION_DSI | EXCEPTION_PROGRAM)) != 0)
++  if ((ppc_state.Exceptions & (EXCEPTION_DSI | EXCEPTION_PROGRAM | EXCEPTION_ALIGNMENT)) != 0)
+   {
+     ppc_state.pc = operands.current_pc;
 @@ -11479,4 +12236,8 @@
    {
  #ifdef __EMSCRIPTEN__
@@ -1454,6 +1567,41 @@
 +#endif
      const s32 before = ppc_state.downcount;
      if (s_sampling_lookups)  // timing on
+@@ -11911,5 +12672,5 @@
+
+   u8* ram = system.GetMemory().GetRAM();
+-  const u32 offset = Mem1ViewOffset(address);
++  const u32 offset = Mem1ViewOffset(address, store);
+   const u32 ram_size = system.GetMemory().GetRamSizeReal();
+   const bool in_ram = !ppc_state.msr.LE && ram != nullptr && offset < ram_size &&
+@@ -11988,5 +12749,5 @@
+
+   u8* ram = system.GetMemory().GetRAM();
+-  const u32 offset = Mem1ViewOffset(address);
++  const u32 offset = Mem1ViewOffset(address, store_byte || store_half);
+   const u32 ram_size = system.GetMemory().GetRamSizeReal();
+   const u32 bytes = (load_half || store_half) ? sizeof(u16) : sizeof(u8);
+@@ -12010,5 +12771,5 @@
+       ram[offset] = static_cast<u8>(ppc_state.gpr[inst.RS]);
+     else
+-      SlowMemWrite<u8>(system, kIntStore, static_cast<u8>(ppc_state.gpr[inst.RS]), address);
++      SlowMemWrite<u8>(system, kIntStore, ppc_state.gpr[inst.RS], address);
+
+     if ((ppc_state.Exceptions & EXCEPTION_DSI) == 0 && update)
+@@ -12036,5 +12797,5 @@
+       WriteRamU16BE(ram, offset, static_cast<u16>(ppc_state.gpr[inst.RS]));
+     else
+-      SlowMemWrite<u16>(system, kIntStore, static_cast<u16>(ppc_state.gpr[inst.RS]), address);
++      SlowMemWrite<u16>(system, kIntStore, ppc_state.gpr[inst.RS], address);
+
+     if ((ppc_state.Exceptions & EXCEPTION_DSI) == 0 && update)
+@@ -12060,5 +12821,5 @@
+   const u32 bytes = register_count * sizeof(u32);
+   u8* ram = system.GetMemory().GetRAM();
+-  const u32 offset = Mem1ViewOffset(start_address);
++  const u32 offset = Mem1ViewOffset(start_address, store);
+   const u32 ram_size = system.GetMemory().GetRamSizeReal();
+   const bool in_ram = !ppc_state.msr.LE && ram != nullptr && offset < ram_size &&
 @@ -12843,4 +13604,7 @@
 
    ++s_wasm_block_run_count;
@@ -1470,7 +1618,18 @@
 +#endif
      ppc_state.pc = ppc_state.npc;
      ppc_state.downcount -= operands.downcount;
-@@ -13328,4 +14095,11 @@
+@@ -13058,5 +13825,10 @@
+           }
+           PPCAnalyst::CodeBuffer c_buffer(m_code_buffer.size());
++          PPCAnalyst::BlockStats stats{};
++          PPCAnalyst::BlockRegStats gpa{}, fpa{};
+           PPCAnalyst::CodeBlock c_block;
++          c_block.m_stats = &stats;
++          c_block.m_gpa = &gpa;
++          c_block.m_fpa = &fpa;
+           const u32 c_next = analyzer.Analyze(cur_target, &c_block, &c_buffer, c_buffer.size());
+           if (c_block.m_memory_exception || c_block.m_num_instructions == 0)
+@@ -13328,4 +14100,11 @@
 
    ++s_wasm_block_compile_count;
 +#ifdef DOLPHIN_GUEST_CENSUS
@@ -1482,7 +1641,7 @@
 +#endif
    if (did_merge)
      ++s_wasm_block_merge_count;
-@@ -13348,4 +14122,17 @@
+@@ -13348,4 +14127,17 @@
        did_merge || compiled_entire_block || compiled_block_ends_with_branch;
  #if DOLPHIN_WEB_STATIC_EXIT_LINKS
 +#ifdef DOLPHIN_GUEST_JOIN
@@ -1500,42 +1659,49 @@
 +#endif
    StaticExitLinks::Descriptor static_links;
    if (fuse_end_block)
-@@ -13578,5 +14365,5 @@
+@@ -13578,5 +14370,5 @@
  // returns the number of triplets, or -1 when the core is not the
  // CachedInterpreter.
 -extern "C" EMSCRIPTEN_KEEPALIVE int DolphinWeb_JitDumpBlocksNowForTest()
 +extern "C" DOLPHIN_WEB_PROBE_API int DolphinWeb_JitDumpBlocksNowForTest()
  {
    auto* jit = dynamic_cast<CachedInterpreter*>(Core::System::GetInstance().GetJitInterface().GetCore());
-@@ -13590,5 +14377,5 @@
+@@ -13590,5 +14382,5 @@
  // Drives the armed warmup with a synthetic field counter, as the CPU thread
  // would at the start of each slice; returns the engaged field or -1.
 -extern "C" EMSCRIPTEN_KEEPALIVE double DolphinWeb_JitArmedStepForTest(double frame)
 +extern "C" DOLPHIN_WEB_PROBE_API double DolphinWeb_JitArmedStepForTest(double frame)
  {
    ApplyArmedWasmPolicyAt(static_cast<u64>(frame));
-@@ -14705,5 +15492,5 @@
+@@ -14690,5 +15482,5 @@
+     const u32 pc = ppc.pc;
+     interpreter.SingleStepInner();
+-    if (ppc.Exceptions & EXCEPTION_PROGRAM)
++    if (ppc.Exceptions & (EXCEPTION_PROGRAM | EXCEPTION_ALIGNMENT))
+     {
+       ppc.pc = pc;
+@@ -14705,5 +15497,5 @@
  // returns the handle: 0 when the engine rejects the module. Lets a test prove
  // that a CompileError/LinkError is contained instead of killing the thread.
 -extern "C" EMSCRIPTEN_KEEPALIVE int DolphinWeb_JitCompileBytesForTest(const u8* bytes, u32 size)
 +extern "C" DOLPHIN_WEB_PROBE_API int DolphinWeb_JitCompileBytesForTest(const u8* bytes, u32 size)
  {
    return CompileWasmCachedInterpreterBlockForTest(std::vector<u8>(bytes, bytes + size));
-@@ -14711,5 +15498,5 @@
+@@ -14711,5 +15503,5 @@
 
  // As TryWriteWasmBlock compiles a block retried because its module is ready.
 -extern "C" EMSCRIPTEN_KEEPALIVE int DolphinWeb_JitCompileBytesInPlaceForTest(const u8* bytes, u32 size)
 +extern "C" DOLPHIN_WEB_PROBE_API int DolphinWeb_JitCompileBytesInPlaceForTest(const u8* bytes, u32 size)
  {
    return CompileWasmCachedInterpreterBlockForTest(std::vector<u8>(bytes, bytes + size), true);
-@@ -14740,5 +15527,5 @@
+@@ -14740,5 +15532,5 @@
  });
 
 -extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_JitFailNextInstance()
 +extern "C" DOLPHIN_WEB_PROBE_API void DolphinWeb_JitFailNextInstance()
  {
    DolphinWeb_JitFailNextInstanceForTest();
-@@ -14755,15 +15542,15 @@
+@@ -14755,15 +15547,15 @@
  });
 
 -extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_JitFailNextTableGrow()
@@ -1554,7 +1720,7 @@
 +extern "C" DOLPHIN_WEB_PROBE_API const char* DolphinWeb_JitOracleMessage()
  {
    return s_jit_oracle_message.c_str();
-@@ -14780,10 +15567,10 @@
+@@ -14780,10 +15572,10 @@
  // FP unavailable, as the interpreter does.
  bool s_jit_oracle_compile_with_fp = false;
 -extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_JitOracleCompileWithFpForTest(int on)
@@ -1567,14 +1733,25 @@
 +extern "C" DOLPHIN_WEB_PROBE_API int DolphinWeb_JitOracleRun(u32 word_count, u32 disable_mask)
  {
    auto& system = Core::System::GetInstance();
-@@ -14928,5 +15715,5 @@
+@@ -14846,5 +15638,10 @@
+     if (s_jit_oracle_compile_with_fp)
+       ppc.msr.FP = 1;
++    PPCAnalyst::BlockStats stats{};
++    PPCAnalyst::BlockRegStats gpa{}, fpa{};
+     PPCAnalyst::CodeBlock block;
++    block.m_stats = &stats;
++    block.m_gpa = &gpa;
++    block.m_fpa = &fpa;
+     const u32 next_pc = analyzer.Analyze(ppc.pc, &block, &buffer, buffer.size());
+     if (block.m_memory_exception || block.m_num_instructions == 0)
+@@ -14928,5 +15725,5 @@
 
  // Marker for tests: the block JIT's mtmsr takes pending exceptions (0076).
 -extern "C" EMSCRIPTEN_KEEPALIVE int DolphinWeb_JitMtmsrTakesPendingExceptions()
 +extern "C" DOLPHIN_WEB_PROBE_API int DolphinWeb_JitMtmsrTakesPendingExceptions()
  {
    return 1;
-@@ -14988,4 +15775,29 @@
+@@ -14988,4 +15785,30 @@
      h *= 0x01000193u;
    }
 +#if defined(DOLPHIN_WEB_REGION_MSR) && !defined(DOLPHIN_WEB_REGION_FE)
@@ -1602,9 +1779,10 @@
 +  h = (h ^ 0x46453031u) * 0x01000193u;
 +#endif
 +  h = (h ^ 0x47503332u) * 0x01000193u;  // GP32: reject regions with deferred FIFO bursts.
++  h = (h ^ 0x53544154u) * 0x01000193u;  // STAT: require independent analyzer statistics.
    return h != 0 ? h : 1;
  }
-@@ -15057,4 +15869,10 @@
+@@ -15057,4 +15880,13 @@
    // successor) as long as only MSR.EE changed; else it exits as `exits`.
    bool msr_guard = false;
 +#ifdef DOLPHIN_WEB_REGION_XER
@@ -1613,9 +1791,12 @@
 +#ifdef DOLPHIN_WEB_REGION_RFI
 +  bool rfi = false;
 +#endif
++#ifdef DOLPHIN_WEB_REGION_CONTINUE
++  std::vector<u32> paired_words;
++#endif
  };
 
-@@ -15108,4 +15926,13 @@
+@@ -15108,4 +15940,38 @@
  }
 
 +#ifdef DOLPHIN_WEB_REGION_XER
@@ -1627,9 +1808,47 @@
 +}
 +#endif
 +
++#ifdef DOLPHIN_WEB_REGION_CONTINUE
++// This ABI covers one complete, contiguous, unit-cycle FP return. Rust
++// separately checks the exact opcode forms, data flow and Wasm frame.
++constexpr u32 PAIRED_WORDS = 51;
++
++bool IsPairedCandidate(const PPCAnalyst::CodeBuffer& buffer, const FragmentBlock& block,
++                       u32 resume_pc, u32 limit)
++{
++  if (!block.fpu || block.cycles != PAIRED_WORDS || block.exits || block.call ||
++      block.msr_guard || block.xer_guard || block.rfi || !block.successors.empty() ||
++      resume_pc != block.start + 4 * PAIRED_WORDS || resume_pc > limit ||
++      buffer[PAIRED_WORDS - 1].inst.hex != 0x4e800020u)
++    return false;
++  for (u32 i = 0; i < PAIRED_WORDS; ++i)
++  {
++    const PPCAnalyst::CodeOp& op = buffer[i];
++    if (op.address != block.start + 4 * i || op.opinfo->num_cycles != 1 || op.skip ||
++        op.canEndBlock != (i + 1 == PAIRED_WORDS) || op.branchUsesCtr || op.branchIsIdleLoop ||
++        op.skipLRStack || !IsPpcWasmDirectInstructionCandidate(op))
++      return false;
++  }
++  return true;
++}
++#endif
++
  bool BuildFragmentBlock(Core::System& system, u32 pc, u32 limit, FragmentBlock* out)
  {
-@@ -15139,4 +15966,41 @@
+@@ -15114,5 +15980,12 @@
+   analyzer.SetBranchFollowingEnabled(false);
+   PPCAnalyst::CodeBuffer buffer(JIT_ORACLE_MAX_WORDS + 8);
++  // Analyze increments the cycle total before reading the first-FPU flag.
++  // Both analyses need distinct counters for the lifetime of this block.
++  PPCAnalyst::BlockStats stats{};
++  PPCAnalyst::BlockRegStats gpa{}, fpa{};
+   PPCAnalyst::CodeBlock block;
++  block.m_stats = &stats;
++  block.m_gpa = &gpa;
++  block.m_fpa = &fpa;
+   const std::size_t max_ops =
+       std::min<std::size_t>(buffer.size(), limit > pc ? (limit - pc) / 4 : 1);
+@@ -15139,4 +16012,41 @@
    {
      const PPCAnalyst::CodeOp& op = buffer[prefix];
 +#ifdef DOLPHIN_WEB_REGION_XER
@@ -1671,7 +1890,16 @@
 +#endif
      if ((!IsPpcWasmDirectInstructionCandidate(op) && !RegionInterpretsInline(op)) ||
          ((op.opinfo->flags & FL_USE_FPU) != 0 && !ppc.msr.FP && !t_aot_translating) ||
-@@ -15164,4 +16028,10 @@
+@@ -15151,5 +16061,7 @@
+   if (prefix == 0)
+     return false;
+-  const u32 resume_pc = prefix == block.m_num_instructions ? next_pc : buffer[prefix].address;
++  // Record completeness before a cut re-analyzes just the prefix.
++  const bool complete = prefix == block.m_num_instructions;
++  const u32 resume_pc = complete ? next_pc : buffer[prefix].address;
+   if (prefix < block.m_num_instructions)
+   {
+@@ -15164,4 +16076,10 @@
    }
    const PPCAnalyst::CodeOp& last = buffer[prefix - 1];
 +#ifdef DOLPHIN_WEB_REGION_XER
@@ -1682,7 +1910,37 @@
 +#endif
    const bool ends_with_branch = last.canEndBlock;
    WasmFragmentRelocs fragment;
-@@ -15570,4 +16440,17 @@
+@@ -15236,4 +16154,12 @@
+     if (conditional)
+       out->return_fallthrough = last.address + 4;
++#ifdef DOLPHIN_WEB_REGION_CONTINUE
++    if (complete && prefix == PAIRED_WORDS && IsPairedCandidate(buffer, *out, resume_pc, limit))
++    {
++      out->paired_words.reserve(PAIRED_WORDS);
++      for (u32 i = 0; i < PAIRED_WORDS; ++i)
++        out->paired_words.push_back(buffer[i].inst.hex);
++    }
++#endif
+   }
+   return true;
+@@ -15242,4 +16168,7 @@
+ struct RegionFragment
+ {
++#ifdef DOLPHIN_WEB_REGION_CONTINUE
++  std::vector<u32> paired_words;
++#endif
+   std::vector<u32> entries;  // block starts, the entry first
+   std::vector<u8> code;
+@@ -15326,4 +16255,8 @@
+     blocks.push_back(std::move(fb));
+   }
++#ifdef DOLPHIN_WEB_REGION_CONTINUE
++  if (blocks.size() == 1)
++    out->paired_words = std::move(blocks.front().paired_words);
++#endif
+   // Block index by start (0133): the order of the bodies in the fragment.
+   std::unordered_map<u32, u32> index_of;
+@@ -15570,4 +16503,17 @@
      EmitI32Const(code, b.cycles);
      code.push_back(0x6b);  // i32.sub
 +#ifdef DOLPHIN_WEB_REGION_RFI
@@ -1700,7 +1958,7 @@
 +#endif
      code.push_back(0x22);  // local.tee
      EmitU32Leb(code, WASM_FRAME_DOWNCOUNT_LOCAL);
-@@ -15577,4 +16460,29 @@
+@@ -15577,4 +16523,29 @@
      code.push_back(0x0d);  // br_if $X
      EmitU32Leb(code, exit_depth);
 +#ifdef DOLPHIN_WEB_REGION_XER
@@ -1730,7 +1988,7 @@
 +#endif
      if (b.msr_guard)
      {
-@@ -15586,8 +16494,18 @@
+@@ -15586,8 +16557,18 @@
        EmitI32Const(code, static_cast<s32>(~0x8000u));
        code.push_back(0x71);  // i32.and
 +#ifdef DOLPHIN_WEB_REGION_MSR
@@ -1749,7 +2007,7 @@
 +#endif
        code.push_back(0x0f);  // return
        code.push_back(0x0b);  // end
-@@ -15598,5 +16516,9 @@
+@@ -15598,5 +16579,9 @@
        // predecessors are unlikely edges, and this one is unconditional.
        flush_frame();
 +#ifdef DOLPHIN_GUEST_REGION_RETURNS
@@ -1759,7 +2017,7 @@
 +#endif
        code.push_back(0x0f);  // return
      }
-@@ -15764,5 +16686,9 @@
+@@ -15764,5 +16749,9 @@
    code.insert(code.end(), {0x0b, 0x0b});  // end $L; end $X: the shared exit
    flush_frame();
 +#ifdef DOLPHIN_GUEST_REGION_RETURNS
@@ -1769,49 +2027,71 @@
 +#endif
    code.push_back(0x0b);  // end
    return true;
-@@ -15781,5 +16707,5 @@
+@@ -15781,5 +16770,5 @@
  // value) per reloc, then the code bytes packed little-endian; null when the
  // block at the entry cannot be translated.
 -extern "C" EMSCRIPTEN_KEEPALIVE const u32* DolphinWeb_AotTranslateForTest(
 +extern "C" DOLPHIN_WEB_PROBE_API const u32* DolphinWeb_AotTranslateForTest(
      u32 entry_pc, u32 disable_mask, const u32* ranges, u32 range_count, u32 max_blocks)
  {
-@@ -15838,5 +16764,5 @@
+@@ -15838,5 +16827,5 @@
  // blocks with FPU ops checked at the head. 37 (0196): the four per-game
  // call imports are gone (a bl to those addresses is an ordinary call).
 -constexpr u32 AOT_COMPILER_VERSION = 37;
-+constexpr u32 AOT_COMPILER_VERSION = 37 | (1u << 23);  // Publish 32-byte gather bursts.
++constexpr u32 AOT_COMPILER_VERSION = 37 | (1u << 23) | (1u << 22);  // GP32 and analyzer stats.
  constexpr u32 AOT_MAX_FRAGMENT_BYTES = 1u << 20;
  thread_local std::vector<u32> t_aot_out;
-@@ -15955,5 +16881,5 @@
+@@ -15945,4 +16934,21 @@
+   out.resize(words + (fragment.code.size() + 3) / 4);
+   std::memcpy(out.data() + words, fragment.code.data(), fragment.code.size());
++#ifdef DOLPHIN_WEB_REGION_CONTINUE
++  // Borrowed only until the next translation. PPR1 binds the 51 accepted
++  // words to the primary's checked source, after the second hash. No
++  // trailer bytes belong to the Wasm code or the installation queue.
++  if (fragment.paired_words.size() == PAIRED_WORDS && expected != 0 && range_count == 1 &&
++      range_span[0] == entry_pc && entry_pc >= 0x80000000u && range_span[1] <= 0x81800000u &&
++      range_span[1] > entry_pc && ((entry_pc | range_span[1]) & 3) == 0 &&
++      range_span[1] - entry_pc <= 4 * JIT_ORACLE_MAX_WORDS)
++  {
++    out.insert(out.end(), {0x31525050u, entry_pc, range_span[1], hash_lo, hash_hi, mask});
++    out.insert(out.end(), fragment.paired_words.begin(), fragment.paired_words.end());
++  }
++  else
++  {
++    out.push_back(0);
++  }
++#endif
+   return out.data();
+ }
+@@ -15955,5 +16961,5 @@
  // (0: the real one again), or another field of the layout (field: index in
  // WasmStateLayout), and what Shutdown does to regions.
 -extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_AotLayoutShiftForTest(u32 shift)
 +extern "C" DOLPHIN_WEB_PROBE_API void DolphinWeb_AotLayoutShiftForTest(u32 shift)
  {
    s_layout_shift_field_for_test = offsetof(WasmStateLayout, ram_base) / sizeof(u32);
-@@ -15961,5 +16887,5 @@
+@@ -15961,5 +16967,5 @@
  }
 
 -extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_AotLayoutShiftFieldForTest(u32 field, u32 shift)
 +extern "C" DOLPHIN_WEB_PROBE_API void DolphinWeb_AotLayoutShiftFieldForTest(u32 field, u32 shift)
  {
    s_layout_shift_field_for_test = field;
-@@ -15967,5 +16893,5 @@
+@@ -15967,5 +16973,5 @@
  }
 
 -extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_AotForgetRegionsForTest()
 +extern "C" DOLPHIN_WEB_PROBE_API void DolphinWeb_AotForgetRegionsForTest()
  {
    ForgetAllRegions();
-@@ -15986,5 +16912,5 @@
+@@ -15986,5 +16992,5 @@
  // The layout's fields, in WasmStateLayout order (diagnostics: which one moved).
  // Regions not installed because the core runs under the MMU (0091).
 -extern "C" EMSCRIPTEN_KEEPALIVE u32 DolphinWeb_AotRegionsSkippedMmu()
 +extern "C" DOLPHIN_WEB_PROBE_API u32 DolphinWeb_AotRegionsSkippedMmu()
  {
    return s_regions_skipped_mmu;
-@@ -15993,10 +16919,10 @@
+@@ -15993,10 +16999,10 @@
  // Tests: the MMU mode a game's INI would set (0091), so a test can check that
  // nothing is translated or installed under it.
 -extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_AotMMUModeForTest(int enabled)
@@ -1824,24 +2104,26 @@
 +extern "C" DOLPHIN_WEB_PROBE_API u32 DolphinWeb_AotLayoutWords(u32* out, u32 capacity)
  {
    const WasmStateLayout layout = CurrentWasmStateLayout(Core::System::GetInstance());
-@@ -16015,5 +16941,5 @@
+@@ -16015,5 +17021,5 @@
  }
 
 -extern "C" EMSCRIPTEN_KEEPALIVE u32 DolphinWeb_AotLayoutRefused()
 +extern "C" DOLPHIN_WEB_PROBE_API u32 DolphinWeb_AotLayoutRefused()
  {
    return s_region_layout_refused;
-@@ -16023,5 +16949,5 @@
+@@ -16023,5 +17029,5 @@
  // unchanged when checked again (after an invalidation or a cache clear),
  // regions an invalidation looked at].
 -extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_AotRegionRechecks(u32* out)
 +extern "C" DOLPHIN_WEB_PROBE_API void DolphinWeb_AotRegionRechecks(u32* out)
  {
    out[0] = s_region_invalidated_kept;
-@@ -16032,5 +16958,18 @@
+@@ -16032,5 +17038,20 @@
  extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_AotKeyParts(u32* out)
  {
-+#ifdef DOLPHIN_WEB_REGION_RFI
++#ifdef DOLPHIN_WEB_REGION_CONTINUE
++  out[0] = AOT_COMPILER_VERSION | 0x72200000u;  // RFI plus the PPR1 translation suffix.
++#elif defined(DOLPHIN_WEB_REGION_RFI)
 +  out[0] = AOT_COMPILER_VERSION | 0x72000000u;
 +#elif defined(DOLPHIN_GUEST_REGION_RETURNS)
 +  out[0] = AOT_COMPILER_VERSION | 0x71000000u;
@@ -1857,63 +2139,70 @@
 +#endif
    // Bit 31 (no disable bit uses it): FPRF on (patch 0121), regions translated
    // with and without it never share a cache entry. Bit 30: fused relaxed_madd
-@@ -16043,5 +16982,5 @@
+@@ -16043,5 +17064,5 @@
  // {LE, FE0, FE1, LSQE off}: region entries the 0121 guards refused (counted
  // while the region stats are on; cumulative).
 -extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_RegionGuardRefusals(u32* out)
 +extern "C" DOLPHIN_WEB_PROBE_API void DolphinWeb_RegionGuardRefusals(u32* out)
  {
    std::copy(s_region_guard_refusals.begin(), s_region_guard_refusals.end(), out);
-@@ -16050,5 +16989,5 @@
+@@ -16050,5 +17071,5 @@
  // Tests: FPRF on or off for every tier, as Config::MAIN_FPRF would set it
  // (the JIT cache and regions of the other mode are dropped by the caller).
 -extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_SetFprfForTest(int on)
 +extern "C" DOLPHIN_WEB_PROBE_API void DolphinWeb_SetFprfForTest(int on)
  {
    PowerPC::g_fprf_emulation.store(on != 0, std::memory_order_relaxed);
-@@ -16085,5 +17024,5 @@
+@@ -16085,5 +17106,5 @@
  // and translation on. Returns the PowerPCState address (the region's state
  // argument); RAM is at DolphinWeb_AotTestRam.
 -extern "C" EMSCRIPTEN_KEEPALIVE u32 DolphinWeb_AotTestSetUp()
 +extern "C" DOLPHIN_WEB_PROBE_API u32 DolphinWeb_AotTestSetUp()
  {
    auto& system = Core::System::GetInstance();
-@@ -16094,5 +17033,5 @@
+@@ -16094,5 +17115,5 @@
  }
 
 -extern "C" EMSCRIPTEN_KEEPALIVE u32 DolphinWeb_AotTestRam()
 +extern "C" DOLPHIN_WEB_PROBE_API u32 DolphinWeb_AotTestRam()
  {
    return static_cast<u32>(
-@@ -16102,5 +17041,5 @@
+@@ -16102,5 +17123,5 @@
  // Start state of a call: GPRs from `gprs`, every other register cleared,
  // pc = entry, LR = return address.
 -extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_AotTestReset(const u32* gprs, u32 pc, u32 lr)
 +extern "C" DOLPHIN_WEB_PROBE_API void DolphinWeb_AotTestReset(const u32* gprs, u32 pc, u32 lr)
  {
    auto& ppc = Core::System::GetInstance().GetPPCState();
-@@ -16123,5 +17062,5 @@
+@@ -16123,5 +17144,5 @@
  // Start state from the oracle's 248-word layout (DolphinWeb_AotTestState),
  // at pc: the oracle's programs run as regions (mid-region exits).
 -extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_AotTestLoadState(const u32* in, u32 pc)
 +extern "C" DOLPHIN_WEB_PROBE_API void DolphinWeb_AotTestLoadState(const u32* in, u32 pc)
  {
    auto& ppc = Core::System::GetInstance().GetPPCState();
-@@ -16132,5 +17071,5 @@
+@@ -16132,5 +17153,5 @@
  // The oracle's 248-word state (GPRs, CR, XER, LR, CTR, FPSCR, MSR, GQRs,
  // exceptions, pc, FPRs, the scratch window, SRR0/1, DAR, DSISR).
 -extern "C" EMSCRIPTEN_KEEPALIVE const u32* DolphinWeb_AotTestState()
 +extern "C" DOLPHIN_WEB_PROBE_API const u32* DolphinWeb_AotTestState()
  {
    JitOracleSaveState(Core::System::GetInstance(), s_aot_test_state.data());
-@@ -16141,5 +17080,5 @@
+@@ -16141,5 +17162,5 @@
  // downcount as the interpreter's run loop does. Returns 1 once an exception
  // was taken (translation is off in the handler).
 -extern "C" EMSCRIPTEN_KEEPALIVE int DolphinWeb_AotTestInterpretOne()
 +extern "C" DOLPHIN_WEB_PROBE_API int DolphinWeb_AotTestInterpretOne()
  {
    auto& system = Core::System::GetInstance();
-@@ -16158,9 +17097,9 @@
+@@ -16147,5 +17168,5 @@
+   const u32 pc = ppc.pc;
+   ppc.downcount -= system.GetInterpreter().SingleStepInner();
+-  if (ppc.Exceptions & EXCEPTION_PROGRAM)
++  if (ppc.Exceptions & (EXCEPTION_PROGRAM | EXCEPTION_ALIGNMENT))
+   {
+     ppc.pc = pc;
+@@ -16158,9 +17179,9 @@
  // reaches them traps; the test then puts the stack pointer back.
  extern "C" void _emscripten_stack_restore(std::uintptr_t);
 -extern "C" EMSCRIPTEN_KEEPALIVE u32 DolphinWeb_AotTestStackPointer()
@@ -1925,28 +2214,28 @@
 +extern "C" DOLPHIN_WEB_PROBE_API void DolphinWeb_AotTestStackRestore(u32 sp)
  {
    _emscripten_stack_restore(sp);
-@@ -16174,5 +17113,5 @@
+@@ -16174,5 +17195,5 @@
  // harness off too (their paths are cold); calls, the depth and the returns
  // passed up only when on. Off, a call costs one load and a hinted branch.
 -extern "C" EMSCRIPTEN_KEEPALIVE u32 DolphinWeb_RegionCallStats(int mode)
 +extern "C" DOLPHIN_WEB_PROBE_API u32 DolphinWeb_RegionCallStats(int mode)
  {
    auto& ppc = Core::System::GetInstance().GetPPCState();
-@@ -16184,5 +17123,5 @@
+@@ -16184,5 +17205,5 @@
  }
  // Tests: the call depth region code left (0142), and setting it.
 -extern "C" EMSCRIPTEN_KEEPALIVE u32 DolphinWeb_RegionCallDepthForTest(int set)
 +extern "C" DOLPHIN_WEB_PROBE_API u32 DolphinWeb_RegionCallDepthForTest(int set)
  {
    auto& ppc = Core::System::GetInstance().GetPPCState();
-@@ -16196,5 +17135,5 @@
+@@ -16196,5 +17217,5 @@
  // exception handler (taken by a helper, or pending and taken here as the CPU
  // loop would), 4 refused by the mode (RegionGuardsHold, 0121).
 -extern "C" EMSCRIPTEN_KEEPALIVE int DolphinWeb_AotRunRegionForTest(int handle)
 +extern "C" DOLPHIN_WEB_PROBE_API int DolphinWeb_AotRunRegionForTest(int handle)
  {
    auto& system = Core::System::GetInstance();
-@@ -16205,6 +17144,18 @@
+@@ -16205,6 +17226,18 @@
      return 4;
    ppc.region_call_depth = 0;  // 0142: as TryRunRegion
 -  const int code = DolphinWeb_CachedInterpreterRunWasmBlockForTest(
@@ -1966,14 +2255,14 @@
 +#endif
    // 0142: a guest return passed up past every wasm call (3) is "continue at
    // state.pc", as TryRunRegion takes it.
-@@ -16399,5 +17350,5 @@
+@@ -16399,5 +17432,5 @@
  }  // namespace
 
 -extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_SetJitTimeStatsEnabled(int on)
 +extern "C" DOLPHIN_WEB_PROBE_API void DolphinWeb_SetJitTimeStatsEnabled(int on)
  {
    s_jit_time_stats.store(on != 0, std::memory_order_relaxed);
-@@ -16405,5 +17356,5 @@
+@@ -16405,5 +17438,5 @@
 
  // out: compiles, us (lo, hi), max us of one compile.
 -extern "C" EMSCRIPTEN_KEEPALIVE void DolphinWeb_JitTimeStats(u32* out)

@@ -49,7 +49,24 @@
 +   al_unqueue_buffers(al);
     while (len)
     {
-@@ -202,5 +208,9 @@
+@@ -196,16 +202,37 @@
+       alBufferData(buffer, AL_FORMAT_STEREO16, al->tmpbuf, OPENAL_BUFSIZE, al->rate);
+       al->tmpbuf_ptr = 0;
++#ifdef DOLPHIN_AUDIO_PRODUCTION
++      /* The buffer still belongs to this synchronous write. */
++      EM_ASM({
++         if (Module['onAudioPacket']) Module['onAudioPacket']($0, $1);
++      }, al->tmpbuf, OPENAL_BUFSIZE / 4);
++#endif
+       alSourceQueueBuffers(al->source, 1, &buffer);
+       if (alGetError() != AL_NO_ERROR)
++      {
++#ifdef DOLPHIN_AUDIO_PRODUCTION
++         ++packet_errors;
++#endif
+          return -1;
++      }
+
        alGetSourcei(al->source, AL_SOURCE_STATE, &val);
        if (val != AL_PLAYING)
 +      {
@@ -59,7 +76,12 @@
 +      }
 
        if (alGetError() != AL_NO_ERROR)
-@@ -208,4 +218,5 @@
++      {
++#ifdef DOLPHIN_AUDIO_PRODUCTION
++         ++packet_errors;
++#endif
+          return -1;
++      }
     }
 
 +   audio_stats.rejected += len / 4;

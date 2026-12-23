@@ -28,10 +28,13 @@ export function beginRegions(core, file, busy) {
 
 // The host owns discovery and disc access. Both hosts share translation,
 // memory limits, compilation identity and the same CPU install queue.
-export function beginRegionPlan(core, busy, prepare) {
+export function beginRegionPlan(core, busy, prepare, {createAssembler, beforeTranslate, loadCompiler} = {}) {
+  const stats = {policy:false,requested:Boolean(loadCompiler),rewritten:0,direct:0,fallbacks:0};
+  core.dolphinCompiler = () => ({...stats});
   return regionSession(busy, async (signal, access, warmup) => {
     if (!probeWasmFeatures().tailCall) return;
     const quote = await policy(signal);
+    stats.policy = typeof quote === 'function';
     signal.throwIfAborted();
     const result = await prepare(signal);
     if (!result) return;
@@ -48,14 +51,36 @@ export function beginRegionPlan(core, busy, prepare) {
       helperNames, mask:keyParts.codegenMask, sliceMs:4,
       async yieldNow() {
         await yieldToEventLoop();
+        if (beforeTranslate && !signal.aborted) await beforeTranslate(signal);
+        // Recheck cancellation and ownership after every host wait.
         await access();
       }
     });
     if (!translator) return;
+    const assembleOptions = {...assemble, fragmentEntries:Boolean(keyParts.codegenMask & (1 << 16))};
+    const assembler = createAssembler?.(assembleOptions, signal);
+    let compiler;
+    if (loadCompiler && assembler) {
+      try {
+        const deadline = AbortSignal.any([signal,AbortSignal.timeout(5000)]);
+        const create = await loadCompiler({...keyParts,layout},deadline);
+        await access();
+        deadline.throwIfAborted();
+        compiler = create(core,{signal,stats,coreAotKeyParts,coreHeapBases,assemble:assembler.assemble});
+      } catch {
+        ++stats.fallbacks;
+      }
+      if (signal.aborted) { assembler.terminate(); return; }
+    }
+    const source = compiler?.remember ? {...translator,async translate(batch) {
+      const rows = await translator.translate(batch);
+      rows.forEach((row,i) => compiler.remember(batch[i],row));
+      return rows;
+    }} : translator;
     let stale = 0;
     const optimizer = new AotOptimizer({
-      discKey, keyParts, translator, buildPlan:() => plan, maxNotReadyWaits:3,
-      assembleOptions:{...assemble, fragmentEntries:Boolean(keyParts.codegenMask & (1 << 16))},
+      discKey, keyParts, translator:source, buildPlan:() => plan, maxNotReadyWaits:3,
+      assembleOptions, assemble:compiler?.assemble ?? assembler?.assemble,
       // The optimizer offers each result to the installer before its optional
       // write. Do not retain another copy of any module or read cached code.
       openCache:() => ({put:() => ({failed:[]})}),
@@ -72,18 +97,29 @@ export function beginRegionPlan(core, busy, prepare) {
           ++stale;
           return;
         }
-        if (queue.push(region, bases)) warmup.offer(region.bytes);
+        if (queue.push(region, bases)) {
+          compiler?.queued(region.bytes);
+          warmup.offer(region.bytes);
+        }
       }
     });
     let done;
     optimizer.addEventListener('optimization-done', event => { done = event.detail; });
-    const cancel = () => optimizer.cancel();
+    const cancel = () => {
+      optimizer.cancel();
+      assembler?.terminate();
+    };
     signal.addEventListener('abort', cancel);
     try {
+      if (compiler?.capture) core.dolphinCaptureDirect = compiler.capture;
       await optimizer.start({resume:false});
-      return {done, totals:{...queue.snapshot(), warmed:warmup.completed()}, stale};
+      return {done, totals:{...queue.snapshot(), warmed:warmup.completed(),
+        ...(assembler && {assemblyFallback:Boolean(assembler.failed)})}, stale};
     } finally {
+      if (compiler?.capture && core.dolphinCaptureDirect === compiler.capture)
+        delete core.dolphinCaptureDirect;
       signal.removeEventListener('abort', cancel);
+      assembler?.terminate();
     }
   }, () => core._DolphinWeb_JitSetRegionsEnabled(1));
 }

@@ -96,10 +96,11 @@ export function functionTrial(routes, target, split = false, study) {
     `const survey = (${bodySurvey})(${target});
     const translator = coreRegionTranslator(core, {
       functionCap:${split ? 0 : target},`);
-  replace('discKey, keyParts, translator,',
-    `discKey, keyParts:{...keyParts, ${identity}}, translator,`);
-  replace('if (queue.push(region, bases)) warmup.offer(region.bytes);',
-    'if (queue.push(region, bases)) { warmup.offer(region.bytes); survey.observe(region.bytes); }');
+  // The historical function-cap controls use the original C++ translator.
+  replace('const stats = {policy:false,','loadCompiler = undefined; const stats = {policy:false,');
+  replace('discKey, keyParts, translator:source,',
+    `discKey, keyParts:{...keyParts, ${identity}}, translator:source,`);
+  replace('warmup.offer(region.bytes);','warmup.offer(region.bytes); survey.observe(region.bytes);');
   replace('totals:{...queue.snapshot(),',
     'totals:{...queue.snapshot(), functions:survey.finish(queue.snapshot(), done?.budgetRefused),');
   const worker = split && splitWorker(routes, source, target, study);

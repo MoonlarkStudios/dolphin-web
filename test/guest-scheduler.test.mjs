@@ -1,7 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {guestTask, schedulerBounds, startGuestScheduler} from './guest-scheduler.mjs';
+import {guestTask, observedWork, schedulerBounds, startGuestScheduler} from './guest-scheduler.mjs';
+
+test('unmarked VI edges only report the work between observed task readings',() => {
+  const data = samples();
+  const result = observedWork(data,first,last);
+  assert.deepEqual(result.inside,{minSpanMs:959,maxSpanMs:961,cpuMs:680,runQueueMs:30,
+    slices:28,voluntary:19,involuntary:9});
+  assert.equal(result.enclosing.cpuMs,720);
+  const noWait = observedWork(data.map(row => ({...row,wait:0})),first,last);
+  assert.equal(noWait.enclosing.runQueueMs,null);
+  assert.equal(noWait.inside.cpuMs,680);
+  assert.equal(observedWork([data[0],data[2],data[4]],first,last).inside,null);
+  assert.throws(() => observedWork(data.slice(1),first,last),/brackets/);
+  assert.throws(() => observedWork(data,last,first),/interval/);
+});
 
 const first = {ts:100000, tts:50000}, last = {ts:1100000, tts:750000};
 function samples() {

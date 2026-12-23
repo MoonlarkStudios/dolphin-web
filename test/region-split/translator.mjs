@@ -45,20 +45,22 @@ export function readSplit(heap, ptr, read) {
 export function physicalBodies(claimed, stats, allow) {
   const bodies = [];
   for (const [index, fragment] of claimed.entries()) {
-    const {pieces, entries} = fragment;
-    if (!pieces) {
+    if (!fragment.pieces) {
       bodies.push(fragment);
       continue;
     }
+    // Don't clone unused alternatives into the assembly worker.
+    const {pieces, ...body} = fragment;
+    const {entries} = body;
     let next = 0;
     const intact = pieces.every(piece => piece.entries.every(entry => entry === entries[next++]));
     if (!intact || next !== entries.length) {
       if (stats) ++stats.trimmed;
-      bodies.push(fragment);
+      bodies.push(body);
       continue;
     }
     if (allow && !allow(index)) {
-      bodies.push(fragment);
+      bodies.push(body);
       continue;
     }
     if (stats) ++stats.expanded;
@@ -91,6 +93,13 @@ export function splitTranslator(source, target) {
   function read(p) {
 ${status}`;
   source = replaceOnce(source, status, split);
-  const end = '...(heapBases ? { heapBases } : {}) } };';
+  let end = '...(heapBases ? { heapBases } : {}) } };';
+  // The package wraps the pinned return in a capture hook. Physical
+  // pieces have no PPR1 trailer; never read one past a split record.
+  if (source.includes('m.dolphinCaptureDirect')) {
+    source = replaceOnce(source,
+      '  m.dolphinCaptureDirect?.(m, f, result.fragment, at + 4 * Math.ceil(codeLength / 4));\n', '');
+    end += '\n  return result;';
+  }
   return replaceOnce(source, end, end + '\n  }');
 }

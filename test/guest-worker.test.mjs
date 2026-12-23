@@ -15,8 +15,11 @@ const urls = new Map([
   ['webgpu', 'http://127.0.0.1:3800/player/cores/dolphin/dolphin-core-upstream.js'],
   ['direct', 'http://127.0.0.1:3800/player/engine.js']
 ]);
-function harness(active = ['guest'], failure, target = 'emulatorjs-worker') {
-  const worker = {type:'worker', title:'em-pthread', browserContextId:'ctx', url:urls.get(target)};
+function harness(active = ['guest'], failure, target = 'emulatorjs-worker', isolated = false) {
+  const worker = {type:'worker', title:'em-pthread', browserContextId:'ctx',
+    url:isolated ? 'blob:http://localhost:4020/id' : urls.get(target)};
+  const session = isolated ? {send:async () => ({targetInfo:{...page,url:'http://localhost:4010/play'}})} :
+    pageSession;
   const targetInfos = [{targetId:'guest'}, {targetId:'idle'}, {targetId:'other', browserContextId:'another'},
     ...[...urls].filter(([name]) => name !== target).map(([targetId, url]) => ({targetId, url})),
     {targetId:'suffix', url:urls.get('direct') + '.other'}, {targetId:'query', url:urls.get('webgpu') + '?other'},
@@ -51,8 +54,19 @@ function harness(active = ['guest'], failure, target = 'emulatorjs-worker') {
     cdp.emit(event, {sessionId, message:JSON.stringify(reply)});
   };
   return {starts, attached, detached:() => detached,
-    begin:() => beginGuestCpu({newBrowserCDPSession:async () => cdp}, pageSession, symbols, target)};
+    begin:origin => beginGuestCpu({newBrowserCDPSession:async () => cdp}, session, symbols, target,origin)};
 }
+
+test('an isolated player selects only its own loopback port and context',async () => {
+  const run = harness(['guest'],undefined,'emulatorjs-worker',true);
+  for (const invalid of ['http://localhost:4010','http://localhost:4020/path','http://example.org:4020',
+    'http://localhost:23','file:///private']) await assert.rejects(run.begin(invalid),/isolated/);
+  assert.deepEqual(run.starts,[]);
+  const finish = await run.begin('http://localhost:4020');
+  assert.deepEqual(run.starts,['guest','idle','guest']);
+  await finish();
+  assert.ok(run.detached());
+});
 
 for (const player of urls.keys()) {
   test(player + ' sampling holds only the matching guest worker through replay', async () => {

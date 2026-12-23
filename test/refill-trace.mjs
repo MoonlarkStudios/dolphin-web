@@ -2,16 +2,20 @@
 // Install after observeRefill, only in extra diagnostic replays. All hooks
 // run on the browser thread and use its existing OpenAL context clock.
 // Nothing here reads PCM, polls the core or schedules another audio node.
-export function observeRefillTrace(mode = 'profile') {
+export function observeRefillTrace(mode = 'profile', sampleTimer) {
   const fields = mode === 'fields' ? window.restoreFields : undefined;
-  if (mode !== 'profile' && mode !== 'release' && !fields) throw Error('Unknown OpenAL refill trace mode');
+  const steady = mode === 'transition' && typeof sampleTimer === 'function';
+  if (mode !== 'profile' && mode !== 'release' && !fields && !steady) throw Error('Unknown OpenAL refill trace mode');
   const core = window.EJS_emulator.Module;
   const {AL, presentation} = core;
   const ctx = AL.currentCtx, clock = ctx.audioCtx;
   const sources = Object.values(ctx.sources);
   const {getSourceParam, scheduleContextAudio} = AL;
   const {reset} = presentation, {finishRefill} = window;
-  if (typeof finishRefill !== 'function' || typeof core._DolphinWeb_Loop !== 'function' ||
+  if ((steady ? finishRefill !== undefined : typeof finishRefill !== 'function') ||
+      typeof core._DolphinWeb_Loop !== 'function' ||
+      typeof core._GetLastLoadedCheckpointGeneration !== 'function' ||
+      typeof core._DolphinWeb_Profile !== 'function' ||
       typeof getSourceParam !== 'function' ||
       typeof scheduleContextAudio !== 'function' || AL.QUEUE_INTERVAL !== 25 ||
       sources.length !== 1 || !Array.isArray(sources[0].bufQueue) || !Array.isArray(sources[0].audioQueue))
@@ -75,6 +79,7 @@ export function observeRefillTrace(mode = 'profile') {
       append(events.timers, {at, remaining, scheduled:source.audioQueue.length,
         polls:events.polls.length, submissions:events.submissions.length});
       fields?.sample(at);
+      if (steady) sampleTimer();
     }
     return result;
   };
@@ -82,13 +87,11 @@ export function observeRefillTrace(mode = 'profile') {
     append(events.frames, clock.currentTime);
     animation = requestAnimationFrame(frame);
   }
-  presentation.reset = function() {
-    const result = reset.call(this);
+  function begin() {
     active = true;
     animation = requestAnimationFrame(frame);
-    return result;
-  };
-  window.finishRefill = () => {
+  }
+  function finish() {
     active = false;
     cancelAnimationFrame(animation);
     core._DolphinWeb_Loop = loop;
@@ -96,12 +99,22 @@ export function observeRefillTrace(mode = 'profile') {
     untagGeneration();
     AL.getSourceParam = getSourceParam;
     AL.scheduleContextAudio = scheduleContextAudio;
-    const refill = finishRefill();
+    const refill = steady ? {} : finishRefill();
     if (failed || AL.currentCtx !== ctx || ctx.sources[source.id] !== source ||
         (mode === 'profile' && !events.fences.some(f => f.caller === 'profileMs')))
       throw Error('Incomplete OpenAL refill trace');
     return {...refill, events};
+  }
+  if (steady) {
+    begin();
+    return finish;
+  }
+  presentation.reset = function() {
+    const result = reset.call(this);
+    begin();
+    return result;
   };
+  window.finishRefill = finish;
 }
 
 const round = n => Math.round(n * 100) / 100;

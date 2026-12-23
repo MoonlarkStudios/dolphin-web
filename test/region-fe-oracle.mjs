@@ -12,6 +12,7 @@ import {checkUnmatched} from './region-unmatched-cases.mjs';
 import {checkContinuation} from './region-continuation-cases.mjs';
 import {checkFunctionCap} from './region-function-cases.mjs';
 import {checkSplitOracle} from './region-split/oracle.mjs';
+import {checkAlignment} from './region-alignment-cases.mjs';
 import {checkGather} from './region-gather-cases.mjs';
 import {pairedInstaller} from './region-pair.mjs';
 
@@ -63,8 +64,12 @@ for (const c of [baseline, core]) {
   c.module._DolphinWeb_SetFprfForTest(Number(fprf));
 }
 const old = identity(baseline), current = identity(core);
-if (sharedCompiler) {
-  // Both experiments consume the existing return protocol without changing codegen.
+if (check === checkContinuation) {
+  // The continuation translator also publishes PPR1 after its code.
+  // The fragment layout, instruction mask and return protocol are unchanged.
+  assert.equal(old.version, 0x72c00025);
+  assert.deepEqual(current, {...old, version:0x72e00025});
+} else if (sharedCompiler) {
   assert.deepEqual(old, current);
 } else {
   assert.notEqual(old.version, current.version);
@@ -289,6 +294,7 @@ if (check === checkContinuation) {
   if (args[0] === '--split')
     await checkSplitOracle({core, pc, state, compare, install, source, upstream, mask:current.codegen});
   checkGather({baseline, core, state, compile, compare, pc});
+  checkAlignment({core, state, compile, compare, pc});
 }
 console.log(trials, 'region ' + label, 'trials matched, fprf=' + fprf);
 assert.ok(probes.equals(verifyProbeSet(names)), 'Probes changed during the oracle run');

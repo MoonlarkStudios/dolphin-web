@@ -2,6 +2,9 @@
 // Pinned Dolphin and Emscripten bindings. No frontend policy lives here.
 #include "port.h"
 #include "field-control.h"
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+#include "audio-production.h"
+#endif
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -133,6 +136,9 @@ bool boot(const char* path, FieldControl& fields) {
   Config::SetCurrent(Config::MAIN_TIME_TRACKING, false);
   SetPpcWasmJitWarmup(1, 60);
   SetAudioMuted(0);
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+  audio_production::observe_credits(fields.slot_signal());
+#endif
   auto& events = Core::System::GetInstance().GetVideoEvents();
   field_hook = events.vi_end_field_event.Register([&fields] { end_field(fields); });
   return BootDisc(path) != 0;

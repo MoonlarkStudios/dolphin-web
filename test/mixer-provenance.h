@@ -19,6 +19,8 @@ class Fifo {
   // identify a window once the circular buffer wraps.
   std::array<std::atomic<uint32_t>, slots> tags{};
   std::array<std::atomic<uint32_t>, metric_count> counts{};
+  std::array<std::atomic<uint32_t>, 2> rewind_counts{}; // withheld, allowed
+  bool guard_rewinds = false;
   std::array<uint32_t, slots> seen{}; // consumer only
   // Keep the same two-window exclusion for comparisons with older players
   // that retained the partially filled input window across a restore.
@@ -30,9 +32,11 @@ class Fifo {
 
 public:
   // The host has drained both guest execution and mixing. No concurrent reset.
-  void reset() {
+  void reset(bool guard = false) {
     for (auto& tag : tags) tag.store(0, std::memory_order_relaxed);
     for (auto& count : counts) count.store(0, std::memory_order_relaxed);
+    for (auto& count : rewind_counts) count.store(0, std::memory_order_relaxed);
+    guard_rewinds = guard;
     seen.fill(0);
     highest = startup;
     head.store(slots, std::memory_order_relaxed);
@@ -54,6 +58,21 @@ public:
   // can include repeated slots and head can lead the real enqueue by one.
   void mixing(double hz) { rate = hz; }
   void advance(std::size_t next) { tail = next; }
+  // Called only on a running mixer's final queued slot, after acquiring
+  // its real head. The producer's latest count can already be ahead.
+  // Accepted publications have consecutive tags, including across wrap.
+  // Reject a target before the startup pair has left the entire span,
+  // or one since replaced by a later trip through the ring.
+  bool allow_rewind(std::size_t last, std::size_t gap) {
+    const auto tag = tags[last].load(std::memory_order_relaxed);
+    const bool allow = !guard_rewinds ||
+        (gap && gap < slots && tag > startup && tag - startup >= gap &&
+         tags[(last + slots + 1 - gap) % slots].load(std::memory_order_relaxed) == tag - gap + 1);
+    rewind_counts[allow ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
+    return allow;
+  }
+  const auto* rewinds() const { return rewind_counts.data(); }
+
   double queued_ms() const {
     const auto next = head.load(std::memory_order_relaxed);
     if (next == slots || tail == slots || !(rate > 0)) return 0;
@@ -99,14 +118,15 @@ public:
   uint32_t read(unsigned metric) const {
     return metric < metric_count ? counts[metric].load(std::memory_order_relaxed) : UINT32_MAX;
   }
+  const auto* counters() const { return counts.data(); }
 };
 
 inline std::array<Fifo, 2> fifos;
 inline Fifo* channel(bool dma, bool streaming) {
   return dma ? &fifos[0] : streaming ? &fifos[1] : nullptr;
 }
-inline void begin_epoch() {
-  for (auto& fifo : fifos) fifo.reset();
+inline void begin_epoch(bool guard_rewinds = false) {
+  for (auto& fifo : fifos) fifo.reset(guard_rewinds);
 }
 // Snapshot on the consumer between pulls. The guest can still publish more
 // input, so read published last. No snapshot requires blocking either side.

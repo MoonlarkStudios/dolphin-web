@@ -12,6 +12,10 @@ static struct {
 } audio_stats;
 static browser_audio_clock audio_clock;
 
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+static unsigned packet_errors;
+#endif
+
 #ifdef DOLPHIN_GUEST_REFILL
 // Only the dedicated worker probes expose this switch. The harness sets
 // the policy on the browser thread before requesting the replay restore.
@@ -95,6 +99,9 @@ static int browser_audio_scheduled(al_t *al)
 // reconstruct actual output from driver writes after resampling.
 static struct {
    unsigned accepted, credit;
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+   unsigned rejected, suspended, errors;
+#endif
    int partial;
 } service;
 
@@ -103,7 +110,10 @@ static struct {
 unsigned DolphinGuestServiceFrames(unsigned limit)
 {
    al_t *al = browser_output;
-   if (!al || low_water || !audio_clock.started || audio_stats.asleep || al->is_paused ||
+#ifdef DOLPHIN_GUEST_REFILL
+   if (low_water) return 0;
+#endif
+   if (!al || !audio_clock.started || audio_stats.asleep || al->is_paused ||
          al->rate < 32000 || al->rate > 96000 ||
          !EM_ASM_INT({ return Module['AL'].currentCtx.audioCtx.state === 'running'; }))
       return 0;
@@ -118,8 +128,33 @@ unsigned DolphinGuestServiceFrames(unsigned limit)
          al->res_ptr * OPENAL_BUFSIZE / 4, partial)) return 0;
    service.partial = partial;
    service.accepted = audio_stats.submitted - audio_stats.rejected;
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+   service.rejected = audio_stats.rejected;
+   service.suspended = audio_stats.suspended;
+   service.errors = packet_errors;
+#endif
    return frames;
 }
+
+// A Libretro batch can return success without flushing the resampler.
+// Count only complete packets appended during this synchronous handoff.
+static int service_appended(int partial)
+{
+   const unsigned accepted = audio_stats.submitted - audio_stats.rejected - service.accepted;
+   return service.partial + (int)accepted - partial;
+}
+
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+int DolphinGuestServicePackets(void)
+{
+   if (!browser_output || service.errors != packet_errors ||
+         service.rejected != audio_stats.rejected || service.suspended != audio_stats.suspended)
+      return -1;
+   const int frames = service_appended(browser_output->tmpbuf_ptr / 4);
+   if (frames < 0 || frames % 256) return -1;
+   return frames / 256;
+}
+#endif
 
 // Pass the outstanding source-frame balance through one synchronous
 // frontend call. The trial remains the sole owner of the balance.
@@ -147,8 +182,7 @@ unsigned Browser_AudioDemand(unsigned nominal, int source_rate)
       // from the current lead (down to zero) also handles playback into or
       // beyond those packets. Without service the old partial would remain
       // staged. Recover that view before *both* reserve and demand decisions.
-      const unsigned accepted = audio_stats.submitted - audio_stats.rejected - service.accepted;
-      const int appended = service.partial + (int)accepted - actual_partial;
+      const int appended = service_appended(actual_partial);
       scheduled = scheduled > appended ? scheduled - appended : 0;
       partial = service.partial;
    }
@@ -182,14 +216,25 @@ unsigned Browser_AudioDemand(unsigned nominal, int source_rate)
 
 const char *Browser_AudioStats(void)
 {
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+   static char json[384];
+#else
    static char json[256];
+#endif
    snprintf(json, sizeof(json),
          "{"
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+         "\"capacity\":%u,\"partial\":%u,\"packetErrors\":%u,"
+#endif
 #ifdef DOLPHIN_GUEST_REFILL
          "\"lowWater\":%s,\"boosts\":%u,"
 #endif
          "\"submitted\":%u,\"rejected\":%u,\"suspended\":%u,\"restarts\":%u,"
          "\"resets\":%u,\"added\":%u,\"trimmed\":%u,\"limited\":%u,\"refills\":%u,\"rate\":%d}",
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+         browser_output ? (unsigned)(browser_output->num_buffers * OPENAL_BUFSIZE / 4) : 0,
+         browser_output ? (unsigned)(browser_output->tmpbuf_ptr / 4) : 0, packet_errors,
+#endif
 #ifdef DOLPHIN_GUEST_REFILL
          low_water ? "true" : "false", boosts,
 #endif

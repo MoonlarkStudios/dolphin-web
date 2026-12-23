@@ -55,6 +55,49 @@ static void jumps() {
   expect(0, 0, 0, 0, 0, 0, 0);
 }
 
+static void rewinds() {
+  auto& dma = mp::fifos[0];
+  auto& stream = mp::fifos[1];
+  const auto* counts = dma.rewinds();
+  const auto* other = stream.rewinds();
+  constexpr unsigned gap = 9; // 80 ms buffer at 32 kHz
+  mp::begin_epoch();
+  dma.publish(0);
+  assert(dma.allow_rewind(0, gap) && !counts[0] && counts[1] == 1);
+
+  mp::begin_epoch(true);
+  assert(counts == dma.rewinds() && !counts[0] && !counts[1]);
+  for (unsigned i = 0; i <= gap; ++i) dma.publish(i);
+  dma.drop();
+  assert(!dma.allow_rewind(gap, gap)); // Still includes a startup window.
+  dma.consume(gap);
+  dma.publish(gap + 1);
+  // A publication after the consumer acquired head cannot retroactively
+  // seed the older span. The next observation has exactly enough history.
+  assert(!dma.allow_rewind(gap, gap));
+  assert(dma.allow_rewind(gap + 1, gap));
+  dma.consume(gap + 1);
+  assert(dma.allow_rewind(gap + 1, gap)); // Native repeat/fade remains enabled.
+  assert(!dma.allow_rewind(gap + 1, gap + 1)); // A larger buffer needs more history.
+  assert(counts[0] == 3 && counts[1] == 2);
+  expect(0, 2, 0, 0, gap - 2, gap + 2, 1);
+  assert(!other[0] && !other[1]);
+  stream.publish(0);
+  assert(!stream.allow_rewind(0, 1) && other[0] == 1 && !other[1]);
+
+  for (unsigned i = gap + 2; i <= mp::slots + 1; ++i) dma.publish(i % mp::slots);
+  assert(dma.allow_rewind(1, gap)); // History spans the end of the ring.
+  constexpr unsigned target = mp::slots + 2 - gap;
+  for (unsigned i = 2; i <= target; ++i) dma.publish(i);
+  assert(!dma.allow_rewind(1, gap)); // Producer reused the old target slot.
+  assert(dma.allow_rewind(target, gap));
+  assert(counts[0] == 4 && counts[1] == 4);
+
+  mp::begin_epoch(true);
+  assert(!counts[0] && !counts[1] && !other[0] && !other[1]);
+  assert(!dma.allow_rewind(target, gap));
+}
+
 static void wrap() {
   auto* stream = mp::channel(false, true);
   mp::begin_epoch();
@@ -95,5 +138,6 @@ int main() {
   assert(depth.queued_ms() == 0);
   epochs();
   jumps();
+  rewinds();
   wrap();
 }

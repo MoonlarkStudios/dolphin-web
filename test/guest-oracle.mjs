@@ -55,6 +55,11 @@ const setFpr = (state, reg, value) => new DataView(state.buffer).setFloat64((48 
 
 function* cases(fused) {
   yield* frameCases(randomState, makeRng, fused);
+  // lfsu f2,1(r1) must halt before updating r1 or executing addi.
+  const misaligned = randomState(makeRng(619));
+  misaligned[37] = 0x2032;
+  yield {name:'misaligned lfsu', program:[0xc4410001, 0x38630001, 0x38840002, blr],
+    state:misaligned, vector:0x600};
   const cr = makeRng(621);
   for (const [a, b] of [[-2147483648, 2147483647], [2147483647, -2147483648],
     [-1, -1], [0, 0], [-32768, 65535], [65535, 65536]]) {
@@ -106,6 +111,7 @@ function* cases(fused) {
       {label:'sticky flags', fpscr:0x82060000},
       {label:'pending program', pending:0x80, vector:0x700},
       {label:'pending DSI', pending:0x08, vector:0x300},
+      {label:'pending alignment', pending:0x20, vector:0x600},
       {label:'FE without FP', msr:0x932, vector:0x800},
       {label:'zero', values:[-0, 0, 1]},
       {label:'subnormal', values:[2 ** -149, 2 ** -148, -0.5], fpscr:4},

@@ -35,10 +35,7 @@ function snapshot(read, task) {
   return sample;
 }
 
-// At both VI marks the guest is running, so Linux has already charged
-// its wait on the run queue. Monotone snapshots on either side bound the
-// counter at each mark, even when the preceding wait started much earlier.
-export function schedulerBounds(samples, first, last) {
+function checkSeries(samples) {
   for (let i = 1; i < samples.length; ++i) {
     if (samples[i].cpusAllowedList !== samples[0].cpusAllowedList)
       throw Error('Guest scheduler affinity changed');
@@ -46,6 +43,32 @@ export function schedulerBounds(samples, first, last) {
         counters.some(key => samples[i][key] < samples[i - 1][key]))
       throw Error('Guest scheduler counter or clock reset');
   }
+}
+
+// Ordinary playback has no per-field CPU clock. A scheduler tick may
+// charge earlier work, so report increments over both observed spans.
+export function observedWork(samples, first, last) {
+  checkSeries(samples);
+  if (!(Number.isFinite(first.ts) && Number.isFinite(last.ts) && first.ts < last.ts))
+    throw Error('Invalid scheduler interval');
+  const a = samples.findLast(s => s.end < first.ts), d = samples.find(s => s.start > last.ts);
+  const inner = samples.filter(s => s.start > first.ts && s.end < last.ts);
+  if (!a || !d || first.ts-a.start > 100000 || d.end-last.ts > 100000)
+    throw Error('Missing scheduler brackets');
+  const waitObserved = samples.at(-1).wait > samples[0].wait;
+  function delta(x,y) {
+    return {minSpanMs:(y.start-x.end)/1000,maxSpanMs:(y.end-x.start)/1000,
+      cpuMs:(y.cpu-x.cpu)/1e6,runQueueMs:waitObserved ? (y.wait-x.wait)/1e6 : null,slices:y.slices-x.slices,
+      voluntary:y.voluntary-x.voluntary,involuntary:y.involuntary-x.involuntary};
+  }
+  return {inside:inner.length > 1 ? delta(inner[0],inner.at(-1)) : null,enclosing:delta(a,d)};
+}
+
+// At both VI marks the guest is running, so Linux has already charged
+// its wait on the run queue. Monotone snapshots on either side bound the
+// counter at each mark, even when the preceding wait started much earlier.
+export function schedulerBounds(samples, first, last) {
+  checkSeries(samples);
   function bracket({ts, tts}) {
     const a = samples.findLast(s => s.end < ts), b = samples.find(s => s.start > ts);
     if (!a || !b || b.end - a.start > 250000)
@@ -81,7 +104,7 @@ export function guestTask(tasks, first, last) {
 // The guest worker exists by the time the save is restored. Its identity
 // is known only after tracing, so sample this browser's renderer tasks,
 // retaining only counters. Open procfs descriptors never follow reused IDs.
-export async function startGuestScheduler(session) {
+export async function startGuestScheduler(session,worker) {
   if (process.platform !== 'linux') throw Error('Guest scheduler tracing requires Linux procfs');
   const {processInfo} = await session.send('SystemInfo.getProcessInfo');
   const tasks = new Map();
@@ -111,6 +134,7 @@ export async function startGuestScheduler(session) {
   };
   for (const {type, id} of processInfo) {
     if (type !== 'renderer' || !Number.isSafeInteger(id) || id <= 0) continue;
+    if (worker && id !== worker.pid) continue;
     const root = '/proc/' + id + '/task/';
     for (const tid of files(root)) {
       let sched, status;
@@ -119,6 +143,11 @@ export async function startGuestScheduler(session) {
         status = openSync(root + tid + '/status', 'r');
         const ids = /^NSpid:[ \t]+(\d+(?:[ \t]+\d+)*)$/m.exec(read(status))?.[1].split(/\s+/).map(Number);
         if (ids?.[0] !== Number(tid)) throw Error('Missing task identity');
+        if (worker && ids[0] !== worker.tid && ids.at(-1) !== worker.tid) {
+          closeSync(sched);
+          closeSync(status);
+          continue;
+        }
         tasks.set(id + ':' + tid, {pid:id, tids:[ids[0], ids.at(-1)], sched, status, samples:[]});
       } catch {
         if (sched !== undefined) closeSync(sched);
@@ -128,7 +157,7 @@ export async function startGuestScheduler(session) {
   }
   poll();
   if (!tasks.size) throw Error('No readable renderer task accounting in Linux procfs');
-  let timer = setInterval(poll, 50).unref();
+  let timer = setInterval(poll, worker ? 10 : 50).unref();
   return {
     stop() {
       if (!timer) return;
@@ -143,7 +172,8 @@ export async function startGuestScheduler(session) {
     report(first, last) {
       if (timer) throw Error('Incomplete guest scheduler capture');
       const task = guestTask(tasks.values(), first, last);
-      return {...schedulerBounds(task.samples, first, last), polls, pollCpuMs:pollCpuUs / 1000};
+      const summarize = worker ? observedWork : schedulerBounds;
+      return {...summarize(task.samples, first, last), polls, pollCpuMs:pollCpuUs / 1000};
     }
   };
 }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Exercise the actual worker credit ledger and driver on one fake clock.
 #include "worker-service.h"
-#define DOLPHIN_GUEST_REFILL
 #define DOLPHIN_GUEST_SERVICE
 extern "C" {
 #include "openal-fixture.h"
@@ -46,6 +45,12 @@ static void compare(int lead, int partial, int elapsed, unsigned expected, int s
   converted_output = converted;
   assert(trial.pull(batch, trial.limit) && trial.prepaid);
   assert(!audio_clock.reserve_ms && trial.prepaid <= planned);
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+  const bool completed = partial + static_cast<int>(converted ? converted : trial.frames) >= 256;
+  assert(trial.packets == completed && trial.withoutPacket == !completed);
+  ++packet_errors;
+  assert(DolphinGuestServicePackets() == -1);
+#endif
   played += elapsed;
   const unsigned rest = trial.field_frames(800, demand);
   assert(rest + trial.frames == expected);

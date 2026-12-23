@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Playwright runs these functions in the demo page. Keep the raw save in a
 // separate call so the window sampler can't retain its backing buffers.
-export async function restoreGame(display = false) {
+export async function restoreGame({display = false, deliveryProbe = false} = {}) {
   const e = window.EJS_emulator;
   const c = e.Module;
   if (!e.started || e.getCore() !== 'dolphin' || !window.EJS_dolphinWebGPU?.worker ||
       Boolean(window.EJS_dolphinDiagnostics) !== display || Boolean(window.enduranceDisplay) !== display ||
-      c._DolphinGuestRefill || c._DolphinGuestService)
-    throw Error('Expected the regular Dolphin worker');
+      c._DolphinGuestRefill ||
+      [c._DolphinGuestAudioProduction, c._DolphinGuestService, c._DolphinGuestServiceStats]
+        .some(hook => deliveryProbe ? typeof hook !== 'function' : hook !== undefined))
+    throw Error('Unexpected Dolphin worker configuration');
   const {identifyDisc} = await import('/disc.js');
   const id = await identifyDisc(document.querySelector('footer input[type=file]').files[0]);
   const input = document.querySelector('#save');
@@ -153,6 +155,7 @@ export function startGameplay(windowCount) {
     const intervals = window.scheduledAudio(audio);
     const coverage = probe('schedule', () => window.enduranceCoverage({from:before.sound, to:after.sound, intervals}));
     const trace = index === 0 ? window.finishAudioRestore?.(after.sound) : undefined;
+    const transition = window.finishTransition?.(after.sound, intervals);
     prune(after.sound);
     const driver = {};
     for (const key of ['submitted','rejected','restarts','resets','suspended'])
@@ -165,6 +168,7 @@ export function startGameplay(windowCount) {
       video:{samples, changes, longestUnchangedMs:Math.round(Math.max(longest, after.at - lastChange))},
       ...(display && {display:display.finishWindow()}),
       ...(trace && {trace}),
+      ...(transition && {transition}),
       ...(regionTrial && {regionTrial}),
       audio:{...coverage, driver}
     };

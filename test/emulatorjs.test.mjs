@@ -190,7 +190,8 @@ test('regular workers import the local planner after startup and cancel before t
   mkdirSync(gpu, {recursive:true});
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
   writeFileSync(join(gpu, 'mounted-regions.js'), `
-    export function beginMountedRegions(core) {
+    export function beginMountedRegions(core, playing) {
+      core.playing = playing;
       core.events.push('begin');
       core.started.resolve();
       return {metrics:() => ({state:'ready', modules:1}), close:() => core.events.push('close')};
@@ -211,13 +212,26 @@ test('regular workers import the local planner after startup and cancel before t
       events, started:Promise.withResolvers(), PThread:{terminateAllThreads:() => events.push('retire')},
       ...(mounted && {_DolphinWeb_RegionTransfers:() => 42}),
       _DolphinWeb_BindFrontend:() => 1, _DolphinWeb_Ready:() => 1, _DolphinWeb_Loop:() => 1,
-      callMain:() => 0, pauseMainLoop() {}, resumeMainLoop() {}
+      callMain:() => 0, pauseMainLoop() {}, resumeMainLoop() {}, cwrap:() => () => {},
+      _DolphinWeb_SyncField:() => true, _DolphinWeb_ClearAudio() {}
     });
   }
   const regular = await worker(true);
   assert.deepEqual(regular.dolphinRegions(), {state:'preparing', chained:42});
   await regular.callMain([]);
   await regular.started.promise;
+  const menu = regular.cwrap('toggleMainLoop');
+  assert.equal(regular.playing(), false);
+  regular.resumeMainLoop();
+  assert.equal(regular.playing(), true);
+  menu(0);
+  regular.resumeMainLoop();
+  assert.equal(regular.playing(), false);
+  menu(1);
+  assert.equal(regular.playing(), true);
+  regular.pauseMainLoop();
+  menu(1);
+  assert.equal(regular.playing(), false);
   assert.deepEqual(regular.dolphinRegions(), {state:'ready', modules:1, chained:42});
   regular.retireDolphin();
   regular.retireDolphin();

@@ -25,6 +25,10 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm test
       - run: node --test test/native.mjs
+      - name: Check the private player source reconstruction tools
+        run: |
+          bash -n release/rebuild.sh
+          python3 -B -m unittest discover -s release
       - name: Verify deterministic core packaging without a disc
         run: |
           if ! command -v 7z >/dev/null; then
@@ -58,7 +62,7 @@ jobs:
       abbreviation: 7
 
   reproducible:
-    name: Compare independent release manifests
+    name: Compare independent release manifests and archives
     needs: [player, independent]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -68,6 +72,10 @@ jobs:
         env:
           FIRST: ${{ needs.player.outputs.manifest }}
           SECOND: ${{ needs.independent.outputs.manifest }}
+          ARCHIVE: ${{ needs.player.outputs.archive }}
+          REBUILT: ${{ needs.independent.outputs.archive }}
         run: |
           [[ "$FIRST" =~ ^[a-f0-9]{64}$ && "$FIRST" == "$SECOND" ]]
+          [[ "$ARCHIVE" =~ ^[a-f0-9]{64}$ && "$ARCHIVE" == "$REBUILT" ]]
           echo "Verified manifest SHA-256 $FIRST"
+          echo "Verified archive SHA-256 $ARCHIVE"

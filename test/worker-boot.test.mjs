@@ -30,6 +30,20 @@ function trial(settings) {
   return {window, arm, check};
 }
 
+test('translation pacing is a per-launch opt-in applied before starting the player', async () => {
+  for (const value of [undefined, '0', '1']) {
+    const settings = options({...config, ENDURANCE_TRANSLATION_PACING:value});
+    const {window} = trial(settings);
+    const Module = {};
+    window.EJS_dolphinWebGPU = {worker:true, direct:true, start(args) {
+      assert.equal(args.Module.dolphinPaceTranslation, value === '1' ? true : undefined);
+    }};
+    await window.EJS_dolphinWebGPU.start({Module});
+    assert.equal(window.workerBootApplied, true);
+  }
+  assert.throws(() => options({...config, ENDURANCE_TRANSLATION_PACING:'yes'}), /TRANSLATION_PACING/);
+});
+
 test('GPU settings reach the correct module before its first start without requiring a profile', async () => {
   for (const us of [0, 200, -1]) {
     const {window, arm, check} = trial({gpuSpinUs:us, syncOnIdle:false});

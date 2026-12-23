@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Probe-only overlay on the staged interpreter, FIFO and pinned CoreTiming.
+--- a/CachedInterpreter.cpp
++++ b/CachedInterpreter.cpp
+@@ -3,6 +3,7 @@
+
+ #include "Core/PowerPC/CachedInterpreter/CachedInterpreter.h"
+ #include "Core/PowerPC/CachedInterpreter/WasmDeferredCompileQueue.h"
++#include "audio-guest.h"
+
+ // Share execution and code generation with the differential probes,
+ // keeping their accounting and oracle exports out of regular workers.
+@@ -1167,6 +1168,7 @@
+   // Each entry is visited at most once per slice, so `checks` counts slices:
+   // a lost signal is retried in place after 4096 of them.
+   const std::size_t visits = std::min<std::size_t>(32, waiting.size());
++  const audio_guest::Scope retry(visits ? audio_guest::Stage::compile : audio_guest::stage());
+   for (std::size_t checked = 0; checked < visits && !waiting.empty(); ++checked)
+   {
+     if (s_wasm_off_thread_cursor >= waiting.size())
+@@ -1205,6 +1207,7 @@
+   auto found = s_deferred_wasm_queues.find(&cpu);
+   if (found == s_deferred_wasm_queues.end())
+     return;
++  const audio_guest::Scope retry(audio_guest::Stage::compile);
+   found->second.Drain(COMPILE_THROTTLE_MAX_PER_SLICE, [&cpu](const DeferredJit::Entry& entry) {
+     auto* cache = cpu.GetBlockCache();
+     const auto flags = static_cast<CPUEmuFeatureFlags>(entry.features);
+@@ -10310,6 +10313,7 @@
+   }
+   if (s_region_waiting.empty() && !s_region_queue_nonempty.load(std::memory_order_acquire))
+     return;
++  const audio_guest::Scope installs(audio_guest::Stage::install);
+   const auto now = std::chrono::steady_clock::now();
+   if (!s_region_service_start)
+     s_region_service_start = now;
+@@ -10739,6 +10743,7 @@
+   InstalledRegion& region = s_regions[index];
+   if (!region.verified)
+   {
++    const audio_guest::Scope verify(audio_guest::Stage::install);
+     // The RAM may have been allocated again (a stop and a new boot in the same
+     // page): the code embeds the old address, whatever the guest code says.
+     const bool moved = std::pair{region.ram_base, region.l1_base} != RegionHeapBases() ||
+@@ -10760,6 +10765,7 @@
+     s_region_reverified += 1;
+   }
+ #ifdef DOLPHIN_WEB_REGION_CONTINUE
++  audio_guest::select(audio_guest::Stage::region);
+   const int code = guest_continuation::initial(ppc_state, region.handle, index);
+   if (code == 3)
+     guest_continuation::resume(ppc_state, cpu);
+@@ -11424,6 +11430,9 @@
+     Jit(m_ppc_state.pc);
+     return;
+   }
++  const bool wasm_entry =
++      *reinterpret_cast<const AnyCallback*>(normal_entry) == AnyCallbackCast(RunWasmBlock);
++  audio_guest::select(wasm_entry ? audio_guest::Stage::block : audio_guest::Stage::dispatch);
+
+   auto& ppc_state = m_ppc_state;
+ #ifdef __EMSCRIPTEN__
+@@ -11856,6 +11865,7 @@
+
+ void CachedInterpreter::Run()
+ {
++  const audio_guest::Run audio_run;
+ #ifdef DOLPHIN_GUEST_PROFILE
+   guest_trace::entered();
+ #endif
+@@ -11864,6 +11874,7 @@
+   const CPU::State* state_ptr = m_system.GetCPU().GetStatePtr();
+   while (*state_ptr == CPU::State::Running)
+   {
++    audio_run.slice();
+ #ifdef __EMSCRIPTEN__
+     ApplyArmedWasmPolicy();
+     ApplyRequestedWasmPolicy(*this);
+@@ -11940,6 +11951,7 @@
+     const auto _advance_start =
+         _profile_slice ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+     core_timing.Advance();
++    audio_guest::select(audio_guest::Stage::dispatch);
+     const auto _advance_end =
+         _profile_slice ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+
+@@ -17367,6 +17379,7 @@
+
+ void CachedInterpreter::Jit(u32 em_address)
+ {
++  const audio_guest::Scope compiling(audio_guest::Stage::compile);
+ #ifdef __EMSCRIPTEN__
+   if (s_jit_time_stats.load(std::memory_order_relaxed))
+   {
+--- a/Fifo.cpp
++++ b/Fifo.cpp
+@@ -4,6 +4,7 @@
+ #include "VideoCommon/Fifo.h"
+ #include "VideoCommon/WasmGpuSyncDiag.h"
+ #include "fifo-read-disable.h"
++#include "audio-guest.h"
+
+ #include <emscripten/atomic.h>
+
+@@ -199,6 +200,7 @@
+     return;
+   if (!m_chunk_active.load())
+     return;
++  const audio_guest::Scope waiting(audio_guest::Stage::gpuWait);
+   // The chunk waits on the render worker at most, never on the CPU thread.
+   const auto start = std::chrono::steady_clock::now();
+   auto next_log = start + std::chrono::seconds(1);
+@@ -705,6 +707,8 @@
+     return;
+
+ #ifdef __EMSCRIPTEN__
++  const audio_guest::Scope waiting(
++      m_gpu_mainloop.IsDone() ? audio_guest::stage() : audio_guest::Stage::gpuWait);
+   // Headroom: the CPU thread waiting for the GPU (SyncOnSkipIdle on).
+   if (DolphinWeb::Headroom::g_on && !m_gpu_mainloop.IsDone()) [[unlikely]]
+   {
+@@ -905,7 +909,10 @@
+
+   // Wait for GPU
+   if (now >= m_config_sync_gpu_max_distance)
++  {
++    const audio_guest::Scope waiting(audio_guest::Stage::gpuWait);
+     m_sync_wakeup_event.Wait();
++  }
+
+   return GPU_TIME_SLOT_SIZE;
+ }
+--- a/CoreTiming.cpp
++++ b/CoreTiming.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+
+ #include "Core/CoreTiming.h"
++#include "audio-guest.h"
+
+ #include <algorithm>
+ #include <mutex>
+@@ -661,6 +662,7 @@
+   {
+ #ifdef __EMSCRIPTEN__
+     ::DolphinWeb_RegionInstallsWhileIdle(time_point);
++    const audio_guest::Scope throttle(audio_guest::Stage::throttle);
+ #endif
+     const TimePoint time = Clock::now();
+
+@@ -934,6 +936,7 @@
+
+ void CoreTimingManager::Idle()
+ {
++  const audio_guest::Scope idle(audio_guest::Stage::idle);
+   if (m_config_sync_on_skip_idle)
+   {
+     // When the FIFO is processing data we must not advance because in this way

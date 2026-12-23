@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "AudioCommon/Mixer.h"
 #include "Common/ChunkFile.h"
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+#include "mixer-provenance.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -101,9 +104,64 @@ void scenario(bool fill) {
   const auto reference = pull<2048>(*fresh);
   assert(!silent(reference) && pull<2048>(*mixer) == reference);
 }
+
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+void guarded_history() {
+  namespace mp = mixer_provenance;
+  Config::MAIN_AUDIO_FILL_GAPS = true;
+  auto mixer = std::make_unique<Mixer>(48000);
+  // Both FIFOs now consume a window every 128 output frames. With an
+  // 80 ms buffer the native rewind spans 14 windows on each channel.
+  mixer->SetDMAInputSampleRateDivisor(Mixer::FIXED_SAMPLE_RATE_DIVIDEND / 48000);
+  const auto initial = save(*mixer);
+  const auto reset = [&](bool guard) {
+    restore(*mixer, initial);
+    mp::begin_epoch(guard);
+    for (const auto& fifo : mp::fifos)
+      assert(!fifo.rewinds()[0] && !fifo.rewinds()[1]);
+  };
+
+  const auto seeded = [&](bool guard) {
+    reset(guard);
+    push(*mixer, 0x1111, 16 * 128); // Two startup windows plus exactly one rewind.
+    const auto out = pull<40 * 128>(*mixer);
+    for (const auto& fifo : mp::fifos) {
+      assert(!fifo.rewinds()[0] && fifo.rewinds()[1] == 2);
+      assert(fifo.read(mp::fresh) == 14 && fifo.read(mp::replayed) == 24);
+    }
+    return out;
+  };
+  const auto reference = seeded(false);
+  assert(!silent(reference) && seeded(true) == reference); // Includes native repeat and fade.
+
+  const auto deficit = [&](bool guard) {
+    reset(guard);
+    push(*mixer, 0, 2 * 128);
+    push(*mixer, 0x1717, 128); // Only the final published window carries signal.
+    const auto last = pull<5 * 128>(*mixer);
+    assert(!silent(last) && (mixer->GetQueuedMicroseconds() == 0) == guard);
+    for (const auto& fifo : mp::fifos) {
+      assert(fifo.rewinds()[0] == guard && fifo.rewinds()[1] == !guard);
+      assert(fifo.read(mp::fresh) == 1 && !fifo.read(mp::replayed));
+    }
+    // The control must traverse cleared slots before it can reach new
+    // sound. The guard has drained the queue and can play it immediately.
+    push(*mixer, 0x1111, 2 * 128);
+    assert(silent(pull<4 * 128>(*mixer)) == !guard);
+    for (const auto& fifo : mp::fifos)
+      assert(fifo.read(mp::fresh) == (guard ? 3u : 1u));
+    return last;
+  };
+  const auto last = deficit(false);
+  assert(deficit(true) == last);
+}
+#endif
 }  // namespace
 
 int main() {
   scenario(false);
   scenario(true);
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+  guarded_history();
+#endif
 }

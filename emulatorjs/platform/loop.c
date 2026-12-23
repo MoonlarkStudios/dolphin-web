@@ -32,6 +32,29 @@ static browser_field_clock field_clock;
 static double fps;
 static int source_rate;
 
+#ifdef DOLPHIN_AUDIO_PRODUCTION
+#include "audio-worker.h"
+
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2 && sizeof(atomic_int) == 4 && sizeof(atomic_uint) == 4,
+      "The audio observer reads 32-bit atomic words");
+_Static_assert(AUDIO_WORKER_EXIT < 16, "Worker stage exceeds the stamp");
+static atomic_uint worker_stamp;
+
+const void *Browser_AudioWorkerStamp(void) { return &worker_stamp; }
+const void *Browser_AudioWorkerTicks(void) { return &ticks; }
+
+// Only the RetroArch pthread writes the stamp. Never reset its serial
+// during a restore, which can occur within an iteration.
+static void worker_stage(enum audio_worker_stage stage)
+{
+   unsigned previous = atomic_load_explicit(&worker_stamp, memory_order_relaxed);
+   unsigned serial = (previous >> 4) + 1;
+   atomic_store_explicit(&worker_stamp, (serial << 4) | stage, memory_order_release);
+}
+#else
+#define worker_stage(stage) ((void)0)
+#endif
+
 bool Browser_DeferExit(void)
 {
    if (emscripten_is_main_runtime_thread()) return false;
@@ -66,18 +89,26 @@ static void *run_loop(void *unused)
    emscripten_set_thread_name(pthread_self(), "RetroArch");
    for (;;)
    {
+      worker_stage(AUDIO_WORKER_ADMISSION);
       int count = atomic_load(&ticks);
       if (!count)
       {
+         worker_stage(AUDIO_WORKER_SLEEP);
          emscripten_atomic_wait_u32(&ticks, 0, -1);
          continue;
       }
       // A fenced browser operation can request shutdown between ticks.
-      if (eligible()) emscripten_mainloop();
+      if (eligible())
+      {
+         worker_stage(AUDIO_WORKER_MAINLOOP);
+         emscripten_mainloop();
+      }
+      worker_stage(AUDIO_WORKER_RETURNING);
       if (exiting || !eligible())
       {
          // RetroArch handles the shutdown request on its next iteration.
          // Return the loop to the browser for driver/context destruction.
+         worker_stage(AUDIO_WORKER_EXIT);
          atomic_store(&ticks, exiting ? EXIT_FRONTEND : RETURN_TO_BROWSER);
          return NULL;
       }

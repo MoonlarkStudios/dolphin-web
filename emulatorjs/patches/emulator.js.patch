@@ -9,19 +9,29 @@
 -        if (this.debug || (window.location && ["localhost", "127.0.0.1"].includes(location.hostname))) this.checkForUpdates();
          this.netplayEnabled = (window.EJS_DEBUG_XX === true) && (window.EJS_EXPERIMENTAL_NETPLAY === true);
          this.config = config;
-@@ -511,4 +510,5 @@
+@@ -496,5 +495,9 @@
+         if (!this.compression) {
+             this.compression = new window.EJS_COMPRESSION(this);
+         }
++        if (["zip", "rar"].includes(this.compression.isCompressed(data))) {
++            this.startGameError("Dolphin requires an unpacked disc image.");
++            throw new Error("Unsupported Dolphin archive");
++        }
+         if (msg) {
+             this.textElem.innerText = msg;
+@@ -511,4 +514,5 @@
      }
      startGameError(message) {
 +        window.EJS_onGameError?.(message);
          console.log(message);
          this.textElem.innerText = message;
-@@ -614,4 +614,5 @@
+@@ -614,4 +618,5 @@
              }, false, { responseType: "arraybuffer", method: "GET" });
              if (res === -1) {
 +                if (this.getCore() === "dolphin") return this.startGameError("Missing local Dolphin core");
                  console.log("File not found, attemping to fetch from emulatorjs cdn.");
                  console.error("**THIS METHOD IS A FAILSAFE, AND NOT OFFICIALLY SUPPORTED. USE AT YOUR OWN RISK**");
-@@ -820,5 +821,8 @@
+@@ -820,5 +825,8 @@
                      }
                      if (fileName === "!!notCompressedData") {
 -                        this.gameManager.FS.writeFile(altName, fileData);
@@ -31,7 +41,7 @@
 +                        });
                          fileNames.push(altName);
                      } else {
-@@ -943,5 +947,6 @@
+@@ -943,5 +951,6 @@
              preRun: [],
              postRun: [],
 -            canvas: this.canvas,
@@ -39,14 +49,14 @@
 +                ? document.createElement("canvas") : this.canvas,
              callbacks: {},
              parent: this.elements.parent,
-@@ -979,5 +984,5 @@
+@@ -979,5 +988,5 @@
          });
      }
 -    startGame() {
 +    async startGame() {
          try {
              const args = [];
-@@ -985,5 +990,9 @@
+@@ -985,5 +994,9 @@
              args.push("/" + this.fileName);
              if (this.debug) console.log(args);
 -            this.Module.callMain(args);
@@ -57,14 +67,14 @@
 +            if (this.Module.presentation?.stats.active === false) throw Error("Dolphin WebGPU stopped during boot");
              if (typeof this.config.softLoad === "number" && this.config.softLoad > 0) {
                  this.resetTimeout = setTimeout(() => {
-@@ -1008,5 +1017,5 @@
+@@ -1008,5 +1021,5 @@
              this.game.classList.remove("ejs_game");
              this.game.classList.add("ejs_canvas_parent");
 -            this.game.appendChild(this.canvas);
 +            this.canvas.style.visibility = "";
              this.handleResize();
              this.started = true;
-@@ -5952,5 +5961,5 @@
+@@ -5952,5 +5965,5 @@
              this.gameManager.screenshot().then(screenshot => {
                  const blob = new Blob([screenshot], { type: "image/png" });
 -                if (imageUpscale === 0) {

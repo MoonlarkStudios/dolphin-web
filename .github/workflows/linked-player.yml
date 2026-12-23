@@ -15,6 +15,8 @@ on:
     outputs:
       manifest:
         value: ${{ jobs.build.outputs.manifest }}
+      archive:
+        value: ${{ jobs.build.outputs.archive }}
 
 permissions:
   contents: read
@@ -25,6 +27,7 @@ jobs:
     timeout-minutes: 120
     outputs:
       manifest: ${{ steps.package.outputs.manifest }}
+      archive: ${{ steps.package.outputs.archive }}
     defaults:
       run:
         working-directory: ${{ inputs.directory }}
@@ -96,6 +99,7 @@ jobs:
         id: package
         run: |
           npm run bundle:emulatorjs -- "$RUNNER_TEMP/player"
+          npm run archive:emulatorjs -- "$RUNNER_TEMP/player" "$RUNNER_TEMP"
           # Compare local and hosted builds without moving binaries off the
           # runner. The release manifest alone cannot isolate a link change
           # from a difference in the archive, policy, or source metadata.
@@ -106,9 +110,12 @@ jobs:
             "$RUNNER_TEMP/player"/{licenses/*.txt,sources.json,disc.js} \
             "$RUNNER_TEMP/player"/data/cores/{dolphin-webgpu/region-policy.wasm,dolphin-thread-wasm.data}
           node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
-          import {verifyPackage} from './scripts/player-package.mjs';
+          import {readFileSync} from 'node:fs';
+          import {digest,verifyPackage,version} from './scripts/player-package.mjs';
           const {manifestSha256} = verifyPackage(process.env.RUNNER_TEMP + '/player');
           console.log('manifest=' + manifestSha256);
+          const file = process.env.RUNNER_TEMP + '/dolphin-web-' + version + '.tar.gz';
+          console.log('archive=' + digest(readFileSync(file)));
           NODE
       - name: Compare RFI, continuation and split functions in both floating-point modes
         if: inputs.differential
@@ -116,6 +123,8 @@ jobs:
           npm run build:browser-dispatch -- region-xer region-rfi region-continue region-split
           npm run test:region-rfi
           npm run test:region-continue
+          node test/production-oracle.mjs
+          node test/production-oracle.mjs --no-fprf
           node test/region-fe-oracle.mjs --split
           node test/region-fe-oracle.mjs --split --no-fprf
       - name: Link and inspect the opt-in split worker
@@ -124,3 +133,6 @@ jobs:
           export PATH="$DOLPHIN_SOURCE/.tools/python/bin:$DOLPHIN_SOURCE/.tools/emsdk/upstream/emscripten:$PATH"
           cmake --build libretro-build/cmake --parallel "$JOBS" --target dolphin_split_worker
           node test/region-split/package.mjs
+      - name: Link and inspect the opt-in audio production worker
+        if: inputs.differential
+        run: npm run build:audio-production

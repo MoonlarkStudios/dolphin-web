@@ -1,13 +1,13 @@
 # Continuous EmulatorJS gameplay
 
 Run from a matching checkout with Playwright Chromium installed and an
-immutable regular 4.2.3-12 bundle from that checkout.
+immutable regular bundle from that checkout.
 Keep media, saves and reports private. Use the raw Dolphin checkpoint from
 the comparison suite. EmulatorJS `.state` exports already contain frontend
 headers and cannot be passed as raw payloads.
 
 ```sh
-export ENDURANCE_BUNDLE=/private/4.2.3-12
+export ENDURANCE_BUNDLE=/private/verified-bundle
 export GAMECUBE_DISC=/private/disc.iso
 export GAMECUBE_STATE=/private/checkpoint.sav
 export DOLPHIN_LINUX_GPU=1
@@ -23,6 +23,8 @@ The explicit [function size](audio-restore.md#compare-generated-wasm-function-si
 and [split worker](audio-restore.md#split-previously-discovered-blocks)
 experiments, including [dispatch profiling](audio-restore.md#sample-the-guest-worker-during-restore)
 and [selective splitting](audio-restore.md#select-functions-seen-just-after-restore), substitute diagnostic responses on loopback.
+The [audio delivery comparison](audio-delivery/README.md) uses a separate
+worker for mixer provenance and two silent AudioWorklet consumers.
 The demo exercises the player package independently of ROMD. Verify the
 package version and digest that ROMD loads before comparing results.
 Authorization, profiles and the library UI need separate integration checks.
@@ -211,3 +213,21 @@ harness relative to disc selection. Compare it with `booted.bootMs`.
 The compiler stage overlaps live execution. The stage alone cannot
 establish which code generated the command. Dolphin can suppress later
 alerts for the session, so a single report is a lower bound.
+
+## Audio while the compiler prepares regions
+
+Set `ENDURANCE_STARTUP_AUDIO=1` to observe the page from the mutation that
+sets the Running caption to the harness's first observation of compiler readiness.
+This adds a `startup` event. It does not hold a restore to fill the sample.
+The existing readiness poll can add up to one polling interval plus page
+delays. Use `restored.prepareMs` for the compiler's own elapsed time.
+
+Compare `firstThree` for a fixed three seconds on the audio clock. It is
+null if preparation was observed to finish sooner. `whole` covers the
+entire observed interval. Compare percentages as well as totals because
+these windows can differ in length. The `audio` object reports the usual
+Web Audio coverage and lead. The `submissions` and `frames` objects
+describe OpenAL queue submissions and page animation callbacks. Both
+include the intervals from the start to the first event and from the last
+event to the end. `over50` counts intervals over 50 ms. Animation callbacks
+cannot establish how many new pictures reached the display.

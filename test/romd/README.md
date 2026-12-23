@@ -1,0 +1,237 @@
+# Packaged ROMD checks
+
+Run these from a Linux Dolphin Web checkout with the Playwright dependencies
+installed. Use an isolated ROMD source session with the matching player pin,
+dedicated verified demo receipts and authorized media. Keep all receipts,
+profiles and logs private. This harness uses the ordinary local consumer
+login and a dedicated browser profile. It never accepts a remote origin,
+loads a raw state or changes the host's selected runtime.
+
+Build the ROMD `romd-player` image from the pinned archive. Run disposable
+containers on different loopback ports with the source portal origin as
+`ROMD_PLAYER_ALLOWED_PARENTS`. Keep the defaults on one. On another set
+`ROMD_PLAYER_DOLPHIN_RUST_ENABLED=false`. For a third set
+`ROMD_PLAYER_GAMECUBE_ENABLED=false`. Record the image revision and digest.
+Set `ROMD_ROOT` to the absolute source checkout and `QUAL_TITLE` to one
+verified local GameCube title ID. Use `QUAL_FINGERPRINT` to disambiguate
+receipts if necessary. Do not put their values in a public report.
+
+```sh
+umask 077
+export DOLPHIN_LINUX_GPU=1
+export ROMD_IMAGE_PORT="$default_port"
+node test/romd/candidate.mjs default smoke
+export ROMD_TEST_PROFILE="$new_profile_name"
+node test/romd/candidate.mjs default save
+ROMD_IMAGE_PORT="$cpp_port" node test/romd/candidate.mjs cpp resume
+node test/romd/candidate.mjs default resume
+```
+
+For a same-tab check, set `QUAL_SECOND_TITLE` to a different GameCube
+title in the same verified account, choose a new unused `ROMD_TEST_PROFILE`
+and run `node test/romd/candidate.mjs default switch`. The new profile
+saves both titles to their respective slot 1, then resumes the first.
+
+The profile name accepts 1–64 letters, digits or hyphens. Use a unique
+name for each title. Save refuses existing profiles and occupied slot 1.
+Resume requires the same profile. Both load slot 1 twice, check paused
+and silent restore acknowledgement, confirm advancing output and chaining,
+then use Save & Quit. The portal and player keep their original origins.
+A browser-local resolver rule directs the configured player port to the
+specified nginx port. Check the returned server, config and manifest before
+launch. Keep the separate full HTTPS packaged rehearsal mandatory.
+
+For new builds, pass the full ROMD commit ID as the
+`ROMD_SOURCE_REVISION` build argument. Lifecycle checks require
+`ROMD_IMAGE_REVISION` set to the same ID. They check the exact set
+of fields at each level in the schema 2 download and compare the
+downloaded revision, package, compiler and preparation data against
+the expected inputs and live player. Legacy schema 1 remains readable
+for upgrade checks of `4.2.3-16` through `4.2.3-18`.
+
+To investigate an intermittent slot failure, use `default reloads`
+and `cpp reloads` with the same disposable profile. Each visit resumes,
+loads slot 1 twelve times through the pause menu and requires successive
+worker epochs with pause and listener silence at every acknowledgement.
+Check progress after the final load and leave without saving. Preserve
+the original failure even if the subsequent repetitions succeed.
+This diagnostic observes GameManager loads and successful removal
+of the temporary state file outside a write before the corresponding
+core acceptance. It reports only a fixed event name. A removal can
+also happen after RetroArch already opened the file. Check for a
+subsequent acceptance before associating it with a failed load. Any
+such removal disqualifies the load sequence even if the game recovers.
+
+## Playback
+
+Start each comparison at the same slot. Keep the disk profile above and
+run default, cpp, cpp, default with the matching port each time. Save each
+command's JSON lines separately. Stop other workloads on the measured CPU
+and GPU before making performance claims.
+
+```sh
+node test/romd/candidate.mjs default quality
+ROMD_SECONDS=900 node test/romd/candidate.mjs default quality
+node test/romd/candidate.mjs default display
+```
+
+Quality accepts 30, 120, 900, 1800 or 3600 seconds. Use 120 for a short
+comparison that includes the first scene transitions after restore.
+It uses the shared endurance
+sampler for scheduled Web Audio intervals, guest ticks, visible canvas
+changes, allocator and Linux process memory, simulated A and alternating
+stick input through to the guest controller. Every 30 seconds must have
+guest progress, working input, visible motion and active audio. These
+checks can reject a stationary scene. Inspect the chosen checkpoint over
+the whole session. A pass alone says nothing about audible glitches,
+physical controllers or latency. Inspect the reported gaps and trends.
+A once-per-second image comparison cannot measure frame pacing.
+
+Display is a separate 30 or 120 second diagnostic. A temporary route verifies
+the presenter source against the manifest and enables its existing worker
+messages. The worker timestamps fresh, repeated and unknown submissions.
+Fresh intervals include the two window boundaries. Compare the longest
+interval between any submissions with the longest fresh-picture gap and
+the repeats inside that gap. P99.9 is sensitive to
+individual events in a short window. These timestamps do not measure
+monitor scanout. The main-thread long task counts use the player document's
+PerformanceObserver where supported and group tasks by start time. Tasks
+in the GPU or emulation workers are outside that signal. Neither this
+diagnostic nor the audio observer establishes
+uninstrumented CPU savings.
+
+To investigate the interruption after a minute of gameplay, repeat a
+120-second display run with `ROMD_SECONDS=120 node test/romd/candidate.mjs default transition`.
+Repeat with the C++ port and mode against the same disposable slot. Keep
+the ordinary quality and display controls. This additional trace enables
+the valid video output ring and graphics counters for the third window,
+without requesting GPU capture or another guest fence. Use a fresh player
+process. It rejects an already active ring or allocated counters.
+
+All host offsets are relative to the third display window. Read the
+longest gap between valid guest video outputs alongside its guest time
+and overlap with the longest fresh submission gap. A held picture alone
+does not establish a CPU stall. The audio clock is independent. Inner
+and outer bounds use observed pairs of audio and browser timestamps.
+Missing bounds are unknown. Timer counts and fence overlap help separate
+empty queues from late callbacks. The producer deltas cover increments
+observed between samples inside the longest VI gap or just outside its
+edges. Work can start earlier and report later. Shader and pipeline
+times can overlap, so do not add them. This diagnostic changes timing
+and allocates counters. Exclude it from CPU and memory qualification.
+
+The same brackets also report completed DVD reads, CPU waits for the
+disc, EFB copy times and transfers published by the emulation thread.
+Transfers publish once per slice. EFB counters cover immediate and
+deferred copies, excluding other GPU waits. Driver work can overlap
+the CPU and span either boundary. For the largest audio gap, `frames`
+counts window animation callbacks on the audio clock. `maxFrameMs`
+includes the intervals crossing each edge and is null without both
+brackets. Animation callbacks cannot establish visible presentation.
+
+For a separate CPU worker profile of that transition, point
+`ROMD_TRANSITION_LINK` at the `emulatorjs-build` directory of a clean
+**regular** link. The harness reconstructs the gzip payload and loader
+from its five members and checks both against the served manifest.
+The symbol map is external to the package. Supply its SHA-256 from an
+independent matching link. The profile refuses a missing or different map.
+
+```sh
+ROMD_TRANSITION_MAP_SHA256="$(sha256sum "$checkout/emulatorjs-build/dolphin_libretro.js.symbols" | cut -d' ' -f1)" \
+  ROMD_TRANSITION_LINK="$work/rebuild/integration/emulatorjs-build" \
+  ROMD_SECONDS=120 node test/romd/candidate.mjs default transition
+```
+
+This mode attaches the Chromium profiler to the single matching emulation
+worker in the local player origin before restore. It labels the entire
+replay as diagnostic and emits a separate worker summary after all four
+windows. Two window marks align monotonic V8
+sample times to the VI ring. Inspect drift, sample coverage, largest
+sample gap and idle samples before interpreting the count in each group.
+Leaf and enclosing frame rankings overlap. These are wall-clock samples.
+They cannot measure thread CPU time or identify lock ownership. Linux
+also records scheduler counters on that worker every 10 ms, matching
+the profiler target to Chromium's thread record captured during launch.
+Compare the inner and enclosing sampling spans. Runtime and run-queue
+increments can include work charged on a later scheduler tick. These
+describe activity around a stall. Field CPU time remains unknown. Keep
+profiles out of timing comparisons and symbols out of the player.
+
+On Linux add `ROMD_TRANSITION_PROFILE=compile` to stop CPU sampling
+after worker discovery and before restore. Compare scheduler activity
+with `v8.wasm` events on the emulation thread. Count events crossing a
+window boundary separately. Durations may overlap. These events cannot
+establish what compiled on other threads or account for all worker CPU.
+Check `coverage` across the whole trace before interpreting a zero.
+Without a matching event elsewhere on the worker, coverage for that
+event type is unknown. Run-queue time is null if the counter never
+advanced during the capture.
+
+Compare with `ROMD_TRANSITION_PROFILE=compile-warm` in the same setup.
+This diagnostic changes one verified module in memory. Resume leaves
+the scratch compilation worker active until preparation completes.
+The worker still stops on timeout, failure or session close. The
+harness requires an acknowledged restore and at least one warmed
+module. This is a modified control. Exclude it from package acceptance.
+
+Both compilation modes record the first five seconds of Web Audio
+coverage after the harness confirms resumed output. This interval can
+overlap preparation and excludes initial silence before that check.
+The four gameplay windows still start at the separate slot restore.
+
+For a separate early audio comparison, run `default resume-audio` and
+`default resume-audio-warm` against that profile in both orders.
+Both intercept the verified presenter in memory to start the five
+audio seconds on the first restore acknowledgement. Only the latter
+keeps the scratch worker active. These actions skip CDP compilation
+tracing, the second slot restore and saving on exit. Compare gaps,
+lead time, launch and preparation alongside completed warm passes.
+Keep the acknowledgement and first-output intervals separate.
+
+On Linux the hardware controller can additionally constrain a quality
+run. Display diagnostics accept only the unloaded reference profile.
+Use distinct physical cores, one logical CPU per core.
+Check topology first. The following mask is an example for this test host.
+
+```sh
+ROMD_CPUS=8-9 ROMD_HARDWARE=constrained taskset -c 8-9 node test/romd/candidate.mjs default quality
+```
+
+The profiles in [settings](../qualification/hardware/settings.mjs)
+describe a serial Wasm throughput target under scheduling contention.
+Neither frequency nor system-wide settings change. The harness checks
+browser descendants, thread masks, observed workers, sibling activity,
+quotas, residual load, pre/post calibration within five percentage points
+and contender shutdown. A calibration failure invalidates the profile.
+Mesa disk caching is disabled for this browser only to preserve affinity.
+The contenders have a 30-minute safety stop. Limit contention runs to 15
+minutes. Report the observed rates and flags. No simulated result
+establishes equivalence to a particular device.
+
+## Independent diagnostics
+
+Unset `ROMD_TEST_PROFILE` and the hardware and duration variables. These
+checks use temporary profiles.
+
+```sh
+node test/romd/candidate.mjs default execution
+node test/romd/candidate.mjs default fallback
+ROMD_IMAGE_PORT="$disabled_port" node test/romd/candidate.mjs disabled unavailable
+DOLPHIN_LINUX_GPU=0 node test/romd/candidate.mjs default unavailable
+```
+
+Execution verifies two original modules and instruments only their
+responses. It checks hot PowerPC completions and rewritten function
+entries independently. The other counters distinguish cold paths,
+interpreter use and original fallback. Atomic markers perturb generated
+code. Fallback blocks only the batch worker and requires C++ gameplay
+with one reported compiler failure. Unavailable requires either the
+disabled player or a browser actually missing WebGPU or an adapter. It
+rejects grant and runtime requests. Linux GPU mode uses the flags in
+[chromium.mjs](../chromium.mjs), including WebGPU overrides. Qualify
+ordinary browser settings on real clients separately.
+
+Only trust a zero exit and the final passed record. An intermediate
+summary can precede a calibration or shutdown failure. Keep raw output
+private. Report aggregate findings with no paths, account or library
+identities, profiles, media, credentials or save contents.

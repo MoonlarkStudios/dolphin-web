@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {test} from 'node:test';
+import {createHash} from 'node:crypto';
 import {requiredRuntime, version as releaseVersion} from '../scripts/player-package.mjs';
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
@@ -8,9 +9,22 @@ import {dirname, join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {EventEmitter, getEventListeners} from 'node:events';
 import {options, release, rss, summarize, failureSignal, observeFailures, measurePlayback} from './endurance.mjs';
-import {startGameplay} from './endurance-session.mjs';
+import {restoreGame, startGameplay} from './endurance-session.mjs';
 import {observeDisplay} from './endurance-display.mjs';
 import {audioCoverage} from './audio-schedule.mjs';
+
+test('restore rejects a service hook outside the delivery probe and incomplete probes', async () => {
+  const hook = () => {};
+  const complete = {_DolphinGuestService:hook, _DolphinGuestServiceStats:hook, _DolphinGuestAudioProduction:hook};
+  const window = {EJS_emulator:{started:true, getCore:() => 'dolphin'}, EJS_dolphinWebGPU:{worker:true}};
+  for (const key of Object.keys(complete)) {
+    for (const deliveryProbe of [false, true]) {
+      window.EJS_emulator.Module = deliveryProbe ? {...complete, [key]:undefined} : {[key]:hook};
+      await assert.rejects(runInNewContext('(' + restoreGame + ')({deliveryProbe})', {window, deliveryProbe}),
+        /Unexpected Dolphin worker configuration/);
+    }
+  }
+});
 
 test('one 30-minute session by default and explicit shorter smoke durations', () => {
   const env = {GAMECUBE_DISC:'local.iso', GAMECUBE_STATE:'save', ENDURANCE_BUNDLE:'package'};
@@ -112,7 +126,13 @@ test('only verified release entries and the local demo are served', t => {
   symlinkSync(join(dir, 'private.iso'), join(dir, 'data/file.js'));
   publish(releaseVersion, {'data/file.js':files[core]});
   assert.throws(() => release(dir), /symlinks/);
-  const metadata = {'sources.json':files[core], 'licenses/libretro.txt':files[core]};
+  const sources = JSON.stringify({licenses:['licenses/libretro.txt']});
+  writeFileSync(join(dir,'sources.json'),sources);
+  const metadata = {'sources.json':createHash('sha256').update(sources).digest('hex'),
+    'licenses/libretro.txt':files[core]};
+  publish(releaseVersion,{...metadata,'licenses/extra.txt':files[core]});
+  writeFileSync(join(dir,'licenses/extra.txt'),'abc');
+  assert.throws(() => release(dir), /Mismatched license/);
   for (const name of requiredRuntime) {
     mkdirSync(dirname(join(dir, name)), {recursive:true});
     writeFileSync(join(dir, name), 'abc');
@@ -403,4 +423,13 @@ test('FIFO alerts report an anonymous warning separately from fatal worker signa
   page.emit('console', {text:() => 'Dolphin retained resampler history after restore'});
   assert.deepEqual(events, [{source:'console', operation:undefined,
     kind:'retained resampler history', frames:[]}]);
+});
+
+test('an early restore requires a fresh launch without a competing startup observer', () => {
+  const env = {GAMECUBE_DISC:'local.iso', GAMECUBE_STATE:'save', ENDURANCE_BUNDLE:'package',
+    ENDURANCE_AUDIO_TRACE:'early'};
+  assert.equal(options(env).audioTrace, 'early');
+  for (const change of [{ENDURANCE_STARTUP_AUDIO:'1'}, {ENDURANCE_SEGMENT_SECONDS:'30'},
+    {ENDURANCE_FUNCTION_BYTES:'0'}, {ENDURANCE_SPLIT_BYTES:'24000'}])
+    assert.throws(() => options({...env, ...change}), /Early restore/);
 });

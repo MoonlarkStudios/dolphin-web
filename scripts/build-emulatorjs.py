@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--guest-profile', action='store_true', help='Build isolated guest-timed test binaries')
+parser.add_argument('--audio-production', action='store_true', help='Build only the packet and mixer probe')
 parser.add_argument('--hosts', action='store_true', help='Compare region builds in the RetroArch worker')
 parser.add_argument('--service', action='store_true', help='Also build the worker admission audio diagnostic')
 parser.add_argument('--dispatch', action='store_true', help='Include the guest dispatch experiments')
@@ -20,6 +21,8 @@ parser.add_argument('--regions', action='store_true', help='Instrument the stand
 parser.add_argument('--fetch', action='store_true', help='Fetch missing pinned EmulatorJS sources and exit')
 parser.add_argument('--check', action='store_true', help='Verify the pinned checkouts and integration patches')
 options = parser.parse_args()
+if options.audio_production and options.guest_profile:
+    parser.error('--audio-production uses regular region dispatch without --guest-profile')
 if options.service and not options.hosts:
     parser.error('--service requires --guest-profile --hosts')
 for group in ['hosts', 'dispatch', 'fast', 'codegen', 'guard', 'regions']:
@@ -77,7 +80,7 @@ if options.check:
 jobs = os.environ.get('JOBS', '6')
 if not jobs.isdecimal() or int(jobs) == 0:
     raise SystemExit('Expected a positive job count.')
-if options.guest_profile:
+if options.guest_profile or options.audio_production:
     # Recheck the pinned source, stage the guest and enable test targets
     # even if the last configure built only the regular player.
     run('node', 'scripts/build-libretro.mjs', '--configure-probes')
@@ -107,8 +110,10 @@ run(*frontend, 'frontend', 'CC=emcc', f'OBJDIR={objects}', cwd=ra)
 
 args = (out / 'frontend.rsp').read_text().split()
 for path in ['platform/loop.c', 'dolphin.c']:
-    obj = out / (Path(path).stem + '.o')
-    run(em / 'emcc', '-O3', '-pthread', '-Ivendor/libretro-common/include',
+    probe = options.audio_production and path == 'platform/loop.c'
+    obj = out / ('audio-loop.o' if probe else Path(path).stem + '.o')
+    flags = ['-DDOLPHIN_AUDIO_PRODUCTION', '-Itest'] if probe else []
+    run(em / 'emcc', '-O3', '-pthread', '-Ivendor/libretro-common/include', *flags,
         '-c', root / 'emulatorjs' / path, '-o', obj)
     args.append(str(obj))
 functions = [x.strip() for x in (out / 'exports.txt').read_text().split(',') if x.strip().startswith('_')]
@@ -137,6 +142,20 @@ for name in ['library_rwebcam.js', 'library_platform_emscripten.js']:
 # response file is also the relink stamp for the rebuilt frontend objects.
 # Probes have a smaller export surface. An incremental production relink must
 # never read the last diagnostic build's response file.
+if options.audio_production:
+    # The tap runs before scheduling a complete OpenAL packet. Keep its
+    # driver object, link inputs and executable out of the release path.
+    audio = 'audio/drivers/openal.o'
+    probe = objects / 'production-service'
+    if args.count(str(objects / audio)) != 1:
+        raise SystemExit('Expected one OpenAL object in the RetroArch link.')
+    run(*frontend, probe / audio, 'CC=emcc -DDOLPHIN_AUDIO_PRODUCTION -DDOLPHIN_GUEST_SERVICE',
+        f'OBJDIR={probe}', cwd=ra)
+    args[args.index(str(objects / audio))] = str(probe / audio)
+    (out / 'audio-production.rsp').write_text(shlex.join(args) + '\n')
+    run('ninja', '-j' + jobs, 'dolphin_audio_worker', cwd=cmake)
+    raise SystemExit(0)
+
 response = folder / 'frontend.rsp' if options.guest_profile else out / 'emulatorjs.rsp'
 response.write_text(shlex.join(args) + '\n')
 if options.hosts:
