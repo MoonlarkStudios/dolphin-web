@@ -28,7 +28,7 @@ import {checkWordHits} from './word-counts.mjs';
 import {placementInputs} from './placement-routes.mjs';
 import {chainInputs} from './chain-stub.mjs';
 import {gatherInputs} from './gather-store.mjs';
-import {dispatchInputs} from './dispatch-routes.mjs';
+import {dispatchInputs,dualEmitter} from './dispatch-routes.mjs';
 import {registerRunInputs} from './register-routes.mjs';
 import {publicPairInputs} from './public-pair-routes.mjs';
 import {endianInputs} from './endian-routes.mjs';
@@ -117,6 +117,10 @@ export function build(candidate) {
   if (candidate === 'wordReturn') extra.push(wordReturnPath, 'test/rust-regions/word-return.js');
   if (candidate === 'chainStub' || compose) extra.push(...chainInputs);
   if (candidate === 'dispatch') extra.push(...dispatchInputs);
+  if (candidate === 'dualDispatch') extra.push(dualEmitter,...dispatchInputs,...publicPairInputs,...gatherInputs,
+    ...placementInputs,directWorkerPath,'test/rust-regions/dual-dispatch.mjs','test/rust-regions/dual-evidence.mjs',
+    'test/rust-regions/placement-routes.mjs','test/rust-regions/routes.mjs','test/gpr-traffic/emit.js',
+    'test/rust-regions/gap-context.mjs');
   if (candidate === 'registerRun') extra.push(...registerRunInputs,...placementInputs,directWorkerPath);
   if (candidate === 'privateReturn') extra.push(...returnInputs,censusPath,...placementInputs,directWorkerPath,
     'compiler/target/wasm32-unknown-unknown/release/examples/word_spans.wasm');

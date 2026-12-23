@@ -13,6 +13,7 @@ import {placementRoutes} from './placement-routes.mjs';
 import {chainRoutes} from './chain-stub.mjs';
 import {gatherRoutes} from './gather-store.mjs';
 import {dispatchRoutes} from './dispatch-routes.mjs';
+import {dualArm} from './dual-dispatch.mjs';
 import {registerRoutes} from './register-routes.mjs';
 import {loadRoutes} from './load-routes.mjs';
 import {cumulativeLoadRoutes} from './cumulative-load-routes.mjs';
@@ -233,6 +234,14 @@ export function rustRoutes(routes, mode, pass) {
   if (mode === 'placementGather') {
     if (typeof pass?.batch !== 'boolean') throw Error('Invalid gather placement');
     if (pass.pair !== undefined) {
+      if (pass.exit?.arm !== undefined) {
+        const arm = dualArm(pass.exit.arm);
+        if (!pass.batch || pass.mode !== 'timing' || pass.pair !== arm.pair ||
+            pass.exit.mode !== arm.mode || pass.exit.selection !== arm.selection)
+          throw Error('Invalid dual dispatch placement');
+        const adapter = gatherRoutes(routes,publicPairRoutes(routes,directWorkerPath,arm.pair),'timing');
+        return dispatchRoutes(routes,adapter,pass.exit);
+      }
       if (!pass.batch || pass.exit !== undefined || !['timing','control'].includes(pass.mode))
         throw Error('Invalid public pair placement');
       return gatherRoutes(routes,publicPairRoutes(routes,directWorkerPath,pass.pair),pass.mode);

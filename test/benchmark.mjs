@@ -5,6 +5,7 @@ import {branchPasses, callPasses, pairedCallPasses} from './rust-regions/routes.
 import {preparePlacement} from './rust-regions/placement-routes.mjs';
 import {gatherDifference,gatherNames} from './rust-regions/gather.js';
 import {dispatchDifference} from './rust-regions/dispatch-exit.js';
+import {dualSelection,dualHits} from './rust-regions/dual-dispatch.mjs';
 import {registerDifference,registerModes,runProbe} from './rust-regions/register-routes.mjs';
 import {loadArms,loadDifference} from './rust-regions/load-routes.mjs';
 import {cumulativeLoadArms,cumulativeHits} from './rust-regions/cumulative-load-routes.mjs';
@@ -171,9 +172,10 @@ const placement = process.env.BENCH_PLACEMENT;
 const placementProfile = process.env.BENCH_PLACEMENT_PROFILE;
 const auditPlacement = process.env.BENCH_PLACEMENT_AUDIT === '1';
 const placementBatch = process.env.BENCH_PLACEMENT_BATCH;
-const gather = process.env.BENCH_GATHER_STORE;
+const dual = dualSelection(process.env);
+const gather = dual ? 'timing' : process.env.BENCH_GATHER_STORE;
 const gatherProbe = gather === 'probe' || gather === 'hits';
-const dispatch = process.env.BENCH_DISPATCH_EXIT;
+const dispatch = dual?.mode ?? process.env.BENCH_DISPATCH_EXIT;
 const training = process.env.BENCH_DISPATCH_TRAINING;
 const dispatchProbe = dispatch === 'train' || dispatch === 'verify';
 const registerRun = process.env.BENCH_REGISTER_RUN;
@@ -188,7 +190,7 @@ const scalarRun = scalarSelection(process.env);
 const scalar = scalarRun?.id;
 const ownerStudy = registerRun || placementProbe || privateReturn || loadGroup || cumulativeLoad || endian || scalar;
 const returnStudy = placementProbe === 'returns' || privateReturn !== undefined;
-const publicPair = process.env.BENCH_PUBLIC_PAIR;
+const publicPair = dual?.pair ?? process.env.BENCH_PUBLIC_PAIR;
 if (cumulativeLoad !== undefined && (!Object.hasOwn(cumulativeLoadArms,cumulativeLoad) ||
     [placementProbe,loadGroup,privateReturn,registerRun,publicPair,process.env.BENCH_PLACEMENT_AUDIT,
       process.env.BENCH_FALLBACK_STUDY].some(v => v !== undefined)))
@@ -198,8 +200,9 @@ const loadProbe = placementProbe === 'loads' || joint?.load === 'probe';
 const pairProbe = publicPair === 'hits' || joint?.pair === 'hits' || vectors?.probe === true || scalarRun?.probe === true;
 const visitStudy = scalar === 'H' ? 'scalarStudy' : endian === 'H' ? 'endianStudy' : undefined;
 if (publicPair !== undefined && (!['control','timing','hits'].includes(publicPair) ||
-    placementBatch !== '1' || !['control','timing'].includes(gather) || dispatch !== undefined ||
-    training !== undefined || registerRun !== undefined || placementProbe !== undefined ||
+    placementBatch !== '1' || !['control','timing'].includes(gather) ||
+    (!dual && (dispatch !== undefined || training !== undefined)) ||
+    registerRun !== undefined || placementProbe !== undefined ||
     fallbackStudy || outline || callChain !== undefined))
   throw Error('Expected public pair with weighted batch and fixed gather mode');
 if (placementProbe !== undefined && (!['loads','returns'].includes(placementProbe) || registerRun !== undefined))
@@ -220,7 +223,7 @@ if (ownerStudy && (placement !== 'weighted' ||
 if ((dispatch !== undefined || training !== undefined) &&
     (!placementBatch || !['control','timing'].includes(gather) ||
       !['train','verify','timing','control'].includes(dispatch) ||
-      Boolean(training) !== (dispatch !== 'train') || (dispatchProbe && gather !== 'control')))
+      Boolean(training) !== (dispatch !== 'train') || (dispatchProbe && gather !== (dual ? 'timing' : 'control'))))
   throw Error('Expected isolated dispatch study on the cumulative worker');
 if (gather !== undefined && (placement !== 'weighted' || auditPlacement || sampleCpu ||
     rust !== undefined || rustPass !== undefined || (gatherProbe ? !placementBatch :
@@ -692,7 +695,7 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
   // Reconcile the existing field and OpenAL traces after capture. No
   // additional per-field or audio-thread work during the comparison.
   const parentAudio = callStudy && ['parentInline','parentTriple','parentFrame'].includes(rustPass);
-  const gaps = (fallbackStudy || parentAudio || scalarRun) &&
+  const gaps = (fallbackStudy || parentAudio || scalarRun || dual) &&
     (await import('./rust-regions/gap-context.mjs')).gapContext;
   const output = continuity && await traceAudio(page, trace, browserHost, gaps);
   const finishTrace = screen?.finish ?? output?.finish ?? trace;
@@ -781,7 +784,8 @@ async function measureSegment(target, page, browser, cdp, result, symbols) {
     if (dispatchProbe) {
       const after = await page.evaluate(() => window.dispatchStudy.stableSnapshot());
       metrics.rustDispatch = dispatchDifference(dispatchBefore,after);
-      metrics.rustHits = metrics.rustDispatch.reduce((n,row) => n+row[1],0);
+      metrics.rustHits = dual ? dualHits(metrics.rustPairCalls,metrics.rustDispatch) :
+        metrics.rustDispatch.reduce((n,row) => n+row[1],0);
       metrics.speedPercent = null;
     }
     if (outline === 'hits') {
@@ -915,9 +919,9 @@ async function run(target) {
     gather ? 'placementGather' : registerTransfer || pairedCall ? 'placementDirect' : placedCall ? 'placementCall' :
     profilePlacement ? (rust === 'machine' ? 'placementMachine' : 'placementTransfer') :
     placement ? 'placement' : tiers ? 'tiers' : rust;
-  const exit = dispatch && {mode:dispatch,recipe:training ?
+  const exit = dispatch && {mode:dispatch,...(dual && {arm:dual.id,selection:dual.selection}),recipe:training ?
     (await import('./rust-regions/dispatch-evidence.mjs')).selectDispatch(
-      JSON.parse(readFileSync(training)).result.rustDispatch) : []};
+      JSON.parse(readFileSync(training)).result.rustDispatch,Boolean(dual)) : []};
   const pass = ownerStudy || (gather ? {batch:!!placementBatch,mode:gather,exit,pair:publicPair} : placedCall || registerTransfer ?
     {batch:!!placementBatch,mode:rust,pass:rustPass} : placementBatch ? 'batch' : rustPass);
   const server = await (workerRegions ? serveWorkerRegions(variant.gpr, mode, pass, gprPlan) : renderers.has(target) ? serveEmulatorJS() :

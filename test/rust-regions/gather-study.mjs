@@ -12,6 +12,8 @@
 // apply both reversal templates. H counts visits to both classes of edit.
 // Bias varies signed MEM1 guards in B/D and both reversals in C/D.
 // Scalar adds arithmetic-only runs in B/D and runs with loads in C/D.
+// Dual dispatch varies single-target sources in B/D and disjoint
+// two-target sources in C/D. FIFO and direct paired math stay on.
 // The register pilot on scene E is nested: separate, joint, scalar, SIMD.
 // It fixes the five passes and does not enable either prior experiment.
 import {execFileSync} from 'node:child_process';
@@ -27,6 +29,7 @@ import {withMeasurement} from '../measurement.mjs';
 import {fixtures,playbackEnv,snapshot} from '../playback-suite.mjs';
 import {build} from './gameplay.mjs';
 import {dispatchEvidence} from './dispatch-evidence.mjs';
+import {dualArm} from './dual-dispatch.mjs';
 import {endianArm,endianHits} from './endian-routes.mjs';
 import {scalarArm,scalarHits} from './scalar-routes.mjs';
 import {gatherEvidence} from './gather-evidence.mjs';
@@ -44,7 +47,7 @@ import {publicPairCounts,publicPairEvidence} from './public-pair-evidence.mjs';
 const modes = {A:'control',B:'timing',C:'control',D:'timing',P:'probe',H:'hits'};
 const batch = id => ['C','D','P','H'].includes(id);
 const vectors = design => ['endian','lanes','bias'].includes(design);
-const cumulative = design => design === 'scalar' || vectors(design);
+const cumulative = design => design === 'scalar' || design === 'dualDispatch' || vectors(design);
 const usesPairRecipe = design => design === 'publicPair' || cumulative(design);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const fingerprint = value => hash(JSON.stringify(value));
@@ -100,6 +103,13 @@ export function scalarEnvironment({id,scene},paths,profile,parent = process.env)
   return {...weighted(paths,profile,parent),BENCH_PLACEMENT_BATCH:'1',BENCH_SCALAR_RUN:id};
 }
 
+export function dualEnvironment({id,scene},paths,profile,parent = process.env) {
+  dualArm(id);
+  check(typeof scene === 'string' && /^[A-E]$/.test(scene),'dual dispatch scene');
+  return {...weighted(paths,profile,parent),BENCH_PLACEMENT_BATCH:'1',BENCH_DUAL_DISPATCH:id,
+    ...(id !== 'P' && {BENCH_DISPATCH_TRAINING:resolve(dirname(profile),scene+'-0-P.json')})};
+}
+
 export function dispatchEnvironment({id,scene},paths,profile,parent = process.env) {
   check(Object.hasOwn(modes,id) && /^[ABCDE]$/.test(scene),'dispatch arm');
   return {...gatherEnvironment({id:'C'},paths,profile,parent),
@@ -133,7 +143,7 @@ export function executeArm(trial,paths,profile,design) {
   const environment = {gather:gatherEnvironment,dispatch:dispatchEnvironment,
     registerRun:registerRunEnvironment,publicPair:publicPairEnvironment,privateReturn:returnEnvironment,
     loadGroup:loadEnvironment,cumulativeLoad:cumulativeLoadEnvironment,endian:endianEnvironment,
-    lanes:laneEnvironment,bias:biasEnvironment,scalar:scalarEnvironment}[design];
+    lanes:laneEnvironment,bias:biasEnvironment,scalar:scalarEnvironment,dualDispatch:dualEnvironment}[design];
   const env = environment(trial,paths,profile);
   return JSON.parse(execFileSync('taskset',['-c',cpus,process.execPath,'test/benchmark.mjs',target],
     {env,timeout:600000,maxBuffer:16<<20,stdio:['ignore','pipe','pipe']}));
@@ -182,6 +192,7 @@ export function matchedComparison(references,verify,study,design) {
       loadMode:design === 'loadGroup' ? loadArms[id] : undefined,
       cumulativeLoad:design === 'cumulativeLoad' ? id : undefined,
       scalar:design === 'scalar' ? id : undefined,
+      dual:design === 'dualDispatch' ? id : undefined,
       endian:vectors(design) ? id : undefined,lanes:design === 'lanes',bias:design === 'bias'});
     const counts = verify[scene](trial,row);
     if (probe) return {scene,id,pass,counts:publicCounts(counts,design,id)};
@@ -214,8 +225,10 @@ function publicCounts(value,design,id) {
       Array.from(value).every(n => Number.isSafeInteger(n) && n >= 0),'register totals');
     return Array.from(value);
   }
-  if (design === 'dispatch') {
+  if (design === 'dispatch' || design === 'dualDispatch') {
     const keys = ['sites','visits','predictions','covered','hits','local','external'];
+    if (design === 'dualDispatch') keys.push('singles','doubles','singleVisits','doubleVisits',
+      'singleHits','firstHits','secondHits','direct','cold','interpreted','fallback');
     check(value && Object.keys(value).length === keys.length && keys.every(k =>
       Object.hasOwn(value,k) && Number.isSafeInteger(value[k]) && value[k] >= 0),'dispatch totals');
     return Object.fromEntries(keys.map(k => [k,value[k]]));
@@ -271,7 +284,11 @@ export function scoreGather(rows,trials,probeOnly = false,design = 'gather') {
   const result = scoreFactorial(rows.slice(prefix),trials.slice(prefix),setup);
   // The shared scorer uses grouping for B/A and D/C, batch for C/A and D/B.
   const rename = ({interaction}) => {
-    if (design === 'scalar') {
+    if (design === 'dualDispatch') {
+      interaction.singlePoints = interaction.groupingPoints;
+      interaction.doublePoints = interaction.batchPoints;
+      delete interaction.batchPoints;
+    } else if (design === 'scalar') {
       interaction.arithmeticPoints = interaction.groupingPoints;
       interaction.loadPoints = interaction.batchPoints;
       delete interaction.batchPoints;
@@ -340,7 +357,9 @@ export async function gatherStudy(out,reference,inputs,selection = 'all',probeOn
       stamp = selected.stamp;
       profiles[scene] = {...profiles[scene],publicPair:selected.recipe};
     }
-    if (design === 'scalar') {
+    if (design === 'dualDispatch') {
+      evidence = (await import('./dual-evidence.mjs')).dualEvidence;
+    } else if (design === 'scalar') {
       evidence = (await import('./scalar-evidence.mjs')).scalarEvidence;
     } else if (vectors(design)) {
       const {endianEvidence} = await import('./endian-evidence.mjs');
@@ -449,11 +468,25 @@ async function repeatStudy(design,directories,reference,captures) {
     reports.push(report);
   }
   independentOrders(...trials);
-  return repeatedFactorial(...reports);
+  const result = repeatedFactorial(...reports);
+  // Fresh training can change both the width and the destinations at
+  // a source. Identify policy replications without revealing the keys.
+  if (design === 'dualDispatch') result.dispatchRepeat = dispatchRepeat(...trials);
+  return result;
+}
+
+export function dispatchRepeat(first,second) {
+  function targets(study,scene) {
+    const i = study.trials.findIndex(t => t.scene === scene && t.id === 'H');
+    const {recipe,candidate,subsets} = study.prior[i].preparation.prepared.dispatchExit;
+    return {recipe,candidate,subsets};
+  }
+  const changed = [...'ABCDE'].filter(s => !same(targets(first,s),targets(second,s)));
+  return {comparison:changed.length ? 'policy' : 'same-guards',changed};
 }
 
 async function main(args) {
-  const design = ['dispatch','registerRun','publicPair','endian','lanes','bias','scalar'].includes(args[0]) ? args.shift() : 'gather';
+  const design = ['dispatch','registerRun','publicPair','endian','lanes','bias','scalar','dualDispatch'].includes(args[0]) ? args.shift() : 'gather';
   const [action,out,reference] = args;
   const register = design === 'registerRun', pair = usesPairRecipe(design);
   const dirs = register ? {dispatch:args[3],captures:args[4]} : pair && {captures:args[3]};
@@ -477,7 +510,7 @@ async function main(args) {
   } catch (error) {
     if (error instanceof NativeReplayError) console.error(error.message);
     else if (action === 'repeat') console.error('Expected two independent, rotated five-scene studies. '+
-      'Use repeat FIRST SECOND REFERENCE and CAPTURES_DIR for publicPair, endian, lanes, bias or scalar.');
+      'Use repeat FIRST SECOND REFERENCE and CAPTURES_DIR for publicPair, endian, lanes, bias, scalar or dualDispatch.');
     else if (register) console.error('Study failed. Expected registerRun probe|run DIR REFERENCE DISPATCH_DIR '+
       'CAPTURES_DIR INPUTS, recover NEW_DIR REFERENCE DISPATCH_DIR CAPTURES_DIR INPUTS INTERRUPTED_DIR '+
       'or check DIR REFERENCE DISPATCH_DIR CAPTURES_DIR.');

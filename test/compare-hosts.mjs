@@ -16,6 +16,7 @@ import {loadArms} from './rust-regions/load-routes.mjs';
 import {cumulativeLoadArms,cumulativeHits} from './rust-regions/cumulative-load-routes.mjs';
 import {endianArm,endianHits} from './rust-regions/endian-routes.mjs';
 import {scalarArm,scalarHits} from './rust-regions/scalar-routes.mjs';
+import {dualChannels} from './rust-regions/dual-dispatch.mjs';
 
 // Alternate the first host within each compiler pair. Reverse the entire
 // stress block at the end, including which frontend goes first.
@@ -146,7 +147,7 @@ export function hostComparison() {
   let browser;
   return ({scene, arm, target, pass, cpus, cadence, refill}, row,
     {sampled = false, gpr = false, rustHits = false, returnMode, loadMode, cumulativeLoad,
-      endian, lanes = false, bias = false, scalar} = {}) => {
+      endian, lanes = false, bias = false, scalar, dual} = {}) => {
     const {guest:g, preparation:p, profile} = row;
     const variant = compilerProbes.get(arm);
     const direct = target === 'direct';
@@ -163,6 +164,9 @@ export function hostComparison() {
         bias !== Object.hasOwn(p.prepared.endian,'biases') :
         lanes || bias || 'rustEndian' in row || Object.hasOwn(p?.prepared ?? {},'endian'))
       throw Error('Expected isolated endian evidence');
+    if (dual !== undefined ? conflict || vectors || scalarRun || !dualChannels(row,dual,rustHits) :
+        p?.prepared?.dispatchExit !== undefined && p.prepared.publicPair !== undefined)
+      throw Error('Expected isolated dual dispatch evidence');
     if (joint && (sampled || gpr || returnMode !== undefined || loadMode !== undefined ||
         scene !== 'D' || target !== 'emulatorjs-worker' || arm !== 'continue' || refill !== 'normal' ||
         !cumulativeChannels(row,cumulativeLoad,rustHits)))
@@ -179,7 +183,8 @@ export function hostComparison() {
         Object.keys(row).some(k => k.startsWith('rust'))))
       throw Error('Expected isolated private return timing');
     if (rustHits ? sampled || gpr || target !== 'emulatorjs-worker' || arm !== 'continue' ||
-        refill !== 'normal' || (!joint && !vectors && !scalarRun && !hasRustProbe(row)) || !Number.isSafeInteger(row.rustHits) ||
+        refill !== 'normal' || (!joint && !vectors && !scalarRun && dual === undefined && !hasRustProbe(row)) ||
+        !Number.isSafeInteger(row.rustHits) ||
         row.rustHits < 1 : row.rustHits !== undefined || row.rustChain !== undefined ||
         row.rustGather !== undefined || ['hits','probe'].includes(p?.prepared?.gather?.mode) ||
         row.rustRuns !== undefined || runProbe(p?.prepared?.registerRun?.mode) ||

@@ -15,21 +15,36 @@ function check(ok,stage) {
   if (!ok) throw Error('Invalid dispatch evidence at '+stage);
 }
 
-function observations(rows,predicted) {
+export function observations(rows,predicted,dual = false) {
   check(Array.isArray(rows) && (!predicted || predicted.length === rows.length),'probe roster');
   const recipe = [];
+  const classes = {singles:0,doubles:0,singleVisits:0,doubleVisits:0,singleHits:0,firstHits:0,secondHits:0};
+  function record(pair,n,first,second) {
+    covered += n;
+    hits += first+second;
+    if (pair) {
+      ++classes.doubles;
+      classes.doubleVisits += n;
+      classes.firstHits += first;
+      classes.secondHits += second;
+    } else {
+      ++classes.singles;
+      classes.singleVisits += n;
+      classes.singleHits += first;
+    }
+  }
   let prior = -1, visits = 0, covered = 0, hits = 0;
   for (const [i,row] of rows.entries()) {
     check(Array.isArray(row) && row.length === 7,'probe format');
     const [source,n,pc1,a,pc2,b,other] = row;
-    check([source,n,pc1,a,pc2,b,other].every(count) && source > prior &&
+    check([source,n,pc1,a,pc2,b,other].every(count) && source > prior && !(source&3) &&
       Math.max(source,pc1,pc2) <= 0xffff_ffff && n === a+b+other,'probe counts');
     prior = source;
     visits += n;
     if (predicted) {
-      check(source === predicted[i][0] && !pc1 && !pc2 && !b,'verification counters');
-      covered += n;
-      hits += a;
+      const pair = dual && predicted[i].length === 3;
+      check(source === predicted[i][0] && !pc1 && !pc2 && (pair || !b),'verification counters');
+      record(pair,n,a,b);
       continue;
     }
     // A PC can be zero. Slots may also have been populated before the
@@ -37,19 +52,21 @@ function observations(rows,predicted) {
     check(!(a && b && pc1 === pc2),'duplicate target');
     const best = Math.max(a,b);
     // The integer threshold is ceil(9*n/10) without a large product.
-    if (n >= 100000 && best >= n-Math.floor(n/10)) {
-      recipe.push([source,a > b ? pc1 : pc2]);
-      covered += n;
-      hits += best;
+    const threshold = n-Math.floor(n/10);
+    if (n >= 100000 && (best >= threshold || dual && a+b >= threshold)) {
+      const pair = best < threshold;
+      const [first,second] = a > b || a === b && pc1 < pc2 ? [pc1,pc2] : [pc2,pc1];
+      recipe.push(pair ? [source,first,second] : [source,first]);
+      record(pair,n,best,pair ? Math.min(a,b) : 0);
     }
   }
   check(count(visits),'visit total');
   const predictions = predicted?.length ?? recipe.length;
-  return {recipe,summary:{sites:rows.length,visits,predictions,covered,hits}};
+  return {recipe,summary:{sites:rows.length,visits,predictions,covered,hits,...(dual && classes)}};
 }
 
-export function selectDispatch(rows) {
-  return observations(rows).recipe;
+export function selectDispatch(rows,dual = false) {
+  return observations(rows,undefined,dual).recipe;
 }
 
 export function dispatchEvidence({config}) {
